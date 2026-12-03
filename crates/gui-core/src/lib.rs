@@ -127,6 +127,26 @@ impl TextLayout {
     }
 }
 
+/// What a native view shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NativeContent {
+    /// An embedded browser (WebView2) showing `url`.
+    Web { url: String },
+}
+
+/// A native (OS-drawn) view that sits over the rectangle of a placeholder element. Native
+/// views are separate child windows: they always draw *above* everything we render, take
+/// their own input, and cannot be clipped to rounded corners or covered by overlays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeView {
+    /// stable identity of the placeholder element
+    pub key: u64,
+    pub content: NativeContent,
+    /// where it goes: logical px from the UI, device px by the time a `Host` sees it. Empty
+    /// (zero size) when the view is scrolled out of sight, clipped away or covered by a modal.
+    pub rect: Rect,
+}
+
 /// Mouse cursor shapes a style can ask for (`.cursor(..)`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CursorIcon {

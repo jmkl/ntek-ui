@@ -3,6 +3,8 @@
 
 mod diag;
 mod sys;
+#[cfg(feature = "webview")]
+mod web;
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -26,6 +28,8 @@ impl gui_core::Clipboard for WinClipboard {
 }
 
 struct WinHost {
+    #[cfg(feature = "webview")]
+    web: web::WebManager,
     hwnd: *mut c_void,
     /// WM_MOUSELEAVE tracking is one-shot; re-arm on the next move.
     tracking_leave: Cell<bool>,
@@ -53,6 +57,11 @@ pub struct WindowOptions {
 const RESIZE_BORDER: f32 = 6.0;
 
 impl Host for WinHost {
+    #[cfg(feature = "webview")]
+    fn sync_native_views(&self, views: &[gui_core::NativeView]) {
+        self.web.sync(self.hwnd, views);
+    }
+
     fn request_redraw(&self) {
         sys::invalidate(self.hwnd);
     }
@@ -183,6 +192,13 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
     };
     match msg {
         // the modal move/size loop: low-latency presenting while an edge is being dragged
+        #[cfg(feature = "webview")]
+        sys::WM_MOVE => rt.host().web.window_moved(),
+        #[cfg(feature = "webview")]
+        sys::WM_CLOSE => {
+            rt.host().web.close_all();
+            return None; // the window still closes
+        }
         sys::WM_ENTERSIZEMOVE => {
             diag::log("ENTERSIZEMOVE");
             if !diag::flags().no_live {
@@ -356,6 +372,11 @@ pub fn run_with<A: App + 'static>(
     options: WindowOptions,
     app: A,
 ) -> Result<(), Error> {
+    // WebView2 needs a single-threaded COM apartment on the UI thread, set up before the window
+    #[cfg(feature = "webview")]
+    let _apartment =
+        windows_core::init_sta().map_err(|e| Error::Window(format!("COM init failed: {e:?}")))?;
+
     let runtime: Rc<RefCell<Option<Rt<A>>>> = Rc::new(RefCell::new(None));
 
     sys::enable_dpi_awareness();
@@ -398,6 +419,8 @@ pub fn run_with<A: App + 'static>(
     let created = Runtime::new(
         app,
         WinHost {
+            #[cfg(feature = "webview")]
+            web: web::WebManager::default(),
             hwnd,
             tracking_leave: Cell::new(false),
             high_surrogate: Cell::new(0),

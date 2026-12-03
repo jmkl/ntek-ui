@@ -5,9 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Embedded web pages (WebView2) through windows-rs's `windows-webview`.
+webview = ["dep:windows-webview", "dep:windows-core"]
+
 [dependencies]
 gui-core.workspace = true
 gui-ui.workspace = true
 gui-render.workspace = true
 gui-runtime.workspace = true
 windows-window.workspace = true
+windows-webview = { workspace = true, optional = true }
+windows-core = { workspace = true, optional = true }

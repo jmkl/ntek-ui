@@ -15,11 +15,12 @@ enum Page {
     Navigation,
     Data,
     Overlays,
+    Web,
     Responsive,
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::Layout,
         Page::Controls,
         Page::Inputs,
@@ -27,6 +28,7 @@ impl Page {
         Page::Navigation,
         Page::Data,
         Page::Overlays,
+        Page::Web,
         Page::Responsive,
     ];
     fn name(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Page {
             Page::Navigation => "Navigation",
             Page::Data => "Data",
             Page::Overlays => "Overlays",
+            Page::Web => "Web",
             Page::Responsive => "Responsive",
         }
     }
@@ -65,6 +68,7 @@ enum Msg {
     Search(TextField),
     Bio(TextField),
     Submit,
+    Site(usize),
 }
 
 /// (id, depth, label, is_branch) in display order.
@@ -101,6 +105,7 @@ struct Gallery {
     search: TextField,
     bio: TextField,
     submitted: String,
+    site: usize,
 }
 
 impl Gallery {
@@ -129,6 +134,7 @@ impl Gallery {
                 "The quick brown fox jumps over the lazy dog.\nSecond paragraph: select with the mouse, double click a word, triple click a line.",
             ),
             submitted: "nothing yet".into(),
+            site: 0,
         }
     }
 }
@@ -166,6 +172,7 @@ impl App for Gallery {
             Msg::Name(f) => self.name = f,
             Msg::Search(f) => self.search = f,
             Msg::Bio(f) => self.bio = f,
+            Msg::Site(i) => self.site = i,
             Msg::Submit => self.submitted = self.name.text().to_string(),
         }
     }
@@ -186,6 +193,7 @@ impl App for Gallery {
                 Page::Layout => self.layout_page(),
                 Page::Controls => self.controls_page(),
                 Page::Inputs => self.inputs_page(cx),
+                Page::Web => self.web_page(),
                 Page::Display => self.display_page(),
                 Page::Navigation => self.navigation_page(),
                 Page::Data => self.data_page(),
@@ -583,6 +591,40 @@ impl Gallery {
                     .child(w::slider(self.volume, Msg::Volume))
                     .child(w::muted(format!("volume {:.0}%", self.volume * 100.0))),
             ))
+    }
+
+    fn web_page(&self) -> Element<Msg> {
+        const SITES: [(&str, &str); 3] = [
+            (
+                "Microsoft Learn",
+                "https://learn.microsoft.com/windows/dev-environment/",
+            ),
+            ("Example", "https://example.com"),
+            ("Rust", "https://www.rust-lang.org"),
+        ];
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Web view"))
+            .child(w::muted(
+                "An embedded WebView2. It is a native window over this box: it draws above \
+                 our own UI (dropdowns can't cover it; a modal hides it) and handles its own input.",
+            ))
+            .child(
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(2.0)
+                    .children(SITES.iter().enumerate().map(|(i, (name, _))| {
+                        let kind = if i == self.site {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        };
+                        w::button_kind(kind, name.to_string(), Msg::Site(i), false).id(i)
+                    })),
+            )
+            .child(w::webview(SITES[self.site].1).w_full().h(120.0))
     }
 
     fn inputs_page(&self, cx: &ViewCx) -> Element<Msg> {

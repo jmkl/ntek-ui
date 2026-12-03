@@ -10,10 +10,24 @@ pub use text_field::{TextField, TextInput, text_area, text_input};
 
 use std::rc::Rc;
 
-use gui_core::{Color, WindowRole};
+use gui_core::{Color, NativeContent, WindowRole};
 use gui_style::{SCALE, Styled};
 use gui_ui::{Element, Overlay, Placement, ViewCx, div, text};
 use theme as t;
+
+// ------------------------------------------------------------------- web view
+
+/// An embedded web page (WebView2). Needs the `webview` feature of `gui`; without it the
+/// placeholder just stays an empty box. Size it like any element (`.h(96.0)`, `.flex_1()`).
+///
+/// It is a native child window: it draws above everything we render (dropdowns and tooltips
+/// that overlap it are hidden behind it; a modal dialog hides it while open), takes its own
+/// mouse and keyboard input, and has square corners. Changing `url` between views navigates.
+pub fn webview<M>(url: impl Into<String>) -> Element<M> {
+    div()
+        .bg(t::SURFACE_DEEP)
+        .native_view(NativeContent::Web { url: url.into() })
+}
 
 // ---------------------------------------------------------------- typography
 

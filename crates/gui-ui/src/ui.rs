@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gui_core::{
-    Color, CursorIcon, DrawCmd, Event, Key, KeyEvent, Modifiers, MouseButton, Point, PointerEvent,
-    Rect, TextMeasure, WindowRole,
+    Color, CursorIcon, DrawCmd, Event, Key, KeyEvent, Modifiers, MouseButton, NativeContent,
+    NativeView, Point, PointerEvent, Rect, TextMeasure, WindowRole,
 };
 use gui_style::{
     Align, Direction, Justify, Length, Overflow, Overscroll, StyleRefinement, StyleState,
@@ -79,6 +79,7 @@ struct Node<M> {
     /// (x, y) overflow behavior, from the style
     overflow: (Overflow, Overflow),
     role: Option<WindowRole>,
+    native: Option<NativeContent>,
     /// extent of the children relative to `rect`'s origin (incl. far padding); the scrollable size
     content: (f32, f32),
     /// text nodes: the lines chosen at the final width, and the line height
@@ -346,6 +347,7 @@ fn build<M>(
         focus_flag,
         overlays,
         role,
+        native,
         ..
     } = el;
     for overlay in overlays {
@@ -409,6 +411,7 @@ fn build<M>(
         rect: Rect::default(),
         overflow,
         role,
+        native,
         content: (0.0, 0.0),
         lines: Vec::new(),
         line_h: 0.0,
@@ -526,6 +529,49 @@ fn key_scroll_target(
 
 fn scroll_of(scroll: &HashMap<NodeKey, ScrollState>, key: NodeKey) -> (f32, f32) {
     scroll.get(&key).map(|s| s.pos).unwrap_or((0.0, 0.0))
+}
+
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
+    Rect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(0.0),
+        h: (y1 - y0).max(0.0),
+    }
+}
+
+fn collect_native<M>(
+    node: &Node<M>,
+    offset: (f32, f32),
+    clip: Rect,
+    scroll: &HashMap<NodeKey, ScrollState>,
+    out: &mut Vec<NativeView>,
+) {
+    let rect = Rect {
+        x: node.rect.x - offset.0,
+        y: node.rect.y - offset.1,
+        w: node.rect.w,
+        h: node.rect.h,
+    };
+    if let Some(content) = &node.native {
+        out.push(NativeView {
+            key: node.key.0,
+            content: content.clone(),
+            rect: intersect(rect, clip),
+        });
+    }
+    let clip = if node.clips() {
+        intersect(clip, rect)
+    } else {
+        clip
+    };
+    let s = scroll_of(scroll, node.key);
+    let offset = (offset.0 + s.0, offset.1 + s.1);
+    for c in &node.children {
+        collect_native(c, offset, clip, scroll, out);
+    }
 }
 
 fn collect_scrollables<M>(node: &Node<M>, out: &mut HashMap<NodeKey, (f32, f32)>) {
@@ -1121,6 +1167,33 @@ impl<A: App> Ui<A> {
             }
         }
         None
+    }
+
+    /// Native views (embedded web pages) with their current window rectangles in logical px,
+    /// after the latest layout: scroll offsets applied, clipped by scroll containers and the
+    /// window. Empty rectangles for views that are out of sight, or while a modal overlay is
+    /// open (native views would draw over its backdrop and dialog).
+    pub fn native_views(&self) -> Vec<NativeView> {
+        let mut out = Vec::new();
+        let Some(r) = &self.root else { return out };
+        let window = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: self.layout_size.0,
+            h: self.layout_size.1,
+        };
+        collect_native(&r.node, (0.0, 0.0), window, &self.scroll, &mut out);
+        if self.modal_key.is_some() {
+            for v in &mut out {
+                v.rect = Rect {
+                    x: v.rect.x,
+                    y: v.rect.y,
+                    w: 0.0,
+                    h: 0.0,
+                };
+            }
+        }
+        out
     }
 
     /// Cursor shape for the pointer's current spot: the deepest element under it (or, during

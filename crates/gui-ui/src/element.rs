@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::panic::Location;
 use std::rc::Rc;
 
-use gui_core::{Color, KeyEvent, Point, PointerEvent, WindowRole};
+use gui_core::{Color, KeyEvent, NativeContent, Point, PointerEvent, WindowRole};
 use gui_style::{StyleRefinement, Styled};
 
 /// Event handlers. Key/char/wheel handlers return `None` to let the event bubble up.
@@ -119,6 +119,7 @@ pub struct Element<M> {
     pub(crate) disabled: bool,
     pub(crate) overlays: Vec<Overlay<M>>,
     pub(crate) role: Option<WindowRole>,
+    pub(crate) native: Option<NativeContent>,
     pub(crate) site: &'static Location<'static>,
 }
 
@@ -144,6 +145,7 @@ impl<M> Element<M> {
             disabled: false,
             overlays: Vec::new(),
             role: None,
+            native: None,
             site,
         }
     }
@@ -169,6 +171,14 @@ impl<M> Element<M> {
     /// Shorthand for `window_role(WindowRole::Drag)`.
     pub fn window_drag(self) -> Self {
         self.window_role(WindowRole::Drag)
+    }
+
+    /// Make this element the placeholder of a native view (an embedded web page): the box
+    /// is laid out like any other, and the platform puts the view over it. See
+    /// `NativeView` for the limits of native views.
+    pub fn native_view(mut self, content: NativeContent) -> Self {
+        self.native = Some(content);
+        self
     }
 
     /// Attach an overlay (see `Overlay`). Anchored placements use this element's box.

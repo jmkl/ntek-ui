@@ -766,3 +766,84 @@ fn view_sees_the_maximized_state() {
     ui.paint(100.0, 100.0, &mut Fixed, t);
     assert_eq!(ui.app.0.get(), Some(true));
 }
+
+// ---------------------------------------------------------------- native views
+
+fn web(url: &str) -> NativeContent {
+    NativeContent::Web { url: url.into() }
+}
+
+fn rect_of(h: &H, i: usize) -> (f32, f32, f32, f32) {
+    let r = h.ui.native_views()[i].rect;
+    (r.x, r.y, r.w, r.h)
+}
+
+#[test]
+fn native_view_follows_its_placeholder() {
+    fn v(_: &Probe) -> Element<String> {
+        root()
+            .child(div().w_px(100.0).h_px(30.0))
+            .child(div().w_px(120.0).h_px(80.0).native_view(web("a")))
+    }
+    let h = H::new(v);
+    let views = h.ui.native_views();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].content, web("a"));
+    assert_eq!(rect_of(&h, 0), (0.0, 30.0, 120.0, 80.0));
+}
+
+#[test]
+fn native_view_is_clipped_and_moves_with_scrolling() {
+    fn v(_: &Probe) -> Element<String> {
+        root().child(
+            div()
+                .w_px(100.0)
+                .h_px(50.0)
+                .flex_col()
+                .overflow_y_scroll()
+                .child(div().w_px(100.0).h_px(40.0))
+                .child(div().w_px(100.0).h_px(60.0).native_view(web("a"))),
+        )
+    }
+    let mut h = H::new(v);
+    // top: only 10 of its 60 px are inside the 50 px box
+    assert_eq!(rect_of(&h, 0), (0.0, 40.0, 100.0, 10.0));
+    h.send(Event::Wheel {
+        pos: Point { x: 10.0, y: 10.0 },
+        dx: 0.0,
+        dy: -1.0,
+    });
+    h.settle();
+    // scrolled to the end (content 100, view 50): the view now fills the box's lower part
+    assert_eq!(rect_of(&h, 0), (0.0, 0.0, 100.0, 50.0));
+}
+
+#[test]
+fn native_view_is_hidden_while_a_modal_is_open() {
+    fn v(p: &Probe) -> Element<String> {
+        let el = modal_view(p);
+        el.child(div().w_px(50.0).h_px(50.0).native_view(web("a")))
+    }
+    let mut h = H::new(v);
+    assert_eq!(rect_of(&h, 0).2, 50.0);
+    h.click(10.0, 10.0); // "open"
+    assert_eq!(rect_of(&h, 0).2, 0.0);
+    h.click(10.0, 190.0); // backdrop: dismiss
+    assert_eq!(rect_of(&h, 0).2, 50.0);
+}
+
+#[test]
+fn views_keep_their_identity_across_rebuilds() {
+    fn v(_: &Probe) -> Element<String> {
+        root()
+            .child(div().w_px(10.0).h_px(10.0).native_view(web("a")))
+            .child(div().w_px(10.0).h_px(10.0).native_view(web("b")))
+    }
+    let mut h = H::new(v);
+    let before: Vec<u64> = h.ui.native_views().iter().map(|n| n.key).collect();
+    h.ui.invalidate();
+    h.frame();
+    let after: Vec<u64> = h.ui.native_views().iter().map(|n| n.key).collect();
+    assert_eq!(before, after);
+    assert_ne!(before[0], before[1]);
+}

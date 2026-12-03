@@ -26,6 +26,10 @@ pub trait Host {
     fn request_frame(&self) {
         self.request_redraw();
     }
+
+    /// The native views (embedded web pages) and their rectangles in *device* pixels, after
+    /// every painted frame. Create, move, hide or close the OS views to match. Default: none.
+    fn sync_native_views(&self, _views: &[gui_core::NativeView]) {}
 }
 
 pub struct Runtime<A: App, H: Host> {
@@ -39,6 +43,8 @@ pub struct Runtime<A: App, H: Host> {
     scale: f32,
     /// last (resize, ui build+layout+paint, gpu render+present) durations in ms, for tracing
     timing: (f64, f64, f64),
+    /// native views existed at the last frame (so the host hears when the last one goes)
+    had_native: bool,
 }
 
 impl<A: App, H: Host> Runtime<A, H> {
@@ -64,6 +70,7 @@ impl<A: App, H: Host> Runtime<A, H> {
             size,
             scale,
             timing: (0.0, 0.0, 0.0),
+            had_native: false,
         })
     }
 
@@ -172,6 +179,20 @@ impl<A: App, H: Host> Runtime<A, H> {
         let t0 = std::time::Instant::now();
         let frame = self.ui.paint(lw, lh, &mut self.text, t0);
         let t1 = std::time::Instant::now();
+        let mut views = self.ui.native_views();
+        if !views.is_empty() || self.had_native {
+            let s = self.scale;
+            for v in &mut views {
+                v.rect = gui_core::Rect {
+                    x: (v.rect.x * s).round(),
+                    y: (v.rect.y * s).round(),
+                    w: (v.rect.w * s).round(),
+                    h: (v.rect.h * s).round(),
+                };
+            }
+            self.host.sync_native_views(&views);
+            self.had_native = !views.is_empty();
+        }
         let ok = self.gpu.render(&frame.cmds, CLEAR, self.scale);
         self.timing.1 = (t1 - t0).as_secs_f64() * 1000.0;
         self.timing.2 = t1.elapsed().as_secs_f64() * 1000.0;

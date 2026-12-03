@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Embedded web pages: `widgets::webview(url)`. Needs the WebView2 runtime (ships with Windows 11).
+webview = ["gui-platform/webview"]
+
 [dependencies]
 gui-core.workspace = true
 gui-style.workspace = true
