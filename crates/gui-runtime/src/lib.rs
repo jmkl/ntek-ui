@@ -1,0 +1,184 @@
+//! Backend-agnostic runtime: owns the app, renderer and text system, and exposes a tiny
+//! surface for a windowing backend to drive. A backend (gui-platform, or any other)
+//! only has to: create a window, implement `Host`, and forward resize / scale / input /
+//! paint requests to `Runtime`.
+
+use gui_core::{Color, Event, Point, WindowRole};
+use gui_render::{Gpu, rwh};
+use gui_text::TextSystem;
+use gui_ui::{App, Ui};
+
+const CLEAR: Color = Color {
+    r: 0.06,
+    g: 0.09,
+    b: 0.16,
+    a: 1.0,
+};
+
+/// What the runtime needs back from the window system.
+pub trait Host {
+    /// Ask the backend to deliver a paint request (call `Runtime::paint`) soon.
+    fn request_redraw(&self);
+
+    /// Like `request_redraw`, but called while an animation is running. Backends can
+    /// pace this to the display (vsync / frame callbacks); the default just redraws,
+    /// which is vsync-paced already when presenting with `Fifo`.
+    fn request_frame(&self) {
+        self.request_redraw();
+    }
+}
+
+pub struct Runtime<A: App, H: Host> {
+    ui: Ui<A>,
+    gpu: Gpu,
+    text: TextSystem,
+    host: H,
+    /// device pixels
+    size: (u32, u32),
+    /// device pixels per logical pixel
+    scale: f32,
+    /// last (resize, ui build+layout+paint, gpu render+present) durations in ms, for tracing
+    timing: (f64, f64, f64),
+}
+
+impl<A: App, H: Host> Runtime<A, H> {
+    /// `size` in device pixels. `display`/`window` are raw-window-handle values
+    /// (`gui_render::win32_handles` builds them from an HWND).
+    pub fn new(
+        app: A,
+        host: H,
+        display: rwh::RawDisplayHandle,
+        window: rwh::RawWindowHandle,
+        size: (u32, u32),
+        scale: f32,
+    ) -> Result<Self, gui_render::GpuError> {
+        let mut text = TextSystem::new();
+        text.set_scale(scale);
+        let size = (size.0.max(1), size.1.max(1));
+        let gpu = Gpu::new(display, window, size.0, size.1)?;
+        Ok(Self {
+            ui: Ui::new(app),
+            gpu,
+            text,
+            host,
+            size,
+            scale,
+            timing: (0.0, 0.0, 0.0),
+        })
+    }
+
+    pub fn host(&self) -> &H {
+        &self.host
+    }
+
+    /// Client size in device pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Cursor shape for the pointer's current position (answer to `WM_SETCURSOR`).
+    pub fn cursor(&self) -> gui_core::CursorIcon {
+        self.ui.cursor()
+    }
+
+    /// Device pixels per logical pixel.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Frameless windows: what the frame should do at this client position (device px).
+    /// Answers the OS hit-test (`WM_NCHITTEST`) from the elements' `window_role`s.
+    pub fn window_role_at(&self, p: Point) -> Option<WindowRole> {
+        self.ui.window_role_at(Point {
+            x: p.x / self.scale,
+            y: p.y / self.scale,
+        })
+    }
+
+    /// The window was maximized or restored.
+    pub fn set_maximized(&mut self, maximized: bool) {
+        self.ui.set_maximized(maximized);
+        self.host.request_redraw();
+    }
+
+    /// The user started / finished dragging a window edge (see `Gpu::set_live_resize`).
+    /// (resize, ui, render) ms of the latest frame.
+    pub fn timing(&self) -> (f64, f64, f64) {
+        self.timing
+    }
+
+    pub fn set_live_resize(&mut self, on: bool) {
+        self.gpu.set_live_resize(on);
+        if !on {
+            self.host.request_redraw();
+        }
+    }
+
+    /// New client size in device pixels.
+    pub fn resize(&mut self, w: u32, h: u32) {
+        self.size = (w, h);
+        let t = std::time::Instant::now();
+        self.gpu.resize(w, h);
+        self.timing.0 = t.elapsed().as_secs_f64() * 1000.0;
+        self.host.request_redraw();
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
+        self.text.set_scale(scale);
+        self.ui.invalidate(); // text metrics changed
+        self.host.request_redraw();
+    }
+
+    /// Input in *device* pixels; positions are converted to logical here.
+    pub fn event(&mut self, e: Event) {
+        let s = self.scale;
+        let l = |p: Point| Point {
+            x: p.x / s,
+            y: p.y / s,
+        };
+        let e = match e {
+            Event::MouseMove(p) => Event::MouseMove(l(p)),
+            Event::MouseDown { pos, button, mods } => Event::MouseDown {
+                pos: l(pos),
+                button,
+                mods,
+            },
+            Event::MouseUp { pos, button, mods } => Event::MouseUp {
+                pos: l(pos),
+                button,
+                mods,
+            },
+            Event::Wheel { pos, dx, dy } => Event::Wheel {
+                pos: l(pos),
+                dx,
+                dy,
+            },
+            other => other,
+        };
+        let ui = &mut self.ui;
+        // handlers (text fields) measure text through this while they run
+        if gui_core::scope_text_measure(&mut self.text, || ui.event(e)) {
+            self.host.request_redraw();
+        }
+    }
+
+    /// Run (view ->) layout -> paint -> render. Call from the backend's paint handler.
+    pub fn paint(&mut self) {
+        let (lw, lh) = (
+            self.size.0 as f32 / self.scale,
+            self.size.1 as f32 / self.scale,
+        );
+        let t0 = std::time::Instant::now();
+        let frame = self.ui.paint(lw, lh, &mut self.text, t0);
+        let t1 = std::time::Instant::now();
+        let ok = self.gpu.render(&frame.cmds, CLEAR, self.scale);
+        self.timing.1 = (t1 - t0).as_secs_f64() * 1000.0;
+        self.timing.2 = t1.elapsed().as_secs_f64() * 1000.0;
+        if !ok {
+            self.host.request_redraw(); // frame skipped; try again
+        } else if frame.animating {
+            self.host.request_frame();
+        }
+    }
+}

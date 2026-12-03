@@ -1,0 +1,13 @@
+[package]
+name = "gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gui-core.workspace = true
+gui-style.workspace = true
+gui-ui.workspace = true
+gui-widgets.workspace = true
+gui-platform.workspace = true

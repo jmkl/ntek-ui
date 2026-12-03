@@ -1,0 +1,768 @@
+//! Headless event-flow tests: scripted input in, messages out. No window, GPU or text
+//! backend; sizes are explicit so layout is deterministic.
+
+use super::*;
+use crate::{div, text};
+use gui_core::WindowRole;
+use gui_style::Styled;
+
+struct Fixed;
+impl TextMeasure for Fixed {
+    fn measure(&mut self, _: &str, _: f32) -> (f32, f32) {
+        (10.0, 10.0)
+    }
+}
+
+/// App whose update just records messages, and whose view is a plain function of the log.
+struct Probe {
+    log: Vec<String>,
+    build: fn(&Probe) -> Element<String>,
+}
+
+impl App for Probe {
+    type Msg = String;
+    fn update(&mut self, msg: String) {
+        self.log.push(msg);
+    }
+    fn view(&self, _: &ViewCx) -> Element<String> {
+        (self.build)(self)
+    }
+}
+
+struct H {
+    ui: Ui<Probe>,
+    t0: Instant,
+    ms: u64,
+}
+
+const NO_MODS: Modifiers = Modifiers {
+    shift: false,
+    ctrl: false,
+    alt: false,
+};
+
+impl H {
+    fn new(build: fn(&Probe) -> Element<String>) -> H {
+        let mut h = H {
+            ui: Ui::new(Probe {
+                log: Vec::new(),
+                build,
+            }),
+            t0: Instant::now(),
+            ms: 0,
+        };
+        h.frame();
+        h
+    }
+
+    fn now(&self) -> Instant {
+        self.t0 + Duration::from_millis(self.ms)
+    }
+
+    /// Paint one frame (build + layout when needed).
+    fn frame(&mut self) {
+        let now = self.now();
+        self.ui.paint(200.0, 200.0, &mut Fixed, now);
+    }
+
+    /// Advance the clock and paint until scroll easing settles.
+    fn settle(&mut self) {
+        for _ in 0..60 {
+            self.ms += 16;
+            self.frame();
+        }
+    }
+
+    fn send(&mut self, e: Event) {
+        let now = self.now();
+        self.ui.event_at(e, now);
+        self.frame();
+    }
+
+    fn mv(&mut self, x: f32, y: f32) {
+        self.send(Event::MouseMove(Point { x, y }));
+    }
+    fn down(&mut self, x: f32, y: f32) {
+        self.send(Event::MouseDown {
+            pos: Point { x, y },
+            button: MouseButton::Left,
+            mods: NO_MODS,
+        });
+    }
+    fn up(&mut self, x: f32, y: f32) {
+        self.send(Event::MouseUp {
+            pos: Point { x, y },
+            button: MouseButton::Left,
+            mods: NO_MODS,
+        });
+    }
+    fn click(&mut self, x: f32, y: f32) {
+        self.down(x, y);
+        self.up(x, y);
+    }
+    fn key(&mut self, key: Key) {
+        self.send(Event::KeyDown(KeyEvent {
+            key,
+            mods: NO_MODS,
+            repeat: false,
+        }));
+    }
+    fn log(&self) -> Vec<&str> {
+        self.ui.app.log.iter().map(|s| s.as_str()).collect()
+    }
+}
+
+fn root() -> Element<String> {
+    div().size_full().flex_col()
+}
+
+// ---------------------------------------------------------------- clicks
+
+fn button_view(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .w_px(100.0)
+            .h_px(30.0)
+            .on_click("click".to_string())
+            .child(text("ok")),
+    )
+}
+
+#[test]
+fn click_inside_fires_once() {
+    let mut h = H::new(button_view);
+    h.click(10.0, 10.0);
+    assert_eq!(h.log(), ["click"]);
+}
+
+#[test]
+fn click_miss_and_release_elsewhere_do_nothing() {
+    let mut h = H::new(button_view);
+    h.click(150.0, 100.0); // empty area
+    h.down(10.0, 10.0);
+    h.up(150.0, 100.0); // pressed on the button, released outside
+    assert!(h.log().is_empty());
+}
+
+#[test]
+fn hover_and_active_follow_pointer() {
+    let mut h = H::new(button_view);
+    h.mv(10.0, 10.0);
+    assert_eq!(h.ui.hover.len(), 1);
+    h.down(10.0, 10.0);
+    // the pressed element and its ancestors (like CSS :active): button + root
+    assert_eq!(h.ui.active.len(), 2);
+    h.up(10.0, 10.0);
+    assert!(h.ui.active.is_empty());
+    h.mv(150.0, 150.0);
+    assert!(h.ui.hover.is_empty());
+}
+
+#[test]
+fn keyboard_activation() {
+    let mut h = H::new(button_view);
+    h.key(Key::Tab);
+    assert!(h.ui.focused.is_some());
+    h.key(Key::Enter);
+    h.key(Key::Space);
+    assert_eq!(h.log(), ["click", "click"]);
+}
+
+#[test]
+fn disabled_gets_nothing() {
+    fn v(_: &Probe) -> Element<String> {
+        root().child(
+            div()
+                .w_px(100.0)
+                .h_px(30.0)
+                .disabled(true)
+                .on_click("click".to_string())
+                .on_pointer_down(|_| Some("down".to_string())),
+        )
+    }
+    let mut h = H::new(v);
+    h.click(10.0, 10.0);
+    h.key(Key::Tab);
+    h.key(Key::Enter);
+    assert!(h.log().is_empty());
+}
+
+// ------------------------------------------------------------ pointer capture
+
+fn slider_view(_: &Probe) -> Element<String> {
+    // 20 px gap above, so local coordinates differ from window coordinates
+    root().child(div().h_px(20.0)).child(
+        div()
+            .w_px(100.0)
+            .h_px(20.0)
+            .on_pointer_down(|e| {
+                Some(format!(
+                    "down {:.0},{:.0} of {:.0}",
+                    e.local.x, e.local.y, e.size.0
+                ))
+            })
+            .on_pointer_drag(|e| Some(format!("drag {:.0}", e.local.x)))
+            .on_pointer_up(|e| Some(format!("up {:.0}", e.local.x)))
+            .on_pointer_cancel(|| Some("cancel".to_string())),
+    )
+}
+
+#[test]
+fn drag_is_captured_outside_the_element_and_window() {
+    let mut h = H::new(slider_view);
+    h.down(30.0, 25.0);
+    h.mv(60.0, 100.0); // far below the slider
+    h.mv(-40.0, 25.0); // left of the window
+    h.up(500.0, 25.0); // released far to the right
+    h.mv(70.0, 25.0); // capture is over: no more drag events
+    assert_eq!(
+        h.log(),
+        ["down 30,5 of 100", "drag 60", "drag -40", "up 500"]
+    );
+}
+
+#[test]
+fn moves_without_press_are_not_drags() {
+    let mut h = H::new(slider_view);
+    h.mv(30.0, 25.0);
+    h.mv(40.0, 25.0);
+    assert!(h.log().is_empty());
+}
+
+#[test]
+fn escape_cancels_the_capture() {
+    let mut h = H::new(slider_view);
+    h.down(30.0, 25.0);
+    h.key(Key::Escape);
+    h.mv(50.0, 25.0);
+    h.up(50.0, 25.0);
+    assert_eq!(h.log(), ["down 30,5 of 100", "cancel"]);
+}
+
+#[test]
+fn window_focus_loss_cancels_the_capture() {
+    let mut h = H::new(slider_view);
+    h.down(30.0, 25.0);
+    h.send(Event::WindowFocus(false));
+    h.mv(50.0, 25.0);
+    assert_eq!(h.log(), ["down 30,5 of 100", "cancel"]);
+}
+
+#[test]
+fn capture_survives_rebuilds_while_the_element_exists() {
+    let mut h = H::new(slider_view);
+    h.down(30.0, 25.0); // update() -> rebuild
+    h.mv(40.0, 25.0); // update() -> rebuild
+    h.mv(50.0, 25.0);
+    assert_eq!(h.log().len(), 3);
+}
+
+#[test]
+fn capture_is_dropped_when_the_element_disappears() {
+    fn v(p: &Probe) -> Element<String> {
+        if p.log.is_empty() {
+            root().child(
+                div()
+                    .w_px(100.0)
+                    .h_px(20.0)
+                    .on_pointer_down(|_| Some("down".to_string()))
+                    .on_pointer_drag(|_| Some("drag".to_string()))
+                    .on_pointer_up(|_| Some("up".to_string())),
+            )
+        } else {
+            root() // gone after the first message
+        }
+    }
+    let mut h = H::new(v);
+    h.down(10.0, 10.0);
+    h.mv(20.0, 10.0);
+    h.up(20.0, 10.0);
+    assert_eq!(h.log(), ["down"]);
+    assert!(h.ui.capture.is_none());
+}
+
+#[test]
+fn local_position_accounts_for_scroll() {
+    fn v(_: &Probe) -> Element<String> {
+        root().child(
+            div()
+                .w_px(100.0)
+                .h_px(50.0)
+                .flex_col()
+                .overflow_y_scroll()
+                .children((0..5).map(|i| {
+                    div()
+                        .id(i)
+                        .w_px(100.0)
+                        .h_px(30.0)
+                        .on_pointer_down(move |e| Some(format!("row {i} y {:.0}", e.local.y)))
+                })),
+        )
+    }
+    let mut h = H::new(v);
+    h.send(Event::Wheel {
+        pos: Point { x: 10.0, y: 10.0 },
+        dx: 0.0,
+        dy: -1.0, // one notch down = 48 px
+    });
+    h.settle();
+    h.down(10.0, 20.0); // content y = 68: row 2 spans 60..90
+    assert_eq!(h.log(), ["row 2 y 8"]);
+}
+
+// ------------------------------------------------------------- multi-click
+
+fn count_view(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .w_px(100.0)
+            .h_px(30.0)
+            .on_pointer_down(|e| Some(format!("{}", e.click_count))),
+    )
+}
+
+#[test]
+fn click_count_increments_within_time_and_distance() {
+    let mut h = H::new(count_view);
+    h.down(10.0, 10.0);
+    h.ms += 200;
+    h.down(11.0, 10.0);
+    h.ms += 200;
+    h.down(10.0, 11.0);
+    h.ms += 700; // too slow: restarts
+    h.down(10.0, 10.0);
+    h.ms += 100;
+    h.down(40.0, 10.0); // too far: restarts
+    assert_eq!(h.log(), ["1", "2", "3", "1", "1"]);
+}
+
+// -------------------------------------------------------------------- scroll
+
+#[test]
+fn horizontal_container_takes_the_vertical_wheel() {
+    fn v(_: &Probe) -> Element<String> {
+        root().child(
+            div()
+                .w_px(100.0)
+                .h_px(30.0)
+                .flex_row()
+                .overflow_x_scroll()
+                .children((0..6).map(|i| div().id(i).w_px(60.0).h_px(30.0))),
+        )
+    }
+    let mut h = H::new(v);
+    h.send(Event::Wheel {
+        pos: Point { x: 10.0, y: 10.0 },
+        dx: 0.0,
+        dy: -1.0,
+    });
+    h.settle();
+    let key = h.ui.scroll.keys().next().copied().expect("scroll state");
+    assert!(h.ui.scroll[&key].pos.0 > 0.0);
+}
+
+// ------------------------------------------------------------------ overlays
+
+fn is_open(p: &Probe) -> bool {
+    p.log.iter().fold(false, |open, m| match m.as_str() {
+        "toggle" => !open,
+        "dismiss" => false,
+        _ => open,
+    })
+}
+
+/// 100x30 trigger at the top with a 100x100 "under" area below it; the popup (60x40) hangs
+/// under the trigger and overlaps "under".
+fn dropdown_view(p: &Probe) -> Element<String> {
+    root()
+        .child(
+            div()
+                .w_px(100.0)
+                .h_px(30.0)
+                .on_click("toggle".to_string())
+                .overlay_if(is_open(p), || {
+                    Overlay::new(
+                        div().w_px(60.0).h_px(40.0).on_click("item".to_string()),
+                        Placement::Below,
+                    )
+                    .on_dismiss("dismiss".to_string())
+                }),
+        )
+        .child(div().w_px(100.0).h_px(100.0).on_click("under".to_string()))
+}
+
+#[test]
+fn popup_sits_under_its_anchor_and_takes_the_click_first() {
+    let mut h = H::new(dropdown_view);
+    h.click(10.0, 10.0); // open
+    h.click(10.0, 40.0); // popup spans y 34..74, on top of "under"
+    assert_eq!(h.log(), ["toggle", "item"]);
+}
+
+#[test]
+fn press_outside_dismisses_and_still_reaches_what_is_under() {
+    let mut h = H::new(dropdown_view);
+    h.click(10.0, 10.0);
+    h.click(10.0, 100.0); // outside the popup, on "under"
+    assert_eq!(h.log(), ["toggle", "dismiss", "under"]);
+}
+
+#[test]
+fn pressing_the_anchor_toggles_instead_of_dismiss_then_reopen() {
+    let mut h = H::new(dropdown_view);
+    h.click(10.0, 10.0);
+    h.click(10.0, 10.0);
+    assert_eq!(h.log(), ["toggle", "toggle"]);
+}
+
+#[test]
+fn escape_dismisses_the_popup() {
+    let mut h = H::new(dropdown_view);
+    h.click(10.0, 10.0);
+    h.key(Key::Escape);
+    assert_eq!(h.log(), ["toggle", "dismiss"]);
+    h.key(Key::Escape); // nothing open any more
+    assert_eq!(h.log().len(), 2);
+}
+
+#[test]
+fn popup_gets_hover() {
+    let mut h = H::new(dropdown_view);
+    h.click(10.0, 10.0);
+    h.mv(10.0, 40.0);
+    // popup + (its layer root is the popup itself)
+    assert_eq!(h.ui.hover.len(), 1);
+    h.mv(10.0, 100.0);
+    assert_eq!(h.ui.hover.len(), 1); // "under" only
+}
+
+#[test]
+fn placement_flips_and_stays_inside_the_window() {
+    let win = (200.0, 200.0);
+    let anchor = Rect {
+        x: 150.0,
+        y: 170.0,
+        w: 40.0,
+        h: 20.0,
+    };
+    // no room below -> above
+    let p = place(Placement::Below, anchor, (60.0, 40.0), win);
+    assert_eq!((p.x, p.y), (140.0, 126.0));
+    // roomy: below, left-aligned
+    let a2 = Rect {
+        x: 10.0,
+        y: 10.0,
+        w: 40.0,
+        h: 20.0,
+    };
+    let p = place(Placement::Below, a2, (60.0, 40.0), win);
+    assert_eq!((p.x, p.y), (10.0, 34.0));
+    // right-aligned
+    let p = place(Placement::BelowEnd, a2, (60.0, 40.0), win);
+    assert_eq!(p.x, 0.0); // 10 + 40 - 60 = -10, clamped
+    let p = place(Placement::Center, a2, (60.0, 40.0), win);
+    assert_eq!((p.x, p.y), (70.0, 80.0));
+    let p = place(
+        Placement::At(Point { x: 500.0, y: -5.0 }),
+        a2,
+        (60.0, 40.0),
+        win,
+    );
+    assert_eq!((p.x, p.y), (140.0, 0.0));
+}
+
+fn is_dialog_open(p: &Probe) -> bool {
+    p.log.iter().fold(false, |open, m| match m.as_str() {
+        "open" => true,
+        "close" => false,
+        _ => open,
+    })
+}
+
+/// Open button + 100x100 "under" area; the dialog (80x60) is centered and modal.
+fn modal_view(p: &Probe) -> Element<String> {
+    root()
+        .overlay_if(is_dialog_open(p), || {
+            Overlay::new(
+                div()
+                    .w_px(80.0)
+                    .h_px(60.0)
+                    .flex_col()
+                    .child(div().w_px(80.0).h_px(20.0).on_click("close".to_string())),
+                Placement::Center,
+            )
+            .modal()
+            .on_dismiss("close".to_string())
+        })
+        .child(div().w_px(100.0).h_px(30.0).on_click("open".to_string()))
+        .child(div().w_px(100.0).h_px(100.0).on_click("under".to_string()))
+}
+
+#[test]
+fn modal_blocks_what_is_under_and_backdrop_press_dismisses() {
+    let mut h = H::new(modal_view);
+    h.click(10.0, 10.0); // open (centered dialog: x 60..140, y 70..130)
+    h.click(10.0, 100.0); // "under", but the modal is in the way
+    assert_eq!(h.log(), ["open", "close"]);
+}
+
+#[test]
+fn modal_body_swallows_clicks_that_hit_nothing() {
+    let mut h = H::new(modal_view);
+    h.click(10.0, 10.0);
+    h.click(100.0, 120.0); // inside the dialog, below its button
+    assert_eq!(h.log(), ["open"]);
+    h.click(100.0, 80.0); // the dialog's button (y 70..90)
+    assert_eq!(h.log(), ["open", "close"]);
+}
+
+#[test]
+fn modal_wheel_does_not_reach_the_page() {
+    let mut h = H::new(modal_view);
+    h.click(10.0, 10.0);
+    h.send(Event::Wheel {
+        pos: Point { x: 10.0, y: 100.0 },
+        dx: 0.0,
+        dy: -1.0,
+    });
+    assert!(h.ui.scroll.values().all(|s| s.target == (0.0, 0.0)));
+}
+
+#[test]
+fn modal_traps_focus_and_gives_it_back() {
+    let mut h = H::new(modal_view);
+    h.key(Key::Tab); // focus the "open" button
+    let before = h.ui.focused;
+    assert!(before.is_some());
+    h.key(Key::Enter); // opens the dialog
+    let inside = h.ui.focused;
+    assert!(
+        inside.is_some() && inside != before,
+        "focus moves into the dialog"
+    );
+    h.key(Key::Tab);
+    h.key(Key::Tab);
+    assert_eq!(h.ui.focused, inside, "Tab cannot leave the dialog");
+    h.key(Key::Enter); // dialog button: close
+    assert_eq!(h.log(), ["open", "close"]);
+    assert_eq!(h.ui.focused, before, "focus returns to the opener");
+}
+
+#[test]
+fn escape_closes_the_modal() {
+    let mut h = H::new(modal_view);
+    h.click(10.0, 10.0);
+    h.key(Key::Escape);
+    assert_eq!(h.log(), ["open", "close"]);
+}
+
+#[test]
+fn overlay_drawn_after_the_page_with_its_backdrop() {
+    let mut h = H::new(modal_view);
+    h.click(10.0, 10.0);
+    let now = h.now();
+    let frame = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    // backdrop covers the whole window
+    let backdrop = frame.cmds.iter().position(
+        |c| matches!(c, DrawCmd::Rect { rect, .. } if rect.w == 200.0 && rect.h == 200.0),
+    );
+    assert!(backdrop.is_some());
+}
+
+// ------------------------------------------------------------------ text wrapping
+
+/// 10 px per character, 20 px lines.
+struct Mono;
+impl TextMeasure for Mono {
+    fn measure(&mut self, t: &str, _: f32) -> (f32, f32) {
+        (t.chars().count() as f32 * 10.0, 20.0)
+    }
+}
+
+/// (text, y) of every drawn text line.
+fn texts(ui: &mut Ui<Probe>, w: f32, h: f32, ms: u64, t0: Instant) -> Vec<(String, f32)> {
+    let f = ui.paint(w, h, &mut Mono, t0 + Duration::from_millis(ms));
+    f.cmds
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Text { text, pos, .. } => Some((text.clone(), pos.y)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn lines_of(v: &[(String, f32)]) -> Vec<&str> {
+    v.iter().map(|(t, _)| t.as_str()).collect()
+}
+
+fn probe(build: fn(&Probe) -> Element<String>) -> Ui<Probe> {
+    Ui::new(Probe {
+        log: Vec::new(),
+        build,
+    })
+}
+
+#[test]
+fn text_wraps_to_its_container_width() {
+    fn v(_: &Probe) -> Element<String> {
+        root().child(
+            div()
+                .w_px(100.0)
+                .flex_col()
+                .child(text("the quick brown fox")),
+        )
+    }
+    let mut ui = probe(v);
+    let out = texts(&mut ui, 300.0, 300.0, 0, Instant::now());
+    assert_eq!(lines_of(&out), ["the quick", "brown fox"]);
+    assert_eq!((out[0].1, out[1].1), (0.0, 20.0)); // stacked by line height
+}
+
+#[test]
+fn text_reflows_when_the_window_is_resized() {
+    fn v(_: &Probe) -> Element<String> {
+        root().p(0.0).child(text("aaaa bbbb cccc dddd")) // 190 px on one line
+    }
+    let t0 = Instant::now();
+    let mut ui = probe(v);
+    assert_eq!(
+        lines_of(&texts(&mut ui, 300.0, 300.0, 0, t0)),
+        ["aaaa bbbb cccc dddd"]
+    );
+    assert_eq!(
+        lines_of(&texts(&mut ui, 100.0, 300.0, 16, t0)),
+        ["aaaa bbbb", "cccc dddd"]
+    );
+    assert_eq!(
+        lines_of(&texts(&mut ui, 60.0, 300.0, 32, t0)),
+        ["aaaa", "bbbb", "cccc", "dddd"]
+    );
+    // and back
+    assert_eq!(
+        lines_of(&texts(&mut ui, 300.0, 300.0, 48, t0)),
+        ["aaaa bbbb cccc dddd"]
+    );
+}
+
+#[test]
+fn nowrap_text_stays_on_one_line() {
+    fn v(_: &Probe) -> Element<String> {
+        root().child(
+            div()
+                .w_px(100.0)
+                .flex_col()
+                .child(text("the quick brown fox").nowrap()),
+        )
+    }
+    let mut ui = probe(v);
+    let out = texts(&mut ui, 300.0, 300.0, 0, Instant::now());
+    assert_eq!(lines_of(&out), ["the quick brown fox"]);
+}
+
+#[test]
+fn wrapped_text_pushes_following_content_down() {
+    fn v(_: &Probe) -> Element<String> {
+        root()
+            .child(
+                div()
+                    .w_px(100.0)
+                    .flex_col()
+                    .child(text("the quick brown fox")), // 2 lines = 40 px
+            )
+            .child(div().w_px(100.0).h_px(10.0).on_click("marker".to_string()))
+    }
+    let mut ui = probe(v);
+    let t = Instant::now();
+    ui.paint(300.0, 300.0, &mut Mono, t);
+    let m = Modifiers::default();
+    let at = Point { x: 5.0, y: 45.0 }; // below the two text lines
+    for e in [
+        Event::MouseDown {
+            pos: at,
+            button: MouseButton::Left,
+            mods: m,
+        },
+        Event::MouseUp {
+            pos: at,
+            button: MouseButton::Left,
+            mods: m,
+        },
+    ] {
+        ui.event_at(e, t);
+        ui.paint(300.0, 300.0, &mut Mono, t);
+    }
+    assert_eq!(ui.app.log, ["marker"]);
+}
+
+// ------------------------------------------------------------- window frame roles
+
+fn titlebar_view(_: &Probe) -> Element<String> {
+    root()
+        .child(
+            div()
+                .w_px(200.0)
+                .h_px(30.0)
+                .flex_row()
+                .window_drag()
+                .child(text("title")) // plain text: still the drag region
+                .child(div().w_px(50.0).h_px(20.0).on_click("search".to_string()))
+                .child(div().grow())
+                .child(
+                    div()
+                        .w_px(30.0)
+                        .h_px(30.0)
+                        .hover(|s| s.bg(Color::WHITE))
+                        .window_role(WindowRole::Close),
+                ),
+        )
+        .child(div().w_px(200.0).h_px(100.0))
+}
+
+#[test]
+fn frame_roles_follow_the_element_under_the_pointer() {
+    let h = H::new(titlebar_view);
+    let role = |x, y| h.ui.window_role_at(Point { x, y });
+    assert_eq!(role(5.0, 5.0), Some(WindowRole::Drag)); // on the title text
+    assert_eq!(role(100.0, 15.0), Some(WindowRole::Drag)); // on the spacer
+    assert_eq!(role(185.0, 15.0), Some(WindowRole::Close));
+    assert_eq!(role(100.0, 60.0), None); // page content
+    // the interactive child sits inside the drag region but is plain client area
+    let search = Point { x: 30.0, y: 10.0 };
+    assert_eq!(h.ui.window_role_at(search), None);
+}
+
+#[test]
+fn caption_buttons_get_hover_and_pressed_layers() {
+    let mut h = H::new(titlebar_view);
+    h.mv(185.0, 15.0);
+    assert!(!h.ui.hover.is_empty());
+    h.down(185.0, 15.0);
+    assert!(!h.ui.active.is_empty());
+    h.up(185.0, 15.0);
+    assert!(h.ui.active.is_empty());
+    assert!(
+        h.log().is_empty(),
+        "role buttons send no message by themselves"
+    );
+}
+
+#[test]
+fn view_sees_the_maximized_state() {
+    use std::cell::Cell;
+    struct M(Cell<Option<bool>>);
+    impl App for M {
+        type Msg = ();
+        fn update(&mut self, _: ()) {}
+        fn view(&self, cx: &ViewCx) -> Element<()> {
+            self.0.set(Some(cx.maximized));
+            div().size_full()
+        }
+    }
+    let mut ui = Ui::new(M(Cell::new(None)));
+    let t = Instant::now();
+    ui.paint(100.0, 100.0, &mut Fixed, t);
+    assert_eq!(ui.app.0.get(), Some(false));
+    ui.set_maximized(true);
+    ui.paint(100.0, 100.0, &mut Fixed, t);
+    assert_eq!(ui.app.0.get(), Some(true));
+}

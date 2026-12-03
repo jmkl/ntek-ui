@@ -1,0 +1,13 @@
+[package]
+name = "gui-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gui-core.workspace = true
+gui-ui.workspace = true
+gui-render.workspace = true
+gui-runtime.workspace = true
+windows-window.workspace = true

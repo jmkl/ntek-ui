@@ -1,0 +1,663 @@
+//! wgpu (DX12) renderer: instanced rounded-rect SDF quads with scissor clipping.
+//! This file is the only place that touches wgpu 30 API shapes.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::num::NonZeroIsize;
+use std::ops::Range;
+
+use gui_core::{Color, DrawCmd, Rect};
+use gui_text::{TextSystem, quantize};
+use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Instance {
+    pos: [f32; 2],
+    size: [f32; 2],
+    color: [f32; 4],
+    border_color: [f32; 4],
+    radius: f32,
+    border_width: f32,
+    _pad: [f32; 2],
+}
+
+const INSTANCE_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32, 5 => Float32
+];
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Globals {
+    screen: [f32; 2],
+    _pad: [f32; 2],
+}
+
+struct TextEntry {
+    bind_group: wgpu::BindGroup,
+    w: f32,
+    h: f32,
+    /// `Gpu::frame_no` when last drawn, for eviction
+    used: u64,
+}
+
+type TextKey = (String, u32);
+
+enum Kind {
+    Quads,
+    Text(TextKey),
+}
+
+struct Batch {
+    clip: Rect,
+    range: Range<u32>,
+    kind: Kind,
+}
+
+fn flush(instances: &[Instance], batches: &mut Vec<Batch>, start: &mut u32, clip: Rect) {
+    let end = instances.len() as u32;
+    if end > *start {
+        batches.push(Batch {
+            clip,
+            range: *start..end,
+            kind: Kind::Quads,
+        });
+        *start = end;
+    }
+}
+
+fn make_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    fs_entry: &str,
+    label: &str,
+) -> wgpu::RenderPipeline {
+    let inst_layout = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Instance>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &INSTANCE_ATTRS,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(inst_layout)],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs_entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub struct Gpu {
+    instance: wgpu::Instance,
+    display: RawDisplayHandle,
+    window: RawWindowHandle,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    pipeline: wgpu::RenderPipeline,
+    text_pipeline: wgpu::RenderPipeline,
+    tex_bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    text: TextSystem,
+    text_cache: HashMap<TextKey, TextEntry>,
+    frame_no: u64,
+    globals: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    inst_buf: wgpu::Buffer,
+    inst_cap: usize,
+}
+
+/// Re-exported so backends don't need their own raw-window-handle dependency.
+pub use wgpu::rwh;
+
+/// Raw handles for a Win32 window.
+pub fn win32_handles(hwnd: *mut c_void) -> Result<(RawDisplayHandle, RawWindowHandle), GpuError> {
+    let h =
+        NonZeroIsize::new(hwnd as isize).ok_or_else(|| GpuError("null window handle".into()))?;
+    Ok((
+        RawDisplayHandle::Windows(WindowsDisplayHandle::new()),
+        RawWindowHandle::Win32(Win32WindowHandle::new(h)),
+    ))
+}
+
+/// Why the renderer could not start (no suitable GPU/driver, surface unsupported, ...).
+#[derive(Debug, Clone)]
+pub struct GpuError(pub String);
+
+impl std::fmt::Display for GpuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "graphics initialisation failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for GpuError {}
+
+fn create_surface(
+    instance: &wgpu::Instance,
+    display: RawDisplayHandle,
+    window: RawWindowHandle,
+) -> Result<wgpu::Surface<'static>, GpuError> {
+    unsafe {
+        instance
+            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(display),
+                raw_window_handle: window,
+            })
+            .map_err(|e| GpuError(format!("create surface: {e}")))
+    }
+}
+
+fn make_inst_buf(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("instances"),
+        size: (cap * std::mem::size_of::<Instance>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl Gpu {
+    /// `display`/`window` come from any windowing backend (see `win32_handles`).
+    pub fn new(
+        display: RawDisplayHandle,
+        window: RawWindowHandle,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, GpuError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = create_surface(&instance, display, window)?;
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .map_err(|e| GpuError(format!("no suitable graphics adapter: {e}")))?;
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("gui"),
+            ..Default::default()
+        }))
+        .map_err(|e| GpuError(format!("request device: {e}")))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        // colors are authored in sRGB; blend in that space -> pick a non-sRGB surface format
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| GpuError("surface reports no texture formats".into()))?;
+        let alpha_mode = *caps
+            .alpha_modes
+            .first()
+            .ok_or_else(|| GpuError("surface reports no alpha modes".into()))?;
+        let mut config = surface
+            .get_default_config(&adapter, width.max(1), height.max(1))
+            .ok_or_else(|| GpuError("surface not supported by the adapter".into()))?;
+        config.format = format;
+        config.present_mode = wgpu::PresentMode::Fifo;
+        config.alpha_mode = alpha_mode;
+        surface.configure(&device, &config);
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("quad"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("quad.wgsl").into()),
+        });
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("globals"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            }],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("quad"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+
+        let pipeline = make_pipeline(&device, &shader, &layout, format, "fs_main", "quad");
+
+        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("text tex"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let text_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("text"),
+            bind_group_layouts: &[Some(&bgl), Some(&tex_bgl)],
+            immediate_size: 0,
+        });
+        let text_pipeline =
+            make_pipeline(&device, &shader, &text_layout, format, "fs_text", "text");
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("text"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let inst_cap = 1024;
+        let inst_buf = make_inst_buf(&device, inst_cap);
+
+        Ok(Self {
+            instance,
+            display,
+            window,
+            surface,
+            device,
+            queue,
+            config,
+            pipeline,
+            text_pipeline,
+            tex_bgl,
+            sampler,
+            text: TextSystem::new(),
+            text_cache: HashMap::new(),
+            frame_no: 0,
+            globals,
+            bind_group,
+            inst_buf,
+            inst_cap,
+        })
+    }
+
+    /// Rasterize + upload `text` if not cached. Returns the bitmap size in px.
+    fn ensure_text(&mut self, text: &str, px: u32) -> Option<(f32, f32)> {
+        let key = (text.to_string(), px);
+        if let Some(e) = self.text_cache.get_mut(&key) {
+            e.used = self.frame_no;
+            return Some((e.w, e.h));
+        }
+        let bmp = self.text.rasterize(text, px)?;
+        let extent = wgpu::Extent3d {
+            width: bmp.width,
+            height: bmp.height,
+            depth_or_array_layers: 1,
+        };
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("text"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bmp.alpha,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bmp.width),
+                rows_per_image: Some(bmp.height),
+            },
+            extent,
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("text"),
+            layout: &self.tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        let (w, h) = (bmp.width as f32, bmp.height as f32);
+        self.text_cache.insert(
+            key,
+            TextEntry {
+                bind_group,
+                w,
+                h,
+                used: self.frame_no,
+            },
+        );
+        Some((w, h))
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// While the user drags a window edge: present without waiting for vsync and keep at most
+    /// one frame in flight. With vsync a frame lands one or two refreshes after the resize
+    /// that produced it; by then the window has grown again and DWM stretches the stale image
+    /// to fit, which shows as content "breathing" by a pixel or so. Back to vsync afterwards
+    /// (idle redraws and animations must not spin uncapped).
+    pub fn set_live_resize(&mut self, on: bool) {
+        let (mode, latency) = if on {
+            (wgpu::PresentMode::AutoNoVsync, 1)
+        } else {
+            (wgpu::PresentMode::Fifo, 2)
+        };
+        if self.config.present_mode != mode || self.config.desired_maximum_frame_latency != latency
+        {
+            self.config.present_mode = mode;
+            self.config.desired_maximum_frame_latency = latency;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// Returns false if no frame was presented (caller should request another redraw).
+    /// `cmds` are in logical px; `scale` = device px per logical px.
+    pub fn render(&mut self, cmds: &[DrawCmd], clear: Color, scale: f32) -> bool {
+        use wgpu::CurrentSurfaceTexture as T;
+
+        let (w, h) = (self.config.width, self.config.height);
+        if w == 0 || h == 0 {
+            return true;
+        }
+
+        let mut reconfigure = false;
+        let frame = match self.surface.get_current_texture() {
+            T::Success(f) => f,
+            // still a usable image (typically the first one after a resize): draw it now,
+            // so the window never shows a stretched stale frame, and fix the surface after
+            T::Suboptimal(f) => {
+                reconfigure = true;
+                f
+            }
+            T::Outdated => {
+                self.surface.configure(&self.device, &self.config);
+                return false;
+            }
+            T::Lost => {
+                // a failed recreate (driver reset in progress) just skips frames until it works
+                if let Ok(surface) = create_surface(&self.instance, self.display, self.window) {
+                    self.surface = surface;
+                    self.surface.configure(&self.device, &self.config);
+                }
+                return false;
+            }
+            _ => return false, // Timeout / Occluded / Validation: skip this frame
+        };
+
+        // --- display list -> instances + scissor batches ---
+        let full = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: w as f32,
+            h: h as f32,
+        };
+        // Evict text textures that weren't drawn recently. (Wiping everything at once made
+        // every string re-rasterize in a single frame: a visible hitch, e.g. while resizing a
+        // window with wrapping text, where each step produces new line strings.)
+        self.frame_no += 1;
+        if self.text_cache.len() > 768 {
+            let now = self.frame_no;
+            self.text_cache.retain(|_, e| e.used + 90 >= now);
+            if self.text_cache.len() > 4096 {
+                self.text_cache.clear(); // pathological: thousands of strings in 90 frames
+            }
+        }
+        let mut instances: Vec<Instance> = Vec::new();
+        let mut batches: Vec<Batch> = Vec::new();
+        let mut clips: Vec<Rect> = vec![full];
+        let mut start = 0u32;
+
+        for cmd in cmds {
+            match cmd {
+                DrawCmd::Rect {
+                    rect,
+                    color,
+                    radius,
+                    border_width,
+                    border_color,
+                } => {
+                    // Snap the box to the device pixel grid (by edges, so neighbours stay
+                    // flush). Fractional edges are anti-aliased, and at fractional DPI scales
+                    // (125%, 150%) they change coverage with every 1 px layout change while
+                    // the text, which is snapped, doesn't: everything shimmers during a resize.
+                    let (x0, y0) = ((rect.x * scale).round(), (rect.y * scale).round());
+                    let x1 = ((rect.x + rect.w) * scale).round();
+                    let y1 = ((rect.y + rect.h) * scale).round();
+                    // a visible box never snaps away entirely
+                    let w = if rect.w > 0.0 {
+                        (x1 - x0).max(1.0)
+                    } else {
+                        0.0
+                    };
+                    let h = if rect.h > 0.0 {
+                        (y1 - y0).max(1.0)
+                    } else {
+                        0.0
+                    };
+                    let bw = if *border_width > 0.0 {
+                        (*border_width * scale).round().max(1.0)
+                    } else {
+                        0.0
+                    };
+                    instances.push(Instance {
+                        pos: [x0, y0],
+                        size: [w, h],
+                        color: [color.r, color.g, color.b, color.a],
+                        border_color: [
+                            border_color.r,
+                            border_color.g,
+                            border_color.b,
+                            border_color.a,
+                        ],
+                        radius: *radius * scale,
+                        border_width: bw,
+                        _pad: [0.0; 2],
+                    });
+                }
+                DrawCmd::PushClip(r) => {
+                    flush(&instances, &mut batches, &mut start, *clips.last().unwrap());
+                    let scaled = Rect {
+                        x: r.x * scale,
+                        y: r.y * scale,
+                        w: r.w * scale,
+                        h: r.h * scale,
+                    };
+                    let top = clips.last().unwrap().intersect(&scaled);
+                    clips.push(top);
+                }
+                DrawCmd::PopClip => {
+                    flush(&instances, &mut batches, &mut start, *clips.last().unwrap());
+                    if clips.len() > 1 {
+                        clips.pop();
+                    }
+                }
+                DrawCmd::Text {
+                    pos,
+                    text,
+                    size,
+                    color,
+                } => {
+                    let px = quantize(*size * scale);
+                    if let Some((tw, th)) = self.ensure_text(text, px) {
+                        let clip = *clips.last().unwrap();
+                        flush(&instances, &mut batches, &mut start, clip);
+                        instances.push(Instance {
+                            pos: [(pos.x * scale).round(), (pos.y * scale).round()],
+                            size: [tw, th],
+                            color: [color.r, color.g, color.b, color.a],
+                            border_color: [0.0; 4],
+                            radius: 0.0,
+                            border_width: 0.0,
+                            _pad: [0.0; 2],
+                        });
+                        batches.push(Batch {
+                            clip,
+                            range: start..start + 1,
+                            kind: Kind::Text((text.clone(), px)),
+                        });
+                        start += 1;
+                    }
+                }
+            }
+        }
+        flush(&instances, &mut batches, &mut start, *clips.last().unwrap());
+
+        // --- upload ---
+        if instances.len() > self.inst_cap {
+            self.inst_cap = instances.len().next_power_of_two();
+            self.inst_buf = make_inst_buf(&self.device, self.inst_cap);
+        }
+        if !instances.is_empty() {
+            self.queue
+                .write_buffer(&self.inst_buf, 0, bytemuck::cast_slice(&instances));
+        }
+        self.queue.write_buffer(
+            &self.globals,
+            0,
+            bytemuck::bytes_of(&Globals {
+                screen: [w as f32, h as f32],
+                _pad: [0.0; 2],
+            }),
+        );
+
+        // --- draw ---
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame"),
+            });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: clear.r as f64,
+                            g: clear.g as f64,
+                            b: clear.b as f64,
+                            a: clear.a as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_vertex_buffer(0, self.inst_buf.slice(..));
+            for b in &batches {
+                let clip = &b.clip;
+                let x = clip.x.max(0.0).floor() as u32;
+                let y = clip.y.max(0.0).floor() as u32;
+                let cw = ((clip.x + clip.w).ceil().min(w as f32) as u32).saturating_sub(x);
+                let ch = ((clip.y + clip.h).ceil().min(h as f32) as u32).saturating_sub(y);
+                if cw == 0 || ch == 0 {
+                    continue;
+                }
+                pass.set_scissor_rect(x, y, cw, ch);
+                match &b.kind {
+                    Kind::Quads => {
+                        pass.set_pipeline(&self.pipeline);
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                    }
+                    Kind::Text(key) => {
+                        let Some(e) = self.text_cache.get(key) else {
+                            continue;
+                        };
+                        pass.set_pipeline(&self.text_pipeline);
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_bind_group(1, &e.bind_group, &[]);
+                    }
+                }
+                pass.draw(0..4, b.range.clone());
+            }
+        }
+        self.queue.submit([enc.finish()]);
+        self.queue.present(frame);
+        if reconfigure {
+            self.surface.configure(&self.device, &self.config);
+        }
+        true
+    }
+}

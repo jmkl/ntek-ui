@@ -1,0 +1,13 @@
+[package]
+name = "gui-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gui-core.workspace = true
+gui-text.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true

@@ -1,0 +1,1892 @@
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gui_core::{
+    Color, CursorIcon, DrawCmd, Event, Key, KeyEvent, Modifiers, MouseButton, Point, PointerEvent,
+    Rect, TextMeasure, WindowRole,
+};
+use gui_style::{
+    Align, Direction, Justify, Length, Overflow, Overscroll, StyleRefinement, StyleState,
+};
+use taffy::{
+    AvailableSpace, Dimension, LengthPercentage, LengthPercentageAuto, NodeId, Size, TaffyTree,
+};
+
+use crate::element::{Element, Handlers, Kind, Overlay, Placement, PointerFn};
+use crate::{App, ViewCx};
+
+const DEFAULT_TEXT_SIZE: f32 = 14.0;
+const DEFAULT_TEXT_COLOR: Color = Color::WHITE;
+
+/// Stable identity of a node across `view()` rebuilds. Framework-owned state
+/// (hover, press, focus, transitions; later scroll, caret) is keyed by this.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NodeKey(u64);
+
+impl NodeKey {
+    const ROOT: NodeKey = NodeKey(0);
+}
+
+type Seen = HashMap<(&'static str, u32, u32), u32>;
+
+fn child_key<M>(parent: NodeKey, el: &Element<M>, seen: &mut Seen) -> NodeKey {
+    let mut h = DefaultHasher::new();
+    parent.0.hash(&mut h);
+    match el.id {
+        Some(id) => {
+            1u8.hash(&mut h);
+            id.hash(&mut h);
+        }
+        None => {
+            let site = el.site;
+            let n = seen
+                .entry((site.file(), site.line(), site.column()))
+                .or_insert(0);
+            0u8.hash(&mut h);
+            site.file().hash(&mut h);
+            site.line().hash(&mut h);
+            site.column().hash(&mut h);
+            n.hash(&mut h);
+            *n += 1;
+        }
+    }
+    NodeKey(h.finish())
+}
+
+/// Measure context for text leaves. Wrapping depends on the width layout offers, so the actual
+/// measuring happens inside layout (`layout_tree`), not at build time.
+struct TextCtx {
+    text: String,
+    size: f32,
+    nowrap: bool,
+}
+
+/// One retained node: element data + taffy node + last computed (absolute) rect.
+struct Node<M> {
+    key: NodeKey,
+    kind: Kind,
+    style: StyleRefinement,
+    handlers: Handlers<M>,
+    focus_flag: bool,
+    /// effective: own flag or any ancestor's
+    disabled: bool,
+    taffy: NodeId,
+    /// absolute rect in unscrolled layout space
+    rect: Rect,
+    /// (x, y) overflow behavior, from the style
+    overflow: (Overflow, Overflow),
+    role: Option<WindowRole>,
+    /// extent of the children relative to `rect`'s origin (incl. far padding); the scrollable size
+    content: (f32, f32),
+    /// text nodes: the lines chosen at the final width, and the line height
+    lines: Vec<String>,
+    line_h: f32,
+    /// wheel stays here at the scroll end instead of chaining to ancestors
+    contain_wheel: bool,
+    children: Vec<Node<M>>,
+}
+
+impl<M> Node<M> {
+    /// Clips its children (hidden or scroll on either axis).
+    fn clips(&self) -> bool {
+        self.overflow.0 != Overflow::Visible || self.overflow.1 != Overflow::Visible
+    }
+
+    fn scrollable(&self) -> bool {
+        self.overflow.0 == Overflow::Scroll || self.overflow.1 == Overflow::Scroll
+    }
+
+    /// Largest scroll offset per axis (0 where the axis doesn't scroll or everything fits).
+    fn max_scroll(&self) -> (f32, f32) {
+        let ax = |o: Overflow, content: f32, view: f32| {
+            if o == Overflow::Scroll {
+                (content - view).max(0.0)
+            } else {
+                0.0
+            }
+        };
+        (
+            ax(self.overflow.0, self.content.0, self.rect.w),
+            ax(self.overflow.1, self.content.1, self.rect.h),
+        )
+    }
+
+    /// Has a pointer handler, so it can capture the pointer on press.
+    fn capturable(&self) -> bool {
+        let h = &self.handlers;
+        h.pointer_down.is_some() || h.pointer_drag.is_some() || h.pointer_up.is_some()
+    }
+
+    /// Counts as "UI in the way" for window dragging: anything that reacts to the pointer or
+    /// keyboard itself.
+    fn interactive_for_frame(&self) -> bool {
+        !self.disabled && (self.handlers.click.is_some() || self.capturable() || self.focusable())
+    }
+
+    /// Participates in hover/active styling.
+    fn interactive(&self) -> bool {
+        self.handlers.click.is_some()
+            || self.capturable()
+            || self.style.hover.is_some()
+            || self.style.active.is_some()
+    }
+
+    fn focusable(&self) -> bool {
+        !self.disabled
+            && (self.focus_flag
+                || self.handlers.click.is_some()
+                || self.handlers.key.is_some()
+                || self.handlers.chr.is_some())
+    }
+}
+
+/// A popup layer (see `Overlay`): its own taffy tree, positioned against the window.
+struct Layer<M> {
+    tree: TaffyTree<TextCtx>,
+    root: NodeId,
+    node: Node<M>,
+    anchor: NodeKey,
+    placement: Placement,
+    modal: bool,
+    backdrop: Option<Color>,
+    on_dismiss: Option<Rc<dyn Fn() -> M>>,
+}
+
+struct Retained<M> {
+    tree: TaffyTree<TextCtx>,
+    root: NodeId,
+    node: Node<M>,
+    /// Popups, bottom-most first (parents before the overlays they spawn).
+    overlays: Vec<Layer<M>>,
+    /// Tab order: focusable nodes in tree order; just the top modal's when one is open.
+    focus_order: Vec<NodeKey>,
+}
+
+/// An overlay found while building, waiting for its own tree to be built.
+struct Pending<M> {
+    anchor: NodeKey,
+    overlay: Overlay<M>,
+}
+
+type PendingQueue<M> = VecDeque<Pending<M>>;
+
+fn build_tree<M>(
+    el: Element<M>,
+    parent: NodeKey,
+    seen: &mut Seen,
+    text: &mut dyn TextMeasure,
+    pending: &mut PendingQueue<M>,
+) -> (TaffyTree<TextCtx>, NodeId, Node<M>) {
+    let mut tree: TaffyTree<TextCtx> = TaffyTree::new();
+    let node = build(&mut tree, el, parent, false, seen, text, pending);
+    let root = tree
+        .new_with_children(taffy::Style::default(), &[node.taffy])
+        .unwrap();
+    (tree, root, node)
+}
+
+impl<M> Retained<M> {
+    fn build(el: Element<M>, text: &mut dyn TextMeasure) -> Self {
+        let mut pending = PendingQueue::new();
+        let (tree, root, node) =
+            build_tree(el, NodeKey::ROOT, &mut Seen::new(), text, &mut pending);
+        // overlays may spawn overlays; a per-anchor occurrence counter keeps their keys stable
+        let mut seen: HashMap<NodeKey, Seen> = HashMap::new();
+        let mut overlays = Vec::new();
+        while let Some(Pending { anchor, overlay }) = pending.pop_front() {
+            let Overlay {
+                el,
+                placement,
+                modal,
+                backdrop,
+                on_dismiss,
+            } = overlay;
+            let (tree, root, node) = build_tree(
+                el,
+                anchor,
+                seen.entry(anchor).or_default(),
+                text,
+                &mut pending,
+            );
+            overlays.push(Layer {
+                tree,
+                root,
+                node,
+                anchor,
+                placement,
+                modal,
+                backdrop,
+                on_dismiss,
+            });
+        }
+        let mut focus_order = Vec::new();
+        match overlays.iter().rposition(|l| l.modal) {
+            Some(i) => collect_focus(&overlays[i].node, &mut focus_order),
+            None => {
+                collect_focus(&node, &mut focus_order);
+                for l in &overlays {
+                    collect_focus(&l.node, &mut focus_order);
+                }
+            }
+        }
+        Retained {
+            tree,
+            root,
+            node,
+            overlays,
+            focus_order,
+        }
+    }
+
+    fn layout(&mut self, w: f32, h: f32, text: &mut dyn TextMeasure) {
+        layout_tree(&mut self.tree, self.root, &mut self.node, w, h, false, text);
+        for l in &mut self.overlays {
+            layout_tree(&mut l.tree, l.root, &mut l.node, w, h, true, text);
+        }
+    }
+}
+
+/// Lay a tree out in a `w` x `h` window. `loose`: the content takes its natural size at the
+/// top-left instead of filling the window (overlays).
+fn layout_tree<M>(
+    tree: &mut TaffyTree<TextCtx>,
+    root: NodeId,
+    node: &mut Node<M>,
+    w: f32,
+    h: f32,
+    loose: bool,
+    text: &mut dyn TextMeasure,
+) {
+    let root_style = taffy::Style {
+        size: Size {
+            width: Dimension::length(w),
+            height: Dimension::length(h),
+        },
+        align_items: if loose {
+            taffy::AlignItems::FLEX_START
+        } else {
+            taffy::AlignItems::NORMAL
+        },
+        ..Default::default()
+    };
+    tree.set_style(root, root_style).unwrap();
+    // taffy asks for the same leaf at several widths while resolving flex; remember answers
+    let mut memo: HashMap<(NodeId, u32), Size<f32>> = HashMap::new();
+    tree.compute_layout_with_measure(
+        root,
+        Size {
+            width: AvailableSpace::Definite(w),
+            height: AvailableSpace::Definite(h),
+        },
+        |inputs, id, ctx, style| {
+            taffy::compute_leaf_layout(
+                inputs,
+                style,
+                |_, _| 0.0,
+                |known, avail| match ctx {
+                    Some(t) => {
+                        // width the text may use: forced by the parent, else what is offered
+                        let max = if t.nowrap {
+                            None
+                        } else {
+                            match (known.width, avail.width) {
+                                (Some(w), _) => Some(w),
+                                (None, AvailableSpace::Definite(w)) => Some(w),
+                                (None, AvailableSpace::MinContent) => {
+                                    Some(text.min_content_width(&t.text, t.size))
+                                }
+                                (None, AvailableSpace::MaxContent) => None,
+                            }
+                        };
+                        let key = (id, max.map_or(u32::MAX, f32::to_bits));
+                        let m = *memo.entry(key).or_insert_with(|| {
+                            let l = text.layout(&t.text, t.size, max);
+                            Size {
+                                width: l.width,
+                                height: l.height(),
+                            }
+                        });
+                        Size {
+                            width: known.width.unwrap_or(m.width),
+                            height: known.height.unwrap_or(m.height),
+                        }
+                    }
+                    None => Size {
+                        width: 0.0,
+                        height: 0.0,
+                    },
+                },
+            )
+        },
+    )
+    .unwrap();
+    assign_rects(node, tree, (0.0, 0.0), text);
+}
+
+fn build<M>(
+    tree: &mut TaffyTree<TextCtx>,
+    el: Element<M>,
+    parent: NodeKey,
+    parent_disabled: bool,
+    seen: &mut Seen,
+    text: &mut dyn TextMeasure,
+    pending: &mut PendingQueue<M>,
+) -> Node<M> {
+    let key = child_key(parent, &el, seen);
+    let tstyle = to_taffy(&el.style);
+    let disabled = parent_disabled || el.disabled;
+    let Element {
+        kind,
+        style,
+        children,
+        handlers,
+        focus_flag,
+        overlays,
+        role,
+        ..
+    } = el;
+    for overlay in overlays {
+        pending.push_back(Pending {
+            anchor: key,
+            overlay,
+        });
+    }
+    let overflow = (
+        style.overflow_x.unwrap_or(Overflow::Visible),
+        style.overflow_y.unwrap_or(Overflow::Visible),
+    );
+    let contain_wheel = style.overscroll != Some(Overscroll::Chain);
+
+    let (taffy, children) = match &kind {
+        Kind::Text(s) => {
+            let nowrap = style.nowrap.unwrap_or(false);
+            let ctx = TextCtx {
+                text: s.clone(),
+                size: style.text_size.unwrap_or(DEFAULT_TEXT_SIZE),
+                nowrap,
+            };
+            // wrapping text must be able to shrink below its one-line width (CSS default);
+            // single-line text keeps its size
+            let mut tstyle = tstyle;
+            if style.flex_shrink.is_none() {
+                tstyle.flex_shrink = if nowrap { 0.0 } else { 1.0 };
+            }
+            let id = tree.new_leaf_with_context(tstyle, ctx).unwrap();
+            (id, Vec::new())
+        }
+        Kind::Div => {
+            let mut seen_children = Seen::new();
+            let nodes: Vec<Node<M>> = children
+                .into_iter()
+                .map(|c| {
+                    build(
+                        tree,
+                        c,
+                        key,
+                        disabled,
+                        &mut seen_children,
+                        &mut *text,
+                        pending,
+                    )
+                })
+                .collect();
+            let ids: Vec<NodeId> = nodes.iter().map(|n| n.taffy).collect();
+            (tree.new_with_children(tstyle, &ids).unwrap(), nodes)
+        }
+    };
+
+    Node {
+        key,
+        kind,
+        style,
+        handlers,
+        focus_flag,
+        disabled,
+        taffy,
+        rect: Rect::default(),
+        overflow,
+        role,
+        content: (0.0, 0.0),
+        lines: Vec::new(),
+        line_h: 0.0,
+        contain_wheel,
+        children,
+    }
+}
+
+fn collect_focus<M>(node: &Node<M>, out: &mut Vec<NodeKey>) {
+    if node.focusable() {
+        out.push(node.key);
+    }
+    for c in &node.children {
+        collect_focus(c, out);
+    }
+}
+
+fn assign_rects<M>(
+    node: &mut Node<M>,
+    tree: &TaffyTree<TextCtx>,
+    origin: (f32, f32),
+    text: &mut dyn TextMeasure,
+) {
+    let l = tree.layout(node.taffy).unwrap();
+    node.rect = Rect {
+        x: origin.0 + l.location.x,
+        y: origin.1 + l.location.y,
+        w: l.size.width,
+        h: l.size.height,
+    };
+    // text: break lines for the width layout finally gave us (half a pixel of slack covers
+    // taffy rounding the box down)
+    if let Kind::Text(s) = &node.kind {
+        let size = node.style.text_size.unwrap_or(DEFAULT_TEXT_SIZE);
+        let max = if node.style.nowrap.unwrap_or(false) {
+            None
+        } else {
+            Some(node.rect.w + 0.5)
+        };
+        let l = text.layout(s, size, max);
+        node.line_h = l.line_height;
+        node.lines = l.lines;
+    }
+    let o = (node.rect.x, node.rect.y);
+    for c in &mut node.children {
+        assign_rects(c, tree, o, &mut *text);
+    }
+    let (mut cw, mut ch) = (0.0f32, 0.0f32);
+    for c in &node.children {
+        cw = cw.max(c.rect.x + c.rect.w - node.rect.x);
+        ch = ch.max(c.rect.y + c.rect.h - node.rect.y);
+    }
+    node.content = (
+        cw + node.style.padding[1].unwrap_or(0.0),
+        ch + node.style.padding[2].unwrap_or(0.0),
+    );
+}
+
+/// Smooth-scroll state, retained per scroll container (keyed like everything else).
+#[derive(Clone, Copy, Default)]
+struct ScrollState {
+    /// offset currently shown
+    pos: (f32, f32),
+    /// offset it is easing toward
+    target: (f32, f32),
+}
+
+/// Logical px per wheel notch.
+const WHEEL_STEP: f32 = 48.0;
+const SCROLLBAR_W: f32 = 4.0;
+
+fn clamp_scroll(v: (f32, f32), max: (f32, f32)) -> (f32, f32) {
+    (
+        v.0.clamp(0.0, max.0.max(0.0)),
+        v.1.clamp(0.0, max.1.max(0.0)),
+    )
+}
+
+/// Exponential ease of `pos` toward `target` (about 50 ms time constant).
+/// Returns the new position and whether it is still moving.
+fn step_toward(pos: f32, target: f32, dt: f32) -> (f32, bool) {
+    let d = target - pos;
+    if d.abs() < 0.25 {
+        return (target, false);
+    }
+    let f = 1.0 - (-dt * 20.0).exp();
+    (pos + d * f, true)
+}
+
+const KEY_LINE: f32 = 24.0;
+/// A page is this fraction of the viewport, so one line of context stays visible.
+const KEY_PAGE: f32 = 0.9;
+
+/// New scroll target for a navigation key, or `None` if it wouldn't move.
+fn key_scroll_target(
+    key: Key,
+    cur: (f32, f32),
+    max: (f32, f32),
+    view: (f32, f32),
+) -> Option<(f32, f32)> {
+    let want = match key {
+        Key::PageUp => (cur.0, cur.1 - view.1 * KEY_PAGE),
+        Key::PageDown => (cur.0, cur.1 + view.1 * KEY_PAGE),
+        Key::Home => (cur.0, 0.0),
+        Key::End => (cur.0, max.1),
+        Key::Up => (cur.0, cur.1 - KEY_LINE),
+        Key::Down => (cur.0, cur.1 + KEY_LINE),
+        Key::Left => (cur.0 - KEY_LINE, cur.1),
+        Key::Right => (cur.0 + KEY_LINE, cur.1),
+        _ => return None,
+    };
+    let new = clamp_scroll(want, max);
+    (new != cur).then_some(new)
+}
+
+fn scroll_of(scroll: &HashMap<NodeKey, ScrollState>, key: NodeKey) -> (f32, f32) {
+    scroll.get(&key).map(|s| s.pos).unwrap_or((0.0, 0.0))
+}
+
+fn collect_scrollables<M>(node: &Node<M>, out: &mut HashMap<NodeKey, (f32, f32)>) {
+    if node.scrollable() {
+        out.insert(node.key, node.max_scroll());
+    }
+    for c in &node.children {
+        collect_scrollables(c, out);
+    }
+}
+
+/// Chain of nodes under `p`, root first, deepest last. Later siblings paint on top, so
+/// they win. `p` is in `node`'s parent space; children are tested after shifting by this
+/// node's scroll offset. A child outside its parent's rect is not hit-testable, which is
+/// also what makes clipped (scrolled-out) content unclickable.
+fn path_at<'a, M>(
+    node: &'a Node<M>,
+    p: Point,
+    out: &mut Vec<&'a Node<M>>,
+    scroll: &HashMap<NodeKey, ScrollState>,
+) -> bool {
+    if !node.rect.contains(p) {
+        return false;
+    }
+    out.push(node);
+    let (sx, sy) = scroll_of(scroll, node.key);
+    let pc = Point {
+        x: p.x + sx,
+        y: p.y + sy,
+    };
+    for c in node.children.iter().rev() {
+        if path_at(c, pc, out, scroll) {
+            break;
+        }
+    }
+    true
+}
+
+/// Pointer event for the last node of `path` (root first), `pos` being in window space and
+/// `origin` the window position of the layer the path lives in.
+fn pointer_event<M>(
+    path: &[&Node<M>],
+    scroll: &HashMap<NodeKey, ScrollState>,
+    origin: Point,
+    pos: Point,
+    mods: Modifiers,
+    click_count: u32,
+) -> Option<PointerEvent> {
+    let (target, ancestors) = path.split_last()?;
+    // path_at tests children at `pos + parent scroll`, so the target's window-space origin
+    // is its layout rect minus the scroll of everything above it
+    let (sx, sy) = ancestors.iter().fold((0.0, 0.0), |a, n| {
+        let s = scroll_of(scroll, n.key);
+        (a.0 + s.0, a.1 + s.1)
+    });
+    Some(PointerEvent {
+        pos,
+        local: Point {
+            x: pos.x - origin.x + sx - target.rect.x,
+            y: pos.y - origin.y + sy - target.rect.y,
+        },
+        size: (target.rect.w, target.rect.h),
+        mods,
+        click_count,
+    })
+}
+
+/// Chain of nodes from the root down to the node with `key`.
+fn path_to<'a, M>(node: &'a Node<M>, key: NodeKey, out: &mut Vec<&'a Node<M>>) -> bool {
+    out.push(node);
+    if node.key == key {
+        return true;
+    }
+    for c in &node.children {
+        if path_to(c, key, out) {
+            return true;
+        }
+    }
+    out.pop();
+    false
+}
+
+/// Window position of layer `i` (0 = the main tree, `i >= 1` = `r.overlays[i - 1]`).
+fn layer_origin<M>(
+    r: &Retained<M>,
+    scroll: &HashMap<NodeKey, ScrollState>,
+    win: (f32, f32),
+    i: usize,
+) -> Point {
+    if i == 0 {
+        return Point { x: 0.0, y: 0.0 };
+    }
+    let l = &r.overlays[i - 1];
+    let anchor = screen_rect(r, scroll, win, l.anchor).unwrap_or_default();
+    place(l.placement, anchor, (l.node.rect.w, l.node.rect.h), win)
+}
+
+/// On-screen rect of the node with `key`, whichever layer it is in.
+fn screen_rect<M>(
+    r: &Retained<M>,
+    scroll: &HashMap<NodeKey, ScrollState>,
+    win: (f32, f32),
+    key: NodeKey,
+) -> Option<Rect> {
+    for i in 0..=r.overlays.len() {
+        let root = if i == 0 {
+            &r.node
+        } else {
+            &r.overlays[i - 1].node
+        };
+        let mut path = Vec::new();
+        if path_to(root, key, &mut path) {
+            let o = layer_origin(r, scroll, win, i);
+            let (target, ancestors) = path.split_last()?;
+            let (sx, sy) = ancestors.iter().fold((0.0, 0.0), |a, n| {
+                let s = scroll_of(scroll, n.key);
+                (a.0 + s.0, a.1 + s.1)
+            });
+            return Some(Rect {
+                x: target.rect.x + o.x - sx,
+                y: target.rect.y + o.y - sy,
+                w: target.rect.w,
+                h: target.rect.h,
+            });
+        }
+    }
+    None
+}
+
+/// Gap between an anchor and its popup, logical px.
+const POPUP_GAP: f32 = 4.0;
+
+/// Top-left of a popup of size `s` for `anchor`, kept inside the `win` window.
+fn place(p: Placement, anchor: Rect, s: (f32, f32), win: (f32, f32)) -> Point {
+    let cx = |x: f32| x.min(win.0 - s.0).max(0.0);
+    let cy = |y: f32| y.min(win.1 - s.1).max(0.0);
+    let below = anchor.y + anchor.h + POPUP_GAP;
+    let above = anchor.y - POPUP_GAP - s.1;
+    // prefer the requested side, flip when it doesn't fit and the other side does
+    let vert_below = if below + s.1 > win.1 && above >= 0.0 {
+        above
+    } else {
+        below
+    };
+    let vert_above = if above < 0.0 && below + s.1 <= win.1 {
+        below
+    } else {
+        above
+    };
+    match p {
+        Placement::Below => Point {
+            x: cx(anchor.x),
+            y: cy(vert_below),
+        },
+        Placement::BelowEnd => Point {
+            x: cx(anchor.x + anchor.w - s.0),
+            y: cy(vert_below),
+        },
+        Placement::Above => Point {
+            x: cx(anchor.x),
+            y: cy(vert_above),
+        },
+        Placement::At(pt) => Point {
+            x: cx(pt.x),
+            y: cy(pt.y),
+        },
+        Placement::Center => Point {
+            x: cx((win.0 - s.0) / 2.0),
+            y: cy((win.1 - s.1) / 2.0),
+        },
+    }
+}
+
+/// Does any layer of `r` contain `key`?
+fn has_key<M>(r: &Retained<M>, key: NodeKey) -> bool {
+    path_to(&r.node, key, &mut Vec::new())
+        || r.overlays
+            .iter()
+            .any(|l| path_to(&l.node, key, &mut Vec::new()))
+}
+
+/// What is under a window position.
+struct Hit<'a, M> {
+    /// 0 = main tree, `i >= 1` = overlay `i - 1`
+    layer: usize,
+    /// window position of that layer
+    origin: Point,
+    /// root first, deepest last; empty when nothing is hit
+    path: Vec<&'a Node<M>>,
+    /// a modal overlay is open and the press is outside it
+    blocked: bool,
+}
+
+/// First `Some` from deepest to shallowest, skipping disabled nodes.
+fn bubble<M, R>(path: &[&Node<M>], f: impl Fn(&Node<M>) -> Option<R>) -> Option<R> {
+    path.iter()
+        .rev()
+        .find_map(|n| if n.disabled { None } else { f(n) })
+}
+
+// ---------- paint-side: resolved visuals + transitions ----------
+
+#[derive(Clone, Copy, PartialEq)]
+struct Visual {
+    bg: Color,
+    border_color: Color,
+    text_color: Color,
+    radius: f32,
+    border_width: f32,
+}
+
+impl Visual {
+    fn of(s: &StyleRefinement) -> Visual {
+        Visual {
+            bg: s.bg.unwrap_or(Color::TRANSPARENT),
+            border_color: s.border_color.unwrap_or(Color::TRANSPARENT),
+            text_color: s.text_color.unwrap_or(DEFAULT_TEXT_COLOR),
+            radius: s.radius.unwrap_or(0.0),
+            border_width: s.border_width.unwrap_or(0.0),
+        }
+    }
+
+    fn lerp(a: Visual, b: Visual, t: f32) -> Visual {
+        let f = |x: f32, y: f32| x + (y - x) * t;
+        Visual {
+            bg: a.bg.lerp(b.bg, t),
+            border_color: a.border_color.lerp(b.border_color, t),
+            text_color: a.text_color.lerp(b.text_color, t),
+            radius: f(a.radius, b.radius),
+            border_width: f(a.border_width, b.border_width),
+        }
+    }
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Retained per-node animation state, keyed by `NodeKey` so it survives `view()` rebuilds.
+struct NodeAnim {
+    from: Visual,
+    to: Visual,
+    start: Instant,
+    secs: f32,
+    shown: Visual,
+}
+
+struct PaintCx<'a> {
+    now: Instant,
+    hover: &'a HashSet<NodeKey>,
+    active: &'a HashSet<NodeKey>,
+    focused: Option<NodeKey>,
+    /// inside the focused node (or it): set while painting its subtree
+    in_focus: bool,
+    anims: &'a mut HashMap<NodeKey, NodeAnim>,
+    seen: &'a mut HashSet<NodeKey>,
+    scroll: &'a HashMap<NodeKey, ScrollState>,
+    /// sum of ancestors' scroll offsets
+    offset: (f32, f32),
+    animating: bool,
+    out: &'a mut Vec<DrawCmd>,
+}
+
+impl PaintCx<'_> {
+    /// Value to show this frame for `key`, tweening toward `target` over `ms`.
+    fn animate(&mut self, key: NodeKey, target: Visual, ms: f32) -> Visual {
+        self.seen.insert(key);
+        let secs = ms / 1000.0;
+        let now = self.now;
+        let a = self.anims.entry(key).or_insert(NodeAnim {
+            from: target,
+            to: target,
+            start: now,
+            secs,
+            shown: target,
+        });
+        if a.to != target {
+            a.from = a.shown;
+            a.to = target;
+            a.start = now;
+            a.secs = secs;
+        }
+        let t = if a.secs <= 0.0 {
+            1.0
+        } else {
+            ((now - a.start).as_secs_f32() / a.secs).clamp(0.0, 1.0)
+        };
+        a.shown = Visual::lerp(a.from, a.to, ease_out_cubic(t));
+        if t < 1.0 {
+            self.animating = true;
+        }
+        a.shown
+    }
+}
+
+fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
+    let rect = Rect {
+        x: node.rect.x - cx.offset.0,
+        y: node.rect.y - cx.offset.1,
+        w: node.rect.w,
+        h: node.rect.h,
+    };
+    let in_focus = cx.in_focus || cx.focused == Some(node.key);
+    let st = StyleState {
+        hover: cx.hover.contains(&node.key),
+        active: cx.active.contains(&node.key),
+        focus: cx.focused == Some(node.key),
+        focus_inside: in_focus,
+        disabled: node.disabled,
+    };
+    let resolved = node.style.resolve(&st);
+    let target = Visual::of(&resolved);
+    let v = match resolved.transition_ms {
+        Some(ms) if ms > 0.0 => cx.animate(node.key, target, ms),
+        _ => target,
+    };
+
+    if v.bg.a > 0.0 || (v.border_width > 0.0 && v.border_color.a > 0.0) {
+        cx.out.push(DrawCmd::Rect {
+            rect,
+            color: v.bg,
+            radius: v.radius,
+            border_width: v.border_width,
+            border_color: v.border_color,
+        });
+    }
+
+    if let Kind::Text(s) = &node.kind {
+        let size = resolved.text_size.unwrap_or(DEFAULT_TEXT_SIZE);
+        let mut line = |i: usize, t: &str| {
+            if !t.is_empty() {
+                cx.out.push(DrawCmd::Text {
+                    pos: Point {
+                        x: rect.x,
+                        y: rect.y + i as f32 * node.line_h,
+                    },
+                    text: t.to_string(),
+                    size,
+                    color: v.text_color,
+                });
+            }
+        };
+        if node.lines.is_empty() {
+            line(0, s);
+        } else {
+            for (i, l) in node.lines.iter().enumerate() {
+                line(i, l);
+            }
+        }
+    }
+
+    let clips = node.clips();
+    if clips {
+        cx.out.push(DrawCmd::PushClip(rect));
+    }
+    let prev = cx.offset;
+    let s = scroll_of(cx.scroll, node.key);
+    cx.offset = (prev.0 + s.0, prev.1 + s.1);
+    let prev_focus = std::mem::replace(&mut cx.in_focus, in_focus);
+    for c in &node.children {
+        paint_node(c, cx);
+    }
+    cx.in_focus = prev_focus;
+    cx.offset = prev;
+    if clips {
+        paint_scrollbars(node, rect, s, cx.out);
+        cx.out.push(DrawCmd::PopClip);
+    }
+}
+
+/// Thin overlay indicators (not draggable yet). `rect` is the node's on-screen rect.
+fn paint_scrollbars<M>(node: &Node<M>, rect: Rect, s: (f32, f32), out: &mut Vec<DrawCmd>) {
+    let color = Color::WHITE.with_alpha(0.25);
+    let (mx, my) = node.max_scroll();
+    let mut bar = |r: Rect| {
+        out.push(DrawCmd::Rect {
+            rect: r,
+            color,
+            radius: SCROLLBAR_W / 2.0,
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        });
+    };
+    if my > 0.0 {
+        let th = (rect.h * rect.h / node.content.1).max(16.0).min(rect.h);
+        bar(Rect {
+            x: rect.x + rect.w - SCROLLBAR_W - 2.0,
+            y: rect.y + (s.1 / my) * (rect.h - th),
+            w: SCROLLBAR_W,
+            h: th,
+        });
+    }
+    if mx > 0.0 {
+        let tw = (rect.w * rect.w / node.content.0).max(16.0).min(rect.w);
+        bar(Rect {
+            x: rect.x + (s.0 / mx) * (rect.w - tw),
+            y: rect.y + rect.h - SCROLLBAR_W - 2.0,
+            w: tw,
+            h: SCROLLBAR_W,
+        });
+    }
+}
+
+/// Result of a paint: the display list, and whether anything is still animating
+/// (the backend should then request another frame).
+pub struct Frame {
+    pub cmds: Vec<DrawCmd>,
+    pub animating: bool,
+}
+
+/// Owns the app plus framework-side state. Three phases:
+/// * build  (`view()` + reconcile + measure): only after `update` / `invalidate`
+/// * layout (taffy): after build, or when the window size changes
+/// * paint  (display list + transitions): every frame; cheap, never calls `view()`
+pub struct Ui<A: App> {
+    pub app: A,
+    root: Option<Retained<A::Msg>>,
+    needs_rebuild: bool,
+    layout_size: (f32, f32),
+    pointer: Option<Point>,
+    hover: HashSet<NodeKey>,
+    active: HashSet<NodeKey>,
+    pressed: Option<NodeKey>,
+    focused: Option<NodeKey>,
+    /// element that receives drag/up events until the button is released
+    capture: Option<Capture>,
+    /// top modal overlay (its root key) and where focus goes when it closes
+    modal_key: Option<NodeKey>,
+    maximized: bool,
+    focus_return: Option<NodeKey>,
+    last_click: Option<LastClick>,
+    anims: HashMap<NodeKey, NodeAnim>,
+    scroll: HashMap<NodeKey, ScrollState>,
+    last_paint: Option<Instant>,
+}
+
+struct Capture {
+    key: NodeKey,
+    /// modifiers at press time, reused for drag events
+    mods: Modifiers,
+    clicks: u32,
+}
+
+#[derive(Clone, Copy)]
+struct LastClick {
+    at: Instant,
+    pos: Point,
+    count: u32,
+}
+
+/// Max gap between presses (ms) and max pointer travel (px) that still count as a multi-click.
+const MULTI_CLICK: Duration = Duration::from_millis(500);
+const MULTI_CLICK_DIST: f32 = 4.0;
+
+impl<A: App> Ui<A> {
+    pub fn new(app: A) -> Self {
+        Self {
+            app,
+            root: None,
+            needs_rebuild: true,
+            layout_size: (-1.0, -1.0),
+            pointer: None,
+            hover: HashSet::new(),
+            active: HashSet::new(),
+            pressed: None,
+            focused: None,
+            capture: None,
+            modal_key: None,
+            maximized: false,
+            focus_return: None,
+            last_click: None,
+            anims: HashMap::new(),
+            scroll: HashMap::new(),
+            last_paint: None,
+        }
+    }
+
+    /// Force `view()` to run on the next paint (state changed outside `update`,
+    /// or text metrics changed, e.g. DPI).
+    pub fn invalidate(&mut self) {
+        self.needs_rebuild = true;
+    }
+
+    fn dispatch(&mut self, msg: Option<A::Msg>) -> bool {
+        match msg {
+            Some(m) => {
+                self.app.update(m);
+                self.needs_rebuild = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What is under `p`: overlays first (top-most first), then the main tree unless a modal
+    /// overlay blocks it.
+    fn hit(&self, p: Point) -> Hit<'_, A::Msg> {
+        let none = Hit {
+            layer: 0,
+            origin: Point { x: 0.0, y: 0.0 },
+            path: Vec::new(),
+            blocked: false,
+        };
+        let Some(r) = &self.root else { return none };
+        for i in (1..=r.overlays.len()).rev() {
+            let o = layer_origin(r, &self.scroll, self.layout_size, i);
+            let mut path = Vec::new();
+            let local = Point {
+                x: p.x - o.x,
+                y: p.y - o.y,
+            };
+            if path_at(&r.overlays[i - 1].node, local, &mut path, &self.scroll) {
+                return Hit {
+                    layer: i,
+                    origin: o,
+                    path,
+                    blocked: false,
+                };
+            }
+        }
+        let blocked = r.overlays.iter().any(|l| l.modal);
+        let mut path = Vec::new();
+        if !blocked {
+            path_at(&r.node, p, &mut path, &self.scroll);
+        }
+        Hit {
+            layer: 0,
+            origin: Point { x: 0.0, y: 0.0 },
+            path,
+            blocked,
+        }
+    }
+
+    /// Chain from its layer's root down to `key`, plus the layer's window position.
+    fn find(&self, key: NodeKey) -> Option<(Point, Vec<&Node<A::Msg>>)> {
+        let r = self.root.as_ref()?;
+        for i in 0..=r.overlays.len() {
+            let root = if i == 0 {
+                &r.node
+            } else {
+                &r.overlays[i - 1].node
+            };
+            let mut path = Vec::new();
+            if path_to(root, key, &mut path) {
+                return Some((layer_origin(r, &self.scroll, self.layout_size, i), path));
+            }
+        }
+        None
+    }
+
+    /// Keyboard target chain: the focused node's ancestors, or just the root with no focus.
+    fn key_path(&self) -> Vec<&Node<A::Msg>> {
+        if let Some((_, p)) = self.focused.and_then(|k| self.find(k)) {
+            return p;
+        }
+        self.root.iter().map(|r| &r.node).collect()
+    }
+
+    /// Message of the overlay a press at `pos` should dismiss: the top-most one above the
+    /// layer that was hit which has an `on_dismiss`, unless the press is on its anchor (so the
+    /// trigger can toggle instead of close-then-reopen).
+    fn outside_dismiss(&self, pos: Point, hit: &Hit<'_, A::Msg>) -> Option<A::Msg> {
+        let r = self.root.as_ref()?;
+        (hit.layer + 1..=r.overlays.len()).rev().find_map(|i| {
+            let l = &r.overlays[i - 1];
+            let f = l.on_dismiss.as_ref()?;
+            let on_anchor = screen_rect(r, &self.scroll, self.layout_size, l.anchor)
+                .is_some_and(|a| a.contains(pos));
+            // a modal blocks its anchor anyway, so the toggle exception is for popups only
+            (l.modal || !on_anchor).then(|| f())
+        })
+    }
+
+    /// Esc: dismiss the top-most dismissable overlay.
+    fn escape_dismiss(&self) -> Option<A::Msg> {
+        let r = self.root.as_ref()?;
+        r.overlays
+            .iter()
+            .rev()
+            .find_map(|l| l.on_dismiss.as_ref().map(|f| f()))
+    }
+
+    /// For a frameless window: what the frame should do with a press at `p` (logical px).
+    /// Walks from the deepest element up: a role wins, an element with its own handlers makes
+    /// it plain client area. Overlays on top (a dropdown over the titlebar) are respected.
+    pub fn window_role_at(&self, p: Point) -> Option<WindowRole> {
+        for n in self.hit(p).path.iter().rev() {
+            if let Some(r) = n.role {
+                return Some(r);
+            }
+            if n.interactive_for_frame() {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Cursor shape for the pointer's current spot: the deepest element under it (or, during
+    /// a drag, the capturing element) with a `.cursor(..)` style, else the arrow.
+    pub fn cursor(&self) -> CursorIcon {
+        let Some(p) = self.pointer else {
+            return CursorIcon::Arrow;
+        };
+        let path = match &self.capture {
+            Some(c) => self.find(c.key).map(|f| f.1).unwrap_or_default(),
+            None => self.hit(p).path,
+        };
+        path.iter()
+            .rev()
+            .find_map(|n| n.style.cursor)
+            .unwrap_or_default()
+    }
+
+    /// The window was maximized / restored; `view` sees it as `cx.maximized`.
+    pub fn set_maximized(&mut self, maximized: bool) {
+        if self.maximized != maximized {
+            self.maximized = maximized;
+            self.invalidate();
+        }
+    }
+
+    /// Recompute the hovered set (interactive nodes under the pointer and their
+    /// interactive ancestors). Returns true if it changed.
+    fn refresh_hover(&mut self) -> bool {
+        let new: HashSet<NodeKey> = match self.pointer {
+            Some(p) => self
+                .hit(p)
+                .path
+                .iter()
+                .filter(|n| n.interactive())
+                .map(|n| n.key)
+                .collect(),
+            None => HashSet::new(),
+        };
+        if new != self.hover {
+            self.hover = new;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns true if a redraw is needed.
+    pub fn event(&mut self, e: Event) -> bool {
+        self.event_at(e, Instant::now())
+    }
+
+    /// Like `event` with an explicit clock (multi-click timing); used by tests.
+    pub fn event_at(&mut self, e: Event, now: Instant) -> bool {
+        match e {
+            Event::MouseMove(p) => {
+                self.pointer = Some(p);
+                let msg = self.captured_msg(p, None, |h| h.pointer_drag.as_ref());
+                let dragged = self.dispatch(msg);
+                self.refresh_hover() || dragged
+            }
+            Event::MouseLeave => {
+                self.pointer = None;
+                self.refresh_hover()
+            }
+            Event::MouseDown {
+                pos,
+                button: MouseButton::Left,
+                mods,
+            } => self.mouse_down(pos, mods, now),
+            Event::MouseUp {
+                pos,
+                button: MouseButton::Left,
+                mods,
+            } => self.mouse_up(pos, mods),
+            Event::MouseDown { .. } | Event::MouseUp { .. } => false,
+            Event::Wheel { pos, dx, dy } => self.wheel(pos, dx, dy),
+            Event::KeyDown(k) => self.key_down(k),
+            Event::KeyUp(_) => false,
+            Event::Char(c) => self.char_input(c),
+            Event::WindowFocus(focused) => {
+                if !focused {
+                    self.cancel_capture();
+                    self.pressed = None;
+                    self.active.clear();
+                }
+                true
+            }
+        }
+    }
+
+    /// Message from the capturing element's handler chosen by `pick`, if any.
+    fn captured_msg(
+        &self,
+        pos: Point,
+        mods: Option<Modifiers>,
+        pick: for<'h> fn(&'h Handlers<A::Msg>) -> Option<&'h PointerFn<A::Msg>>,
+    ) -> Option<A::Msg> {
+        let cap = self.capture.as_ref()?;
+        let (origin, path) = self.find(cap.key)?;
+        if path.last()?.disabled {
+            return None;
+        }
+        let h = pick(&path.last()?.handlers)?;
+        let ev = pointer_event(
+            &path,
+            &self.scroll,
+            origin,
+            pos,
+            mods.unwrap_or(cap.mods),
+            cap.clicks,
+        )?;
+        h(&ev)
+    }
+
+    /// Abort a pointer capture (Esc, focus loss): runs `on_pointer_cancel`, no `up`, no click.
+    fn cancel_capture(&mut self) -> bool {
+        let Some(cap) = self.capture.take() else {
+            return false;
+        };
+        let msg = self.find(cap.key).and_then(|(_, path)| {
+            path.last()
+                .and_then(|n| n.handlers.pointer_cancel.as_ref())
+                .and_then(|h| h())
+        });
+        self.pressed = None;
+        self.active.clear();
+        self.dispatch(msg);
+        true
+    }
+
+    fn mouse_down(&mut self, pos: Point, mods: Modifiers, now: Instant) -> bool {
+        self.pointer = Some(pos);
+        self.capture = None; // a stale capture means we missed a release
+        let clicks = match self.last_click {
+            Some(lc)
+                if now.duration_since(lc.at) <= MULTI_CLICK
+                    && dist(lc.pos, pos) <= MULTI_CLICK_DIST =>
+            {
+                lc.count + 1
+            }
+            _ => 1,
+        };
+        self.last_click = Some(LastClick {
+            at: now,
+            pos,
+            count: clicks,
+        });
+
+        let hit = self.hit(pos);
+        let dismiss = self.outside_dismiss(pos, &hit);
+        if hit.blocked {
+            // press outside a modal: only (maybe) dismisses it
+            self.pressed = None;
+            self.active.clear();
+            return self.dispatch(dismiss);
+        }
+        let (path, origin) = (&hit.path, hit.origin);
+
+        // pressed target: deepest enabled node with a click or pointer handler; it and its
+        // ancestors get the `active` layer (like CSS :active)
+        let pressed_at = path.iter().rposition(|n| {
+            !n.disabled && (n.handlers.click.is_some() || n.capturable() || n.role.is_some())
+        });
+        let (pressed, active): (Option<NodeKey>, HashSet<NodeKey>) = match pressed_at {
+            Some(i) => (
+                path[i].handlers.click.is_some().then_some(path[i].key),
+                path[..=i].iter().map(|n| n.key).collect(),
+            ),
+            None => (None, HashSet::new()),
+        };
+        // click-to-focus: deepest focusable on the path, else clear focus
+        let focus = path.iter().rev().find(|n| n.focusable()).map(|n| n.key);
+
+        // pointer capture + `on_pointer_down`
+        let cap = path.iter().rposition(|n| !n.disabled && n.capturable());
+        let (capture, msg) = match cap {
+            Some(i) => {
+                let n = path[i];
+                let msg = n.handlers.pointer_down.as_ref().and_then(|h| {
+                    pointer_event(&path[..=i], &self.scroll, origin, pos, mods, clicks)
+                        .and_then(|e| h(&e))
+                });
+                (
+                    Some(Capture {
+                        key: n.key,
+                        mods,
+                        clicks,
+                    }),
+                    msg,
+                )
+            }
+            None => (None, None),
+        };
+
+        self.pressed = pressed;
+        self.active = active;
+        self.focused = focus;
+        self.capture = capture;
+        self.dispatch(dismiss);
+        self.dispatch(msg);
+        true
+    }
+
+    fn mouse_up(&mut self, pos: Point, mods: Modifiers) -> bool {
+        self.pointer = Some(pos);
+        let up = self.captured_msg(pos, Some(mods), |h| h.pointer_up.as_ref());
+        self.capture = None;
+        let pressed = self.pressed.take();
+        let had_active = !self.active.is_empty();
+        self.active.clear();
+
+        let msg = pressed.and_then(|pk| {
+            self.hit(pos)
+                .path
+                .iter()
+                .find(|n| n.key == pk && !n.disabled)
+                .and_then(|n| n.handlers.click.as_ref().map(|h| h()))
+        });
+        let a = self.dispatch(up);
+        let b = self.dispatch(msg);
+        a || b || pressed.is_some() || had_active
+    }
+
+    /// Wheel goes to the deepest element that either has an `on_wheel` handler returning a
+    /// message, or is a scroll container that can still move that way; otherwise it bubbles.
+    fn wheel(&mut self, pos: Point, dx: f32, dy: f32) -> bool {
+        enum Act<M> {
+            Msg(M),
+            Scroll(NodeKey, (f32, f32)),
+            /// a scroll container at its end that keeps the wheel
+            Consumed,
+        }
+        let act: Option<Act<A::Msg>> = {
+            let path = self.hit(pos).path;
+            path.iter().rev().find_map(|n| {
+                if n.disabled {
+                    return None;
+                }
+                if let Some(m) = n.handlers.wheel.as_ref().and_then(|h| h(dx, dy)) {
+                    return Some(Act::Msg(m));
+                }
+                if !n.scrollable() {
+                    return None;
+                }
+                let cur = self
+                    .scroll
+                    .get(&n.key)
+                    .map(|s| s.target)
+                    .unwrap_or_default();
+                // a container that only scrolls horizontally takes the vertical wheel too
+                let (dx, dy) = if dx == 0.0 && n.overflow.1 != Overflow::Scroll {
+                    (-dy, 0.0)
+                } else {
+                    (dx, dy)
+                };
+                let want = (cur.0 + dx * WHEEL_STEP, cur.1 - dy * WHEEL_STEP);
+                let new = clamp_scroll(want, n.max_scroll());
+                if new != cur {
+                    Some(Act::Scroll(n.key, new))
+                } else if n.contain_wheel {
+                    Some(Act::Consumed)
+                } else {
+                    None
+                }
+            })
+        };
+        match act {
+            Some(Act::Msg(m)) => self.dispatch(Some(m)),
+            Some(Act::Scroll(k, t)) => {
+                self.scroll.entry(k).or_default().target = t;
+                true
+            }
+            Some(Act::Consumed) | None => false,
+        }
+    }
+
+    fn key_down(&mut self, ke: KeyEvent) -> bool {
+        if ke.key == Key::Escape && self.capture.is_some() {
+            return self.cancel_capture();
+        }
+        let msg = {
+            let path = self.key_path();
+            bubble(&path, |n| {
+                gui_core::set_handler_size((n.rect.w, n.rect.h));
+                n.handlers.key.as_ref().and_then(|h| h(&ke))
+            })
+        };
+        if msg.is_some() {
+            return self.dispatch(msg);
+        }
+
+        // defaults when no handler took the key
+        match ke.key {
+            Key::Tab => {
+                self.move_focus(!ke.mods.shift);
+                true
+            }
+            Key::Enter | Key::Space => {
+                let msg = self.focused.and_then(|fk| {
+                    let (_, path) = self.find(fk)?;
+                    let n = path.last()?;
+                    if n.disabled {
+                        return None;
+                    }
+                    n.handlers.click.as_ref().map(|h| h())
+                });
+                self.dispatch(msg)
+            }
+            Key::PageUp
+            | Key::PageDown
+            | Key::Home
+            | Key::End
+            | Key::Up
+            | Key::Down
+            | Key::Left
+            | Key::Right => self.key_scroll(ke.key),
+            Key::Escape => {
+                let msg = self.escape_dismiss();
+                self.dispatch(msg)
+            }
+            _ => false,
+        }
+    }
+
+    /// Default keyboard scrolling when no handler took the key. Candidates, deepest first:
+    /// scroll containers around the focused element, then those under the pointer; the first
+    /// one that can still move in that direction wins (so it chains like the wheel).
+    fn key_scroll(&mut self, key: Key) -> bool {
+        let act = {
+            let focused_path = self
+                .focused
+                .and_then(|k| self.find(k))
+                .map(|(_, p)| p)
+                .unwrap_or_default();
+            let pointer_path = self.pointer.map(|p| self.hit(p).path).unwrap_or_default();
+            focused_path
+                .iter()
+                .rev()
+                .chain(pointer_path.iter().rev())
+                .filter(|n| n.scrollable() && !n.disabled)
+                .find_map(|n| {
+                    let cur = self
+                        .scroll
+                        .get(&n.key)
+                        .map(|s| s.target)
+                        .unwrap_or_default();
+                    key_scroll_target(key, cur, n.max_scroll(), (n.rect.w, n.rect.h))
+                        .map(|t| (n.key, t))
+                })
+        };
+        match act {
+            Some((k, t)) => {
+                self.scroll.entry(k).or_default().target = t;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn char_input(&mut self, c: char) -> bool {
+        let msg = {
+            let path = self.key_path();
+            bubble(&path, |n| {
+                gui_core::set_handler_size((n.rect.w, n.rect.h));
+                n.handlers.chr.as_ref().and_then(|h| h(c))
+            })
+        };
+        self.dispatch(msg)
+    }
+
+    fn move_focus(&mut self, forward: bool) {
+        let Some(r) = &self.root else { return };
+        let order = &r.focus_order;
+        if order.is_empty() {
+            self.focused = None;
+            return;
+        }
+        let n = order.len();
+        let cur = self
+            .focused
+            .and_then(|k| order.iter().position(|o| *o == k));
+        let next = match (cur, forward) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        self.focused = Some(order[next]);
+    }
+
+    /// After layout: clamp offsets to the new content size and drop state for containers
+    /// that no longer exist.
+    fn clamp_scrolls(&mut self) {
+        let Some(r) = &self.root else { return };
+        let mut live = HashMap::new();
+        collect_scrollables(&r.node, &mut live);
+        for l in &r.overlays {
+            collect_scrollables(&l.node, &mut live);
+        }
+        self.scroll.retain(|k, s| match live.get(k) {
+            Some(max) => {
+                s.pos = clamp_scroll(s.pos, *max);
+                s.target = clamp_scroll(s.target, *max);
+                true
+            }
+            None => false,
+        });
+    }
+
+    /// `w`/`h` = window size in logical px.
+    pub fn paint(&mut self, w: f32, h: f32, text: &mut dyn TextMeasure, now: Instant) -> Frame {
+        let mut relayout = false;
+
+        // `view()` can depend on the window size (responsive layouts)
+        if (w, h) != self.layout_size {
+            self.needs_rebuild = true;
+        }
+        if self.needs_rebuild || self.root.is_none() {
+            let vcx = ViewCx {
+                width: w,
+                height: h,
+                maximized: self.maximized,
+            };
+            // widgets that measure text while building (text fields) reach it through this
+            let app = &self.app;
+            let el = gui_core::scope_text_measure(&mut *text, || app.view(&vcx));
+            let r = Retained::build(el, text);
+            // a captured element that vanished can no longer receive the release
+            if let Some(c) = &self.capture {
+                if !has_key(&r, c.key) {
+                    self.capture = None;
+                    self.pressed = None;
+                    self.active.clear();
+                }
+            }
+            // a modal overlay traps focus: move it in when one opens, back when it closes
+            let modal = r
+                .overlays
+                .iter()
+                .rposition(|l| l.modal)
+                .map(|i| r.overlays[i].node.key);
+            if modal != self.modal_key {
+                match (self.modal_key, modal) {
+                    (prev, Some(_)) => {
+                        if prev.is_none() {
+                            self.focus_return = self.focused;
+                        }
+                        self.focused = r.focus_order.first().copied();
+                    }
+                    (Some(_), None) => {
+                        self.focused = self.focus_return.take().filter(|k| has_key(&r, *k));
+                    }
+                    (None, None) => {}
+                }
+                self.modal_key = modal;
+            }
+            // focus must point at a node that still exists and is still focusable
+            if let Some(f) = self.focused {
+                if !r.focus_order.contains(&f) {
+                    self.focused = None;
+                }
+            }
+            self.root = Some(r);
+            self.needs_rebuild = false;
+            relayout = true;
+        }
+        if (w, h) != self.layout_size {
+            relayout = true;
+        }
+        if relayout {
+            self.root.as_mut().unwrap().layout(w, h, text);
+            self.layout_size = (w, h);
+            self.clamp_scrolls();
+            // content may have moved under a stationary pointer
+            self.refresh_hover();
+        }
+
+        // ease scroll offsets toward their targets
+        let dt = self
+            .last_paint
+            .map(|t| (now - t).as_secs_f32().min(0.05))
+            .unwrap_or(0.016);
+        self.last_paint = Some(now);
+        let mut scrolling = false;
+        for s in self.scroll.values_mut() {
+            let (x, mx) = step_toward(s.pos.0, s.target.0, dt);
+            let (y, my) = step_toward(s.pos.1, s.target.1, dt);
+            s.pos = (x, y);
+            scrolling |= mx || my;
+        }
+        if scrolling {
+            self.refresh_hover(); // content moves under a stationary pointer
+        }
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cx = PaintCx {
+            now,
+            hover: &self.hover,
+            active: &self.active,
+            focused: self.focused,
+            in_focus: false,
+            anims: &mut self.anims,
+            seen: &mut seen,
+            scroll: &self.scroll,
+            offset: (0.0, 0.0),
+            animating: false,
+            out: &mut out,
+        };
+        let r = self.root.as_ref().unwrap();
+        paint_node(&r.node, &mut cx);
+        // overlays on top, in order; a modal's backdrop goes right under it
+        for (i, l) in r.overlays.iter().enumerate() {
+            if let Some(color) = l.backdrop {
+                cx.out.push(DrawCmd::Rect {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w,
+                        h,
+                    },
+                    color,
+                    radius: 0.0,
+                    border_width: 0.0,
+                    border_color: Color::TRANSPARENT,
+                });
+            }
+            let o = layer_origin(r, cx.scroll, (w, h), i + 1);
+            cx.offset = (-o.x, -o.y);
+            paint_node(&l.node, &mut cx);
+        }
+        cx.offset = (0.0, 0.0);
+        let animating = cx.animating || scrolling;
+        self.anims.retain(|k, _| seen.contains(k));
+
+        Frame {
+            cmds: out,
+            animating,
+        }
+    }
+}
+
+fn dist(a: Point, b: Point) -> f32 {
+    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
+}
+
+fn dim(l: Option<Length>) -> Dimension {
+    match l {
+        Some(Length::Px(v)) => Dimension::length(v),
+        Some(Length::Percent(p)) => Dimension::percent(p),
+        Some(Length::Auto) | None => Dimension::auto(),
+    }
+}
+
+/// `min_size`/`max_size`/`margin`/`inset` use `LengthPercentageAuto` in taffy 0.16.
+fn lpa(l: Option<Length>) -> LengthPercentageAuto {
+    match l {
+        Some(Length::Px(v)) => LengthPercentageAuto::length(v),
+        Some(Length::Percent(p)) => LengthPercentageAuto::percent(p),
+        Some(Length::Auto) | None => LengthPercentageAuto::auto(),
+    }
+}
+
+/// Inset side: unset means `auto`.
+fn edge(v: Option<f32>) -> LengthPercentageAuto {
+    v.map_or(LengthPercentageAuto::auto(), LengthPercentageAuto::length)
+}
+
+/// Explicit minimum, else 0 for clipping/scrolling axes (so they can be smaller than their
+/// content), else auto.
+fn min_dim(min: Option<Length>, overflow: Option<Overflow>) -> LengthPercentageAuto {
+    match (min, overflow) {
+        (Some(_), _) => lpa(min),
+        (None, Some(o)) if o != Overflow::Visible => LengthPercentageAuto::length(0.0),
+        _ => LengthPercentageAuto::auto(),
+    }
+}
+
+/// The only place that knows taffy's style types: fix API drift here.
+fn to_taffy(s: &StyleRefinement) -> taffy::Style {
+    let lp = |v: Option<f32>| LengthPercentage::length(v.unwrap_or(0.0));
+    let gap = lp(s.gap);
+    taffy::Style {
+        display: taffy::Display::Flex,
+        flex_direction: match s.direction {
+            Some(Direction::Column) => taffy::FlexDirection::Column,
+            _ => taffy::FlexDirection::Row,
+        },
+        size: Size {
+            width: dim(s.width),
+            height: dim(s.height),
+        },
+        padding: taffy::Rect {
+            top: lp(s.padding[0]),
+            right: lp(s.padding[1]),
+            bottom: lp(s.padding[2]),
+            left: lp(s.padding[3]),
+        },
+        gap: Size {
+            width: gap,
+            height: gap,
+        },
+        align_items: s
+            .align_items
+            .map_or(taffy::AlignItems::NORMAL, |a| match a {
+                Align::Start => taffy::AlignItems::FLEX_START,
+                Align::Center => taffy::AlignItems::CENTER,
+                Align::End => taffy::AlignItems::FLEX_END,
+                Align::Stretch => taffy::AlignItems::STRETCH,
+            }),
+        justify_content: s
+            .justify
+            .map_or(taffy::JustifyContent::NORMAL, |j| match j {
+                Justify::Start => taffy::JustifyContent::FLEX_START,
+                Justify::Center => taffy::JustifyContent::CENTER,
+                Justify::End => taffy::JustifyContent::FLEX_END,
+                Justify::SpaceBetween => taffy::JustifyContent::SPACE_BETWEEN,
+            }),
+        // clipping/scrolling boxes must be allowed to be smaller than their content
+        min_size: Size {
+            width: min_dim(s.min_width, s.overflow_x),
+            height: min_dim(s.min_height, s.overflow_y),
+        },
+        max_size: Size {
+            width: lpa(s.max_width),
+            height: lpa(s.max_height),
+        },
+        margin: taffy::Rect {
+            top: LengthPercentageAuto::length(s.margin[0].unwrap_or(0.0)),
+            right: LengthPercentageAuto::length(s.margin[1].unwrap_or(0.0)),
+            bottom: LengthPercentageAuto::length(s.margin[2].unwrap_or(0.0)),
+            left: LengthPercentageAuto::length(s.margin[3].unwrap_or(0.0)),
+        },
+        position: if s.absolute == Some(true) {
+            taffy::Position::Absolute
+        } else {
+            taffy::Position::Relative
+        },
+        inset: taffy::Rect {
+            top: edge(s.inset[0]),
+            right: edge(s.inset[1]),
+            bottom: edge(s.inset[2]),
+            left: edge(s.inset[3]),
+        },
+        flex_wrap: if s.flex_wrap == Some(true) {
+            taffy::FlexWrap::Wrap
+        } else {
+            taffy::FlexWrap::NoWrap
+        },
+        flex_basis: dim(s.basis),
+        flex_grow: s.flex_grow.unwrap_or(0.0),
+        flex_shrink: s.flex_shrink.unwrap_or(0.0),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{div, text};
+
+    struct Fixed;
+    impl TextMeasure for Fixed {
+        fn measure(&mut self, _: &str, _: f32) -> (f32, f32) {
+            (10.0, 10.0)
+        }
+    }
+
+    fn keys<M>(n: &Node<M>, out: &mut Vec<NodeKey>) {
+        out.push(n.key);
+        for c in &n.children {
+            keys(c, out);
+        }
+    }
+
+    fn all_keys(el: Element<()>) -> Vec<NodeKey> {
+        let r = Retained::build(el, &mut Fixed);
+        let mut v = Vec::new();
+        keys(&r.node, &mut v);
+        v
+    }
+
+    fn list(n: usize) -> Element<()> {
+        div().children((0..n).map(|_| div()))
+    }
+
+    #[test]
+    fn scroll_clamps_to_range() {
+        assert_eq!(clamp_scroll((-5.0, 500.0), (10.0, 100.0)), (0.0, 100.0));
+        assert_eq!(clamp_scroll((3.0, 4.0), (0.0, 0.0)), (0.0, 0.0)); // nothing to scroll
+    }
+
+    #[test]
+    fn page_keys_scroll_by_a_page_and_stop_at_the_ends() {
+        let (max, view) = ((0.0, 300.0), (50.0, 100.0));
+        let t = |k, y| key_scroll_target(k, (0.0, y), max, view).map(|v| v.1);
+        assert_eq!(t(Key::PageDown, 0.0), Some(90.0));
+        assert_eq!(t(Key::PageDown, 250.0), Some(300.0)); // clamped to the end
+        assert_eq!(t(Key::PageDown, 300.0), None); // already at the end: bubble on
+        assert_eq!(t(Key::PageUp, 0.0), None);
+        assert_eq!(t(Key::PageUp, 100.0), Some(10.0));
+        assert_eq!(t(Key::Home, 50.0), Some(0.0));
+        assert_eq!(t(Key::End, 50.0), Some(300.0));
+        assert_eq!(t(Key::Down, 0.0), Some(24.0));
+        assert_eq!(t(Key::Left, 0.0), None); // x doesn't scroll here
+        assert_eq!(t(Key::Enter, 0.0), None);
+    }
+
+    #[test]
+    fn scroll_eases_and_settles() {
+        let (mut pos, mut steps) = (0.0f32, 0);
+        loop {
+            let (p, moving) = step_toward(pos, 100.0, 0.016);
+            pos = p;
+            steps += 1;
+            if !moving || steps > 1000 {
+                break;
+            }
+        }
+        assert_eq!(pos, 100.0);
+        assert!(steps > 3 && steps < 200, "steps = {steps}");
+    }
+
+    #[test]
+    fn keys_are_stable_across_rebuilds() {
+        assert_eq!(all_keys(list(3)), all_keys(list(3)));
+    }
+
+    #[test]
+    fn same_callsite_siblings_get_distinct_keys() {
+        let k = all_keys(list(3));
+        let unique: HashSet<_> = k.iter().collect();
+        assert_eq!(unique.len(), 4); // parent + 3 items
+    }
+
+    #[test]
+    fn explicit_ids_survive_reordering() {
+        fn build(order: &[&'static str]) -> Element<()> {
+            div().children(order.iter().map(|s| text(*s).id(*s)))
+        }
+        let a = all_keys(build(&["x", "y"]));
+        let b = all_keys(build(&["y", "x"]));
+        assert_eq!(a[1], b[2]); // "x"
+        assert_eq!(a[2], b[1]); // "y"
+    }
+
+    #[test]
+    fn disabled_is_inherited() {
+        let el: Element<()> = div().disabled(true).child(div().on_click(()));
+        let r = Retained::build(el, &mut Fixed);
+        assert!(r.node.children[0].disabled);
+        assert!(r.focus_order.is_empty()); // disabled nodes are not Tab stops
+    }
+
+    #[test]
+    fn click_handlers_are_tab_stops_in_tree_order() {
+        let el: Element<()> = div()
+            .child(div().on_click(()))
+            .child(div())
+            .child(div().focusable());
+        let r = Retained::build(el, &mut Fixed);
+        assert_eq!(r.focus_order.len(), 2);
+    }
+}
+
+#[cfg(test)]
+#[path = "event_tests.rs"]
+mod event_tests;

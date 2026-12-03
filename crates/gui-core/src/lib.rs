@@ -1,0 +1,700 @@
+//! Shared primitives: geometry, color, input events and the draw list.
+//! No dependencies, no platform code.
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, p: Point) -> bool {
+        p.x >= self.x && p.y >= self.y && p.x < self.x + self.w && p.y < self.y + self.h
+    }
+
+    pub fn intersect(&self, o: &Rect) -> Rect {
+        let x0 = self.x.max(o.x);
+        let y0 = self.y.max(o.y);
+        let x1 = (self.x + self.w).min(o.x + o.w);
+        let y1 = (self.y + self.h).min(o.y + o.h);
+        Rect {
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(0.0),
+            h: (y1 - y0).max(0.0),
+        }
+    }
+}
+
+/// Straight (non-premultiplied) sRGB-ish color, components 0..=1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const TRANSPARENT: Color = Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.0,
+    };
+    pub const WHITE: Color = Color {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    pub const BLACK: Color = Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+
+    /// `Color::hex(0x3b82f6)`
+    pub const fn hex(rgb: u32) -> Color {
+        Color {
+            r: ((rgb >> 16) & 0xff) as f32 / 255.0,
+            g: ((rgb >> 8) & 0xff) as f32 / 255.0,
+            b: (rgb & 0xff) as f32 / 255.0,
+            a: 1.0,
+        }
+    }
+
+    pub fn with_alpha(self, a: f32) -> Color {
+        Color { a, ..self }
+    }
+}
+
+/// Free-function shorthand for `Color::hex`.
+pub const fn rgb(hex: u32) -> Color {
+    Color::hex(hex)
+}
+
+/// Text metrics provider (implemented by gui-text, used by layout).
+/// Text broken into lines.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TextLayout {
+    pub lines: Vec<String>,
+    /// byte offset in the laid-out text where each line starts (a line is the verbatim text
+    /// from there, minus the one space a soft wrap swallows at its end)
+    pub starts: Vec<usize>,
+    /// width of the widest line
+    pub width: f32,
+    pub line_height: f32,
+}
+
+impl TextLayout {
+    pub fn height(&self) -> f32 {
+        self.line_height * self.lines.len().max(1) as f32
+    }
+
+    /// (line, byte column within that line) of byte offset `idx` of the laid-out text. A
+    /// position exactly at a soft wrap belongs to the later line (caret at its start); one
+    /// on the swallowed space clamps to the end of the earlier line.
+    pub fn locate(&self, idx: usize) -> (usize, usize) {
+        let mut line = 0;
+        for (i, &st) in self.starts.iter().enumerate() {
+            if st <= idx {
+                line = i;
+            } else {
+                break;
+            }
+        }
+        let col = idx
+            .saturating_sub(self.starts.get(line).copied().unwrap_or(0))
+            .min(self.lines.get(line).map_or(0, |l| l.len()));
+        (line, col)
+    }
+
+    /// Inverse of `locate`.
+    pub fn offset(&self, line: usize, col: usize) -> usize {
+        let line = line.min(self.lines.len().saturating_sub(1));
+        self.starts.get(line).copied().unwrap_or(0)
+            + col.min(self.lines.get(line).map_or(0, |l| l.len()))
+    }
+}
+
+/// Mouse cursor shapes a style can ask for (`.cursor(..)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorIcon {
+    #[default]
+    Arrow,
+    /// I-beam over editable or selectable text
+    Text,
+    /// pointing hand over clickable things
+    Pointer,
+    ResizeH,
+    ResizeV,
+    NotAllowed,
+}
+
+thread_local! {
+    static MEASURE: std::cell::Cell<Option<*mut (dyn TextMeasure + 'static)>> =
+        const { std::cell::Cell::new(None) };
+    static HANDLER_SIZE: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// Make `m` available to `with_text_measure` while `f` runs. The runtime wraps event handling
+/// and `view()` in this, so widgets can measure text (caret placement, hit-testing) without
+/// the measurer being threaded through every handler signature. `m` is exclusively borrowed
+/// for the whole call, so nothing else can touch it meanwhile.
+pub fn scope_text_measure<R>(m: &mut dyn TextMeasure, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<*mut (dyn TextMeasure + 'static)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MEASURE.with(|c| c.set(self.0));
+        }
+    }
+    // SAFETY: the erased lifetime is only observable between the `replace` below and the
+    // `Restore` drop, both inside this call, while `m` is borrowed.
+    let p: *mut (dyn TextMeasure + 'static) = unsafe {
+        std::mem::transmute::<*mut (dyn TextMeasure + '_), *mut (dyn TextMeasure + 'static)>(
+            m as *mut dyn TextMeasure,
+        )
+    };
+    let _restore = Restore(MEASURE.with(|c| c.replace(Some(p))));
+    f()
+}
+
+/// Measure text from inside an event handler or `view()`. `None` outside a
+/// `scope_text_measure`, and when called re-entrantly from within the closure of another
+/// `with_text_measure` (the measurer is lent out once at a time).
+pub fn with_text_measure<R>(f: impl FnOnce(&mut dyn TextMeasure) -> R) -> Option<R> {
+    struct Put(*mut (dyn TextMeasure + 'static));
+    impl Drop for Put {
+        fn drop(&mut self) {
+            MEASURE.with(|c| c.set(Some(self.0)));
+        }
+    }
+    let p = MEASURE.with(|c| c.take())?;
+    let _put = Put(p);
+    // SAFETY: `p` came from a live `scope_text_measure`, and `take` above makes this the only
+    // outstanding reference until `_put` hands it back.
+    Some(f(unsafe { &mut *p }))
+}
+
+/// Size (w, h, logical px) of the element whose handler is running right now. Key and char
+/// handlers have no geometry of their own; a text area needs its width to move the caret
+/// between wrapped lines.
+pub fn handler_size() -> (f32, f32) {
+    HANDLER_SIZE.with(|c| c.get())
+}
+
+#[doc(hidden)]
+pub fn set_handler_size(size: (f32, f32)) {
+    HANDLER_SIZE.with(|c| c.set(size));
+}
+
+/// System clipboard, plain text. The platform backend installs one with `set_clipboard`;
+/// widgets (text inputs) use `clipboard_text` / `set_clipboard_text` from their key handlers.
+pub trait Clipboard {
+    fn get(&self) -> Option<String>;
+    fn set(&self, text: &str);
+}
+
+thread_local! {
+    static CLIPBOARD: std::cell::RefCell<Option<Box<dyn Clipboard>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Install the clipboard for this (UI) thread.
+pub fn set_clipboard(c: Box<dyn Clipboard>) {
+    CLIPBOARD.with(|s| *s.borrow_mut() = Some(c));
+}
+
+pub fn clipboard_text() -> Option<String> {
+    CLIPBOARD.with(|s| s.borrow().as_ref().and_then(|c| c.get()))
+}
+
+pub fn set_clipboard_text(text: &str) {
+    CLIPBOARD.with(|s| {
+        if let Some(c) = s.borrow().as_ref() {
+            c.set(text)
+        }
+    })
+}
+
+pub trait TextMeasure {
+    /// (width, height) in px of `text` at font size `size` px (a single line).
+    fn measure(&mut self, text: &str, size: f32) -> (f32, f32);
+
+    /// Break `text` into lines at spaces so none is wider than `max_width` (`None`: only at
+    /// '\n'). A word wider than `max_width` is split between characters. Widths are sums of
+    /// word widths, so the result is stable when laid out again at its own `width`.
+    ///
+    /// A backend with real shaping (DirectWrite) overrides this and gets caret/hit-testing
+    /// next to it; widgets only ever talk to this trait.
+    fn layout(&mut self, text: &str, size: f32, max_width: Option<f32>) -> TextLayout {
+        let line_height = self.measure("Ag", size).1;
+        let space = self.measure(" ", size).0;
+        let mut out = TextLayout {
+            lines: Vec::new(),
+            starts: Vec::new(),
+            width: 0.0,
+            line_height,
+        };
+        let mut base = 0usize; // byte offset of the current paragraph in `text`
+        for para in text.split('\n') {
+            let mut cur = String::new();
+            let mut cur_start = base;
+            let mut cur_w = 0.0f32;
+            let mut words = 0usize;
+            let mut woff = 0usize; // byte offset of the current word in the paragraph
+            for word in para.split(' ') {
+                let ww = if word.is_empty() {
+                    0.0
+                } else {
+                    self.measure(word, size).0
+                };
+                if let Some(m) = max_width {
+                    if words > 0 && cur_w + space + ww > m {
+                        out.width = out.width.max(cur_w);
+                        out.lines.push(std::mem::take(&mut cur));
+                        out.starts.push(cur_start);
+                        cur_start = base + woff;
+                        cur_w = 0.0;
+                        words = 0;
+                    }
+                }
+                if words > 0 {
+                    cur.push(' ');
+                    cur_w += space;
+                } else {
+                    cur_start = base + woff;
+                }
+                // a lone word wider than the box: split it between characters
+                match max_width {
+                    Some(m) if words == 0 && ww > m => {
+                        for (ci, ch) in word.char_indices() {
+                            let cw = self.measure(ch.encode_utf8(&mut [0; 4]), size).0;
+                            if cur_w + cw > m && !cur.is_empty() {
+                                out.width = out.width.max(cur_w);
+                                out.lines.push(std::mem::take(&mut cur));
+                                out.starts.push(cur_start);
+                                cur_start = base + woff + ci;
+                                cur_w = 0.0;
+                            }
+                            cur.push(ch);
+                            cur_w += cw;
+                        }
+                    }
+                    _ => {
+                        cur.push_str(word);
+                        cur_w += ww;
+                    }
+                }
+                words += 1;
+                woff += word.len() + 1;
+            }
+            out.width = out.width.max(cur_w);
+            out.lines.push(cur);
+            out.starts.push(cur_start);
+            base += para.len() + 1;
+        }
+        out
+    }
+
+    /// x of the caret in front of byte `idx` of a single line of text.
+    fn caret_x(&mut self, line: &str, size: f32, idx: usize) -> f32 {
+        let idx = idx.min(line.len());
+        if idx == 0 {
+            0.0
+        } else {
+            self.measure(&line[..idx], size).0
+        }
+    }
+
+    /// Byte index (on a char boundary) in a single line whose caret position is closest to `x`.
+    fn index_at(&mut self, line: &str, size: f32, x: f32) -> usize {
+        if x <= 0.0 || line.is_empty() {
+            return 0;
+        }
+        let bounds: Vec<usize> = line
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(line.len()))
+            .collect();
+        // prefix widths grow with the index: find the first boundary at or past x
+        let (mut lo, mut hi) = (0usize, bounds.len() - 1);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.caret_x(line, size, bounds[mid]) < x {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo == 0 {
+            return 0;
+        }
+        let right = self.caret_x(line, size, bounds[lo]);
+        let left = self.caret_x(line, size, bounds[lo - 1]);
+        if x - left < right - x {
+            bounds[lo - 1]
+        } else {
+            bounds[lo]
+        }
+    }
+
+    /// Width of the longest word: the narrowest a wrapping box can be without breaking words.
+    fn min_content_width(&mut self, text: &str, size: f32) -> f32 {
+        text.split_whitespace()
+            .map(|w| self.measure(w, size).0)
+            .fold(0.0, f32::max)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+/// What an element means to the window frame. With a frameless (custom titlebar) window the OS
+/// asks "what is under this point?" before any mouse event, and these answers make the
+/// native behavior work: dragging, double-click to maximize, snapping, and (Windows 11) the
+/// snap-layout flyout over the maximize button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowRole {
+    /// dragging here moves the window
+    Drag,
+    Minimize,
+    /// maximize / restore
+    Maximize,
+    Close,
+}
+
+/// Which window edge or corner a point near the border grabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// Resize grip under `p` for a window of `size` with `border`-wide edges (all in the same
+/// unit), or None in the interior / outside.
+pub fn resize_edge(p: Point, size: (f32, f32), border: f32) -> Option<ResizeEdge> {
+    use ResizeEdge::*;
+    if p.x < 0.0 || p.y < 0.0 || p.x >= size.0 || p.y >= size.1 {
+        return None;
+    }
+    let l = p.x < border;
+    let r = p.x >= size.0 - border;
+    let t = p.y < border;
+    let b = p.y >= size.1 - border;
+    match (l, r, t, b) {
+        (true, _, true, _) => Some(TopLeft),
+        (_, true, true, _) => Some(TopRight),
+        (true, _, _, true) => Some(BottomLeft),
+        (_, true, _, true) => Some(BottomRight),
+        (true, ..) => Some(Left),
+        (_, true, ..) => Some(Right),
+        (_, _, true, _) => Some(Top),
+        (_, _, _, true) => Some(Bottom),
+        _ => None,
+    }
+}
+
+/// What pointer handlers receive. `local` is relative to the handler's element (top-left
+/// origin, scroll offsets of ancestors accounted for) and may be negative or beyond `size`
+/// while the pointer is captured and dragged outside the element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerEvent {
+    /// logical px, window space
+    pub pos: Point,
+    pub local: Point,
+    /// the element's size, so `local.x / size.0` is a 0..1 fraction (sliders)
+    pub size: (f32, f32),
+    pub mods: Modifiers,
+    /// 1 for a single click, 2 for a double click, 3 for a triple click, ...
+    pub click_count: u32,
+}
+
+/// Layout-independent key identity. Letters/digits arrive as lowercase `Char`.
+/// Text typed by the user arrives separately as `Event::Char`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    Tab,
+    Enter,
+    Escape,
+    Space,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Char(char),
+    /// Backend-specific code for keys without a name above.
+    Other(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KeyEvent {
+    pub key: Key,
+    pub mods: Modifiers,
+    pub repeat: bool,
+}
+
+/// Platform-independent input events. Positions are in device pixels when they leave a
+/// backend; `gui-runtime` converts them to logical pixels before the UI sees them.
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    MouseMove(Point),
+    MouseDown {
+        pos: Point,
+        button: MouseButton,
+        mods: Modifiers,
+    },
+    MouseUp {
+        pos: Point,
+        button: MouseButton,
+        mods: Modifiers,
+    },
+    MouseLeave,
+    /// In notches ("lines"); `dy > 0` = scroll up/away, `dx > 0` = scroll right.
+    Wheel {
+        pos: Point,
+        dx: f32,
+        dy: f32,
+    },
+    KeyDown(KeyEvent),
+    KeyUp(KeyEvent),
+    /// A typed character (already composed; never a control character).
+    Char(char),
+    /// The window gained (`true`) or lost (`false`) keyboard focus.
+    WindowFocus(bool),
+}
+
+/// Display list produced by the UI layer and consumed by the renderer.
+#[derive(Clone, Debug)]
+pub enum DrawCmd {
+    Rect {
+        rect: Rect,
+        color: Color,
+        radius: f32,
+        border_width: f32,
+        border_color: Color,
+    },
+    /// Not rendered yet (see README, "Text").
+    Text {
+        pos: Point,
+        text: String,
+        size: f32,
+        color: Color,
+    },
+    PushClip(Rect),
+    PopClip,
+}
+
+impl Color {
+    /// Interpolate in premultiplied space so fades to/from transparent don't go muddy.
+    pub fn lerp(self, o: Color, t: f32) -> Color {
+        let pm = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
+        let (a, b) = (pm(self), pm(o));
+        let m = |i: usize| a[i] + (b[i] - a[i]) * t;
+        let alpha = m(3);
+        if alpha <= 0.0 {
+            return Color::TRANSPARENT;
+        }
+        Color {
+            r: m(0) / alpha,
+            g: m(1) / alpha,
+            b: m(2) / alpha,
+            a: alpha,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lerp_endpoints() {
+        let a = Color::hex(0xff0000);
+        let b = Color::hex(0x0000ff);
+        assert_eq!(a.lerp(b, 0.0), a);
+        assert_eq!(a.lerp(b, 1.0), b);
+    }
+
+    #[test]
+    fn fade_from_transparent_keeps_target_hue() {
+        // straight-alpha lerp from transparent black would darken; premultiplied must not
+        let c = Color::TRANSPARENT.lerp(Color::hex(0x3b82f6), 0.5);
+        let t = Color::hex(0x3b82f6);
+        assert!((c.r - t.r).abs() < 1e-5 && (c.g - t.g).abs() < 1e-5 && (c.b - t.b).abs() < 1e-5);
+        assert!((c.a - 0.5).abs() < 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    /// 10 px per character, 20 px line height.
+    struct Mono;
+    impl TextMeasure for Mono {
+        fn measure(&mut self, t: &str, _: f32) -> (f32, f32) {
+            (t.chars().count() as f32 * 10.0, 20.0)
+        }
+    }
+
+    fn lines(t: &str, w: Option<f32>) -> Vec<String> {
+        Mono.layout(t, 14.0, w).lines
+    }
+
+    #[test]
+    fn no_limit_only_breaks_at_newlines() {
+        assert_eq!(lines("hello world", None), ["hello world"]);
+        assert_eq!(lines("a\nb", None), ["a", "b"]);
+        assert_eq!(lines("", None), [""]);
+    }
+
+    #[test]
+    fn wraps_greedily_at_spaces() {
+        // 10 chars per line = 100 px
+        assert_eq!(
+            lines("the quick brown fox", Some(100.0)),
+            ["the quick", "brown fox"]
+        );
+        assert_eq!(lines("aaaa bbbb cccc", Some(95.0)), ["aaaa bbbb", "cccc"]);
+        assert_eq!(lines("aaaa bbbb cccc", Some(140.0)), ["aaaa bbbb cccc"]);
+        assert_eq!(lines("aaaa bbbb cccc", Some(139.0)), ["aaaa bbbb", "cccc"]);
+        assert_eq!(lines("aaaa bbbb cccc", Some(1000.0)), ["aaaa bbbb cccc"]);
+    }
+
+    #[test]
+    fn long_words_split_between_characters() {
+        assert_eq!(lines("abcdefghij", Some(40.0)), ["abcd", "efgh", "ij"]);
+        assert_eq!(lines("hi abcdefgh", Some(50.0)), ["hi", "abcde", "fgh"]);
+    }
+
+    #[test]
+    fn width_and_height_follow_the_lines() {
+        let l = Mono.layout("the quick brown fox", 14.0, Some(100.0));
+        assert_eq!(l.width, 90.0);
+        assert_eq!(l.height(), 40.0);
+        // laying out again at its own width gives the same lines
+        assert_eq!(Mono.layout("the quick brown fox", 14.0, Some(l.width)), l);
+    }
+
+    #[test]
+    fn line_starts_point_back_into_the_text() {
+        for (t, w) in [
+            ("the quick brown fox", Some(100.0)),
+            ("a\nbb\n\nccc", None),
+            ("hi abcdefgh", Some(50.0)),
+            ("aa  bb cc", Some(60.0)),
+            ("", None),
+        ] {
+            let l = Mono.layout(t, 14.0, w);
+            assert_eq!(l.lines.len(), l.starts.len());
+            for (line, &st) in l.lines.iter().zip(&l.starts) {
+                assert!(
+                    t[st..].starts_with(line.as_str()),
+                    "{t:?} line {line:?} at {st}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn locate_and_offset_round_trip() {
+        let l = Mono.layout("the quick brown fox", 14.0, Some(100.0)); // "the quick" / "brown fox"
+        assert_eq!(l.locate(0), (0, 0));
+        assert_eq!(l.locate(4), (0, 4));
+        assert_eq!(l.locate(9), (0, 9)); // on the swallowed space: end of line 0
+        assert_eq!(l.locate(10), (1, 0));
+        assert_eq!(l.locate(13), (1, 3));
+        assert_eq!(l.locate(19), (1, 9));
+        for i in [0, 3, 9, 10, 15, 19] {
+            let (ln, c) = l.locate(i);
+            assert_eq!(l.offset(ln, c), i);
+        }
+        // a hard char split: the break position belongs to the later line
+        let l = Mono.layout("abcdefghij", 14.0, Some(40.0));
+        assert_eq!(l.locate(4), (1, 0));
+        assert_eq!(l.locate(3), (0, 3));
+    }
+
+    #[test]
+    fn caret_x_and_index_at() {
+        assert_eq!(Mono.caret_x("hello", 14.0, 0), 0.0);
+        assert_eq!(Mono.caret_x("hello", 14.0, 3), 30.0);
+        assert_eq!(Mono.caret_x("hello", 14.0, 99), 50.0);
+        assert_eq!(Mono.index_at("hello", 14.0, -5.0), 0);
+        assert_eq!(Mono.index_at("hello", 14.0, 14.0), 1); // nearer to 10 than 20
+        assert_eq!(Mono.index_at("hello", 14.0, 16.0), 2);
+        assert_eq!(Mono.index_at("hello", 14.0, 400.0), 5);
+        assert_eq!(Mono.index_at("", 14.0, 10.0), 0);
+        // multi-byte chars: indices stay on boundaries
+        let s = "aéb";
+        assert_eq!(Mono.index_at(s, 14.0, 22.0), 3); // after 'é' (2 bytes)
+        assert!(s.is_char_boundary(Mono.index_at(s, 14.0, 12.0)));
+    }
+
+    #[test]
+    fn min_content_is_the_longest_word() {
+        assert_eq!(Mono.min_content_width("a quick brown fox", 14.0), 50.0);
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    fn at(x: f32, y: f32) -> Point {
+        Point { x, y }
+    }
+
+    #[test]
+    fn resize_edges_and_corners() {
+        let size = (400.0, 300.0);
+        let e = |x, y| resize_edge(at(x, y), size, 6.0);
+        assert_eq!(e(200.0, 150.0), None);
+        assert_eq!(e(2.0, 150.0), Some(ResizeEdge::Left));
+        assert_eq!(e(397.0, 150.0), Some(ResizeEdge::Right));
+        assert_eq!(e(200.0, 2.0), Some(ResizeEdge::Top));
+        assert_eq!(e(200.0, 297.0), Some(ResizeEdge::Bottom));
+        assert_eq!(e(2.0, 2.0), Some(ResizeEdge::TopLeft));
+        assert_eq!(e(397.0, 2.0), Some(ResizeEdge::TopRight));
+        assert_eq!(e(2.0, 297.0), Some(ResizeEdge::BottomLeft));
+        assert_eq!(e(397.0, 297.0), Some(ResizeEdge::BottomRight));
+        // just inside the border, and outside the window
+        assert_eq!(e(6.0, 150.0), None);
+        assert_eq!(e(-1.0, 150.0), None);
+        assert_eq!(e(400.0, 150.0), None);
+    }
+}
