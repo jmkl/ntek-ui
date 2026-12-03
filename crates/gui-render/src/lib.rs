@@ -200,6 +200,9 @@ impl Gpu {
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("gui"),
+            // the default hint (Performance) pre-reserves large device and host memory blocks
+            // up front; this UI allocates little and mostly small, so ask for the lean allocator
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| GpuError(format!("request device: {e}")))?;

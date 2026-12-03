@@ -51,8 +51,10 @@ impl Entry {
             return;
         };
         if self.applied_bounds != Some(self.bounds) {
+            // `set_bounds` is a RECT (left, top, right, bottom), not (x, y, width, height); the
+            // sample only ever passes a zero origin, where the two read the same
             let (x, y, w, h) = self.bounds;
-            if host.controller().set_bounds(x, y, w, h).is_ok() {
+            if host.controller().set_bounds(x, y, x + w, y + h).is_ok() {
                 self.applied_bounds = Some(self.bounds);
             }
         }
