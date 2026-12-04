@@ -3,17 +3,10 @@
 //! only has to: create a window, implement `Host`, and forward resize / scale / input /
 //! paint requests to `Runtime`.
 
-use gui_core::{Color, Event, Point, WindowRole};
+use gui_core::{Event, Point, WindowRole};
 use gui_render::{Gpu, rwh};
 use gui_text::TextSystem;
 use gui_ui::{App, Ui};
-
-const CLEAR: Color = Color {
-    r: 0.06,
-    g: 0.09,
-    b: 0.16,
-    a: 1.0,
-};
 
 /// What the runtime needs back from the window system.
 pub trait Host {
@@ -45,11 +38,15 @@ pub struct Runtime<A: App, H: Host> {
     timing: (f64, f64, f64),
     /// native views existed at the last frame (so the host hears when the last one goes)
     had_native: bool,
+    /// last seen `gui_core::translucent()`: views read it (transparent root), so a change
+    /// means the view is stale
+    was_translucent: bool,
 }
 
 impl<A: App, H: Host> Runtime<A, H> {
     /// `size` in device pixels. `display`/`window` are raw-window-handle values
-    /// (`gui_render::win32_handles` builds them from an HWND).
+    /// (`gui_render::win32_handles` builds them from an HWND). `transparent` makes the window
+    /// surface composited with alpha (needed for system backdrops).
     pub fn new(
         app: A,
         host: H,
@@ -57,11 +54,12 @@ impl<A: App, H: Host> Runtime<A, H> {
         window: rwh::RawWindowHandle,
         size: (u32, u32),
         scale: f32,
+        transparent: bool,
     ) -> Result<Self, gui_render::GpuError> {
         let mut text = TextSystem::new();
         text.set_scale(scale);
         let size = (size.0.max(1), size.1.max(1));
-        let gpu = Gpu::new(display, window, size.0, size.1)?;
+        let gpu = Gpu::new(display, window, size.0, size.1, transparent)?;
         Ok(Self {
             ui: Ui::new(app),
             gpu,
@@ -71,6 +69,7 @@ impl<A: App, H: Host> Runtime<A, H> {
             scale,
             timing: (0.0, 0.0, 0.0),
             had_native: false,
+            was_translucent: false,
         })
     }
 
@@ -176,6 +175,11 @@ impl<A: App, H: Host> Runtime<A, H> {
             self.size.0 as f32 / self.scale,
             self.size.1 as f32 / self.scale,
         );
+        let translucent = gui_core::translucent();
+        if translucent != self.was_translucent {
+            self.was_translucent = translucent;
+            self.ui.invalidate(); // rebuild the view with the new backdrop state
+        }
         let t0 = std::time::Instant::now();
         let frame = self.ui.paint(lw, lh, &mut self.text, t0);
         let t1 = std::time::Instant::now();
@@ -193,7 +197,13 @@ impl<A: App, H: Host> Runtime<A, H> {
             self.host.sync_native_views(&views);
             self.had_native = !views.is_empty();
         }
-        let ok = self.gpu.render(&frame.cmds, CLEAR, self.scale);
+        // a system backdrop shows through where the UI draws nothing
+        let clear = if gui_core::translucent() {
+            gui_core::Color::TRANSPARENT
+        } else {
+            gui_core::clear_color()
+        };
+        let ok = self.gpu.render(&frame.cmds, clear, self.scale);
         self.timing.1 = (t1 - t0).as_secs_f64() * 1000.0;
         self.timing.2 = t1.elapsed().as_secs_f64() * 1000.0;
         if !ok {

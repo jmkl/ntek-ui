@@ -1,4 +1,5 @@
-//! wgpu (DX12) renderer: instanced rounded-rect SDF quads with scissor clipping.
+//! wgpu (DX12) renderer: instanced SDF quads (rect / gradient / shadow), text and image
+//! textures, scissor clipping.
 //! This file is the only place that touches wgpu 30 API shapes.
 
 use std::collections::HashMap;
@@ -19,12 +20,41 @@ struct Instance {
     border_color: [f32; 4],
     radius: f32,
     border_width: f32,
-    _pad: [f32; 2],
+    /// shadow: casting box (x, y, w, h) relative to the quad; gradient: end color
+    color2: [f32; 4],
+    /// x = mode (0 rect, 1 gradient, 2 shadow); gradient: yz = direction; shadow: y = blur px
+    params: [f32; 4],
 }
 
-const INSTANCE_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32, 5 => Float32
+const INSTANCE_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32, 5 => Float32,
+    6 => Float32x4, 7 => Float32x4
 ];
+
+fn c4(c: &Color) -> [f32; 4] {
+    [c.r, c.g, c.b, c.a]
+}
+
+/// Snap a logical rect to the device pixel grid (by edges, so neighbours stay flush).
+/// Fractional edges are anti-aliased, and at fractional DPI scales (125%, 150%) they change
+/// coverage with every 1 px layout change while the text, which is snapped, doesn't:
+/// everything shimmers during a resize. A visible box never snaps away entirely.
+fn snap(rect: &Rect, scale: f32) -> (f32, f32, f32, f32) {
+    let (x0, y0) = ((rect.x * scale).round(), (rect.y * scale).round());
+    let x1 = ((rect.x + rect.w) * scale).round();
+    let y1 = ((rect.y + rect.h) * scale).round();
+    let w = if rect.w > 0.0 {
+        (x1 - x0).max(1.0)
+    } else {
+        0.0
+    };
+    let h = if rect.h > 0.0 {
+        (y1 - y0).max(1.0)
+    } else {
+        0.0
+    };
+    (x0, y0, w, h)
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -46,6 +76,12 @@ type TextKey = (String, u32);
 enum Kind {
     Quads,
     Text(TextKey),
+    Image(u64),
+}
+
+struct ImageEntry {
+    bind_group: wgpu::BindGroup,
+    used: u64,
 }
 
 struct Batch {
@@ -63,6 +99,14 @@ fn flush(instances: &[Instance], batches: &mut Vec<Batch>, start: &mut u32, clip
             kind: Kind::Quads,
         });
         *start = end;
+    }
+}
+
+fn dev_border(width: f32, scale: f32) -> f32 {
+    if width > 0.0 {
+        (width * scale).round().max(1.0)
+    } else {
+        0.0
     }
 }
 
@@ -119,6 +163,9 @@ pub struct Gpu {
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     text_pipeline: wgpu::RenderPipeline,
+    image_pipeline: wgpu::RenderPipeline,
+    image_sampler: wgpu::Sampler,
+    images: HashMap<u64, ImageEntry>,
     tex_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     text: TextSystem,
@@ -186,8 +233,15 @@ impl Gpu {
         window: RawWindowHandle,
         width: u32,
         height: u32,
+        transparent: bool,
     ) -> Result<Self, GpuError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        if transparent {
+            // a plain HWND swapchain can't carry alpha; presenting through DirectComposition
+            // can, which is what system backdrops (Mica / Acrylic) need
+            desc.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+        }
+        let instance = wgpu::Instance::new(desc);
         let surface = create_surface(&instance, display, window)?;
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -216,10 +270,19 @@ impl Gpu {
             .find(|f| !f.is_srgb())
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| GpuError("surface reports no texture formats".into()))?;
-        let alpha_mode = *caps
-            .alpha_modes
-            .first()
-            .ok_or_else(|| GpuError("surface reports no alpha modes".into()))?;
+        let wanted = [
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+        ];
+        let alpha_mode = if transparent {
+            wanted
+                .into_iter()
+                .find(|m| caps.alpha_modes.contains(m))
+                .or_else(|| caps.alpha_modes.first().copied())
+        } else {
+            caps.alpha_modes.first().copied()
+        }
+        .ok_or_else(|| GpuError("surface reports no alpha modes".into()))?;
         let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or_else(|| GpuError("surface not supported by the adapter".into()))?;
@@ -298,6 +361,17 @@ impl Gpu {
         });
         let text_pipeline =
             make_pipeline(&device, &shader, &text_layout, format, "fs_text", "text");
+        let image_pipeline =
+            make_pipeline(&device, &shader, &text_layout, format, "fs_image", "image");
+        let image_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("image"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("text"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -321,6 +395,9 @@ impl Gpu {
             config,
             pipeline,
             text_pipeline,
+            image_pipeline,
+            image_sampler,
+            images: HashMap::new(),
             tex_bgl,
             sampler,
             text: TextSystem::new(),
@@ -331,6 +408,66 @@ impl Gpu {
             inst_buf,
             inst_cap,
         })
+    }
+
+    /// Upload `img` if not cached (RGBA8, straight alpha, non-sRGB view like the surface).
+    fn ensure_image(&mut self, img: &gui_core::Image) {
+        if let Some(e) = self.images.get_mut(&img.id) {
+            e.used = self.frame_no;
+            return;
+        }
+        let extent = wgpu::Extent3d {
+            width: img.width,
+            height: img.height,
+            depth_or_array_layers: 1,
+        };
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &img.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(img.width * 4),
+                rows_per_image: Some(img.height),
+            },
+            extent,
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("image"),
+            layout: &self.tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.image_sampler),
+                },
+            ],
+        });
+        self.images.insert(
+            img.id,
+            ImageEntry {
+                bind_group,
+                used: self.frame_no,
+            },
+        );
     }
 
     /// Rasterize + upload `text` if not cached. Returns the bitmap size in px.
@@ -479,6 +616,10 @@ impl Gpu {
                 self.text_cache.clear(); // pathological: thousands of strings in 90 frames
             }
         }
+        if self.images.len() > 32 {
+            let now = self.frame_no;
+            self.images.retain(|_, e| e.used + 600 >= now);
+        }
         let mut instances: Vec<Instance> = Vec::new();
         let mut batches: Vec<Batch> = Vec::new();
         let mut clips: Vec<Rect> = vec![full];
@@ -493,43 +634,86 @@ impl Gpu {
                     border_width,
                     border_color,
                 } => {
-                    // Snap the box to the device pixel grid (by edges, so neighbours stay
-                    // flush). Fractional edges are anti-aliased, and at fractional DPI scales
-                    // (125%, 150%) they change coverage with every 1 px layout change while
-                    // the text, which is snapped, doesn't: everything shimmers during a resize.
-                    let (x0, y0) = ((rect.x * scale).round(), (rect.y * scale).round());
-                    let x1 = ((rect.x + rect.w) * scale).round();
-                    let y1 = ((rect.y + rect.h) * scale).round();
-                    // a visible box never snaps away entirely
-                    let w = if rect.w > 0.0 {
-                        (x1 - x0).max(1.0)
-                    } else {
-                        0.0
-                    };
-                    let h = if rect.h > 0.0 {
-                        (y1 - y0).max(1.0)
-                    } else {
-                        0.0
-                    };
-                    let bw = if *border_width > 0.0 {
-                        (*border_width * scale).round().max(1.0)
-                    } else {
-                        0.0
-                    };
+                    let (x, y, w, h) = snap(rect, scale);
                     instances.push(Instance {
-                        pos: [x0, y0],
+                        pos: [x, y],
                         size: [w, h],
-                        color: [color.r, color.g, color.b, color.a],
-                        border_color: [
-                            border_color.r,
-                            border_color.g,
-                            border_color.b,
-                            border_color.a,
-                        ],
+                        color: c4(color),
+                        border_color: c4(border_color),
                         radius: *radius * scale,
-                        border_width: bw,
-                        _pad: [0.0; 2],
+                        border_width: dev_border(*border_width, scale),
+                        color2: [0.0; 4],
+                        params: [0.0; 4],
                     });
+                }
+                DrawCmd::Gradient {
+                    rect,
+                    from,
+                    to,
+                    dir,
+                    radius,
+                    border_width,
+                    border_color,
+                } => {
+                    let (x, y, w, h) = snap(rect, scale);
+                    instances.push(Instance {
+                        pos: [x, y],
+                        size: [w, h],
+                        color: c4(from),
+                        border_color: c4(border_color),
+                        radius: *radius * scale,
+                        border_width: dev_border(*border_width, scale),
+                        color2: c4(to),
+                        params: [1.0, dir[0], dir[1], 0.0],
+                    });
+                }
+                DrawCmd::Shadow {
+                    rect,
+                    color,
+                    radius,
+                    blur,
+                } => {
+                    let (x, y, w, h) = snap(rect, scale);
+                    let blur_px = (*blur * scale).max(0.0);
+                    // the quad covers the casting box plus the whole soft edge
+                    let g = (blur_px * 0.5).ceil() + 1.0;
+                    instances.push(Instance {
+                        pos: [x - g, y - g],
+                        size: [w + 2.0 * g, h + 2.0 * g],
+                        color: c4(color),
+                        border_color: [0.0; 4],
+                        radius: *radius * scale,
+                        border_width: 0.0,
+                        color2: [g, g, w, h],
+                        params: [2.0, blur_px, 0.0, 0.0],
+                    });
+                }
+                DrawCmd::Image {
+                    rect,
+                    image,
+                    tint,
+                    radius,
+                } => {
+                    self.ensure_image(image);
+                    let clip = *clips.last().unwrap();
+                    flush(&instances, &mut batches, &mut start, clip);
+                    let (x, y, w, h) = snap(rect, scale);
+                    instances.push(Instance {
+                        pos: [x, y],
+                        size: [w, h],
+                        color: c4(tint),
+                        border_color: [0.0; 4],
+                        radius: *radius * scale,
+                        border_width: 0.0,
+                        color2: [0.0; 4],
+                        params: [0.0; 4],
+                    });
+                    batches.push(Batch {
+                        clip,
+                        range: start..start + 1,
+                        kind: Kind::Image(image.id),
+                    });
+                    start += 1;
                 }
                 DrawCmd::PushClip(r) => {
                     flush(&instances, &mut batches, &mut start, *clips.last().unwrap());
@@ -565,7 +749,8 @@ impl Gpu {
                             border_color: [0.0; 4],
                             radius: 0.0,
                             border_width: 0.0,
-                            _pad: [0.0; 2],
+                            color2: [0.0; 4],
+                            params: [0.0; 4],
                         });
                         batches.push(Batch {
                             clip,
@@ -643,6 +828,14 @@ impl Gpu {
                     Kind::Quads => {
                         pass.set_pipeline(&self.pipeline);
                         pass.set_bind_group(0, &self.bind_group, &[]);
+                    }
+                    Kind::Image(id) => {
+                        let Some(e) = self.images.get(id) else {
+                            continue;
+                        };
+                        pass.set_pipeline(&self.image_pipeline);
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_bind_group(1, &e.bind_group, &[]);
                     }
                     Kind::Text(key) => {
                         let Some(e) = self.text_cache.get(key) else {

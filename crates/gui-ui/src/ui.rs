@@ -9,13 +9,14 @@ use gui_core::{
     NativeView, Point, PointerEvent, Rect, TextMeasure, WindowRole,
 };
 use gui_style::{
-    Align, Direction, Justify, Length, Overflow, Overscroll, StyleRefinement, StyleState,
+    Align, Direction, Gradient, Justify, Length, Overflow, Overscroll, Shadow, StyleRefinement,
+    StyleState,
 };
 use taffy::{
     AvailableSpace, Dimension, LengthPercentage, LengthPercentageAuto, NodeId, Size, TaffyTree,
 };
 
-use crate::element::{Element, Handlers, Kind, Overlay, Placement, PointerFn};
+use crate::element::{Element, Handlers, ImageSpec, Kind, Overlay, Placement, PointerFn};
 use crate::{App, ViewCx};
 
 const DEFAULT_TEXT_SIZE: f32 = 14.0;
@@ -80,6 +81,7 @@ struct Node<M> {
     overflow: (Overflow, Overflow),
     role: Option<WindowRole>,
     native: Option<NativeContent>,
+    image: Option<ImageSpec>,
     /// extent of the children relative to `rect`'s origin (incl. far padding); the scrollable size
     content: (f32, f32),
     /// text nodes: the lines chosen at the final width, and the line height
@@ -348,6 +350,7 @@ fn build<M>(
         overlays,
         role,
         native,
+        image,
         ..
     } = el;
     for overlay in overlays {
@@ -412,6 +415,7 @@ fn build<M>(
         overflow,
         role,
         native,
+        image,
         content: (0.0, 0.0),
         lines: Vec::new(),
         line_h: 0.0,
@@ -602,8 +606,8 @@ fn path_at<'a, M>(
         x: p.x + sx,
         y: p.y + sy,
     };
-    for c in node.children.iter().rev() {
-        if path_at(c, pc, out, scroll) {
+    for i in z_order(&node.children).into_iter().rev() {
+        if path_at(&node.children[i], pc, out, scroll) {
             break;
         }
     }
@@ -781,7 +785,18 @@ struct Visual {
     text_color: Color,
     radius: f32,
     border_width: f32,
+    opacity: f32,
+    shadow: Shadow,
+    gradient: Option<Gradient>,
 }
+
+const NO_SHADOW: Shadow = Shadow {
+    dx: 0.0,
+    dy: 0.0,
+    blur: 0.0,
+    spread: 0.0,
+    color: Color::TRANSPARENT,
+};
 
 impl Visual {
     fn of(s: &StyleRefinement) -> Visual {
@@ -791,6 +806,9 @@ impl Visual {
             text_color: s.text_color.unwrap_or(DEFAULT_TEXT_COLOR),
             radius: s.radius.unwrap_or(0.0),
             border_width: s.border_width.unwrap_or(0.0),
+            opacity: s.opacity.unwrap_or(1.0),
+            shadow: s.shadow.unwrap_or(NO_SHADOW),
+            gradient: s.gradient,
         }
     }
 
@@ -802,8 +820,35 @@ impl Visual {
             text_color: a.text_color.lerp(b.text_color, t),
             radius: f(a.radius, b.radius),
             border_width: f(a.border_width, b.border_width),
+            opacity: f(a.opacity, b.opacity),
+            shadow: Shadow {
+                dx: f(a.shadow.dx, b.shadow.dx),
+                dy: f(a.shadow.dy, b.shadow.dy),
+                blur: f(a.shadow.blur, b.shadow.blur),
+                spread: f(a.shadow.spread, b.shadow.spread),
+                color: a.shadow.color.lerp(b.shadow.color, t),
+            },
+            // gradients tween only between two gradients; appearing/disappearing snaps
+            gradient: match (a.gradient, b.gradient) {
+                (Some(x), Some(y)) => Some(Gradient {
+                    from: x.from.lerp(y.from, t),
+                    to: x.to.lerp(y.to, t),
+                    angle_deg: f(x.angle_deg, y.angle_deg),
+                }),
+                (_, g) => g,
+            },
         }
     }
+}
+
+/// Child indices in paint order: tree order, stably sorted by `z_index` (default 0).
+/// Hit-testing walks this in reverse so what is on top is hit first.
+fn z_order<M>(children: &[Node<M>]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..children.len()).collect();
+    if children.iter().any(|c| c.style.z_index.is_some()) {
+        idx.sort_by_key(|&i| children[i].style.z_index.unwrap_or(0)); // stable
+    }
+    idx
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -832,6 +877,8 @@ struct PaintCx<'a> {
     /// sum of ancestors' scroll offsets
     offset: (f32, f32),
     animating: bool,
+    /// product of the opacity of all ancestors
+    alpha: f32,
     out: &'a mut Vec<DrawCmd>,
 }
 
@@ -889,14 +936,69 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         _ => target,
     };
 
-    if v.bg.a > 0.0 || (v.border_width > 0.0 && v.border_color.a > 0.0) {
-        cx.out.push(DrawCmd::Rect {
-            rect,
-            color: v.bg,
-            radius: v.radius,
-            border_width: v.border_width,
-            border_color: v.border_color,
+    let prev_alpha = cx.alpha;
+    let alpha = prev_alpha * v.opacity;
+    if alpha <= 0.0 {
+        // invisible: skip painting the whole subtree (hit-testing is unaffected)
+        return;
+    }
+    cx.alpha = alpha;
+
+    if v.shadow.color.a > 0.0 {
+        let sp = v.shadow.spread;
+        cx.out.push(DrawCmd::Shadow {
+            rect: Rect {
+                x: rect.x + v.shadow.dx - sp,
+                y: rect.y + v.shadow.dy - sp,
+                w: (rect.w + 2.0 * sp).max(0.0),
+                h: (rect.h + 2.0 * sp).max(0.0),
+            },
+            color: v.shadow.color.mul_alpha(alpha),
+            radius: (v.radius + sp).max(0.0),
+            blur: v.shadow.blur,
         });
+    }
+    let has_fill = v.gradient.is_some() || v.bg.a > 0.0;
+    if has_fill || (v.border_width > 0.0 && v.border_color.a > 0.0) {
+        if let Some(g) = v.gradient {
+            cx.out.push(DrawCmd::Gradient {
+                rect,
+                from: g.from.mul_alpha(alpha),
+                to: g.to.mul_alpha(alpha),
+                dir: g.dir(),
+                radius: v.radius,
+                border_width: v.border_width,
+                border_color: v.border_color.mul_alpha(alpha),
+            });
+        } else {
+            cx.out.push(DrawCmd::Rect {
+                rect,
+                color: v.bg.mul_alpha(alpha),
+                radius: v.radius,
+                border_width: v.border_width,
+                border_color: v.border_color.mul_alpha(alpha),
+            });
+        }
+    }
+
+    if let Some(img) = &node.image {
+        let dest = img
+            .fit
+            .dest(rect, img.image.width as f32, img.image.height as f32);
+        let crop = dest != rect;
+        if crop {
+            cx.out.push(DrawCmd::PushClip(rect));
+        }
+        cx.out.push(DrawCmd::Image {
+            rect: dest,
+            image: img.image.clone(),
+            tint: img.tint.mul_alpha(alpha),
+            // a rounded box rounds its image too (not for Cover crops: the clip is rectangular)
+            radius: if crop { 0.0 } else { v.radius },
+        });
+        if crop {
+            cx.out.push(DrawCmd::PopClip);
+        }
     }
 
     if let Kind::Text(s) = &node.kind {
@@ -910,7 +1012,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
                     },
                     text: t.to_string(),
                     size,
-                    color: v.text_color,
+                    color: v.text_color.mul_alpha(alpha),
                 });
             }
         };
@@ -931,20 +1033,27 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     let s = scroll_of(cx.scroll, node.key);
     cx.offset = (prev.0 + s.0, prev.1 + s.1);
     let prev_focus = std::mem::replace(&mut cx.in_focus, in_focus);
-    for c in &node.children {
-        paint_node(c, cx);
+    for i in z_order(&node.children) {
+        paint_node(&node.children[i], cx);
     }
     cx.in_focus = prev_focus;
     cx.offset = prev;
     if clips {
-        paint_scrollbars(node, rect, s, cx.out);
+        paint_scrollbars(node, rect, s, alpha, cx.out);
         cx.out.push(DrawCmd::PopClip);
     }
+    cx.alpha = prev_alpha;
 }
 
 /// Thin overlay indicators (not draggable yet). `rect` is the node's on-screen rect.
-fn paint_scrollbars<M>(node: &Node<M>, rect: Rect, s: (f32, f32), out: &mut Vec<DrawCmd>) {
-    let color = Color::WHITE.with_alpha(0.25);
+fn paint_scrollbars<M>(
+    node: &Node<M>,
+    rect: Rect,
+    s: (f32, f32),
+    alpha: f32,
+    out: &mut Vec<DrawCmd>,
+) {
+    let color = Color::WHITE.with_alpha(0.25 * alpha);
     let (mx, my) = node.max_scroll();
     let mut bar = |r: Rect| {
         out.push(DrawCmd::Rect {
@@ -1702,6 +1811,7 @@ impl<A: App> Ui<A> {
             scroll: &self.scroll,
             offset: (0.0, 0.0),
             animating: false,
+            alpha: 1.0,
             out: &mut out,
         };
         let r = self.root.as_ref().unwrap();

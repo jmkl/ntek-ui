@@ -25,26 +25,26 @@ use theme as t;
 /// mouse and keyboard input, and has square corners. Changing `url` between views navigates.
 pub fn webview<M>(url: impl Into<String>) -> Element<M> {
     div()
-        .bg(t::SURFACE_DEEP)
+        .bg(t::surface_deep())
         .native_view(NativeContent::Web { url: url.into() })
 }
 
 // ---------------------------------------------------------------- typography
 
 pub fn heading<M>(s: impl Into<String>) -> Element<M> {
-    text(s).text_size(24.0).text_color(t::TEXT)
+    text(s).text_size(24.0).text_color(t::text())
 }
 
 pub fn subheading<M>(s: impl Into<String>) -> Element<M> {
-    text(s).text_size(16.0).text_color(t::TEXT)
+    text(s).text_size(16.0).text_color(t::text())
 }
 
 pub fn label<M>(s: impl Into<String>) -> Element<M> {
-    text(s).text_color(t::TEXT)
+    text(s).text_color(t::text())
 }
 
 pub fn muted<M>(s: impl Into<String>) -> Element<M> {
-    text(s).text_size(13.0).text_color(t::MUTED)
+    text(s).text_size(13.0).text_color(t::muted())
 }
 
 // ------------------------------------------------------------------- buttons
@@ -69,10 +69,15 @@ pub fn button_kind<M: Clone + 'static>(
 ) -> Element<M> {
     // (rest, hover, pressed)
     let (base, hover, press) = match kind {
-        ButtonKind::Primary => (t::ACCENT, t::ACCENT_HI, t::ACCENT_LO),
-        ButtonKind::Secondary => (t::SURFACE_HI, t::SURFACE_HOVER, t::SURFACE),
-        ButtonKind::Ghost => (Color::TRANSPARENT, t::SURFACE, t::SURFACE_HI),
-        ButtonKind::Danger => (t::DANGER, t::DANGER_HI, t::DANGER_LO),
+        ButtonKind::Primary => (t::accent(), t::accent_hi(), t::accent_lo()),
+        ButtonKind::Secondary => (t::surface_hi(), t::surface_hover(), t::surface()),
+        ButtonKind::Ghost => (Color::TRANSPARENT, t::surface(), t::surface_hi()),
+        ButtonKind::Danger => (t::danger(), t::danger_hi(), t::danger_lo()),
+    };
+    // solid accent/danger fills carry white text in both themes
+    let fg = match kind {
+        ButtonKind::Primary | ButtonKind::Danger => Color::WHITE,
+        _ => t::text(),
     };
     div()
         .h(9.0)
@@ -83,15 +88,15 @@ pub fn button_kind<M: Clone + 'static>(
         .bg(base)
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
-        .focus(|s| s.border(2.0).border_color(t::FOCUS))
-        .when_disabled(|s| s.bg(t::SURFACE))
+        .focus(|s| s.border(2.0).border_color(t::focus()))
+        .when_disabled(|s| s.bg(t::surface()))
         .transition(120.0)
         .disabled(disabled)
         .child(
             text(label)
                 .nowrap()
-                .text_color(t::TEXT)
-                .when_disabled(|s| s.text_color(t::DISABLED_TEXT)),
+                .text_color(fg)
+                .when_disabled(|s| s.text_color(t::disabled_text())),
         )
         .on_click(msg)
 }
@@ -104,9 +109,9 @@ pub fn checkbox<M: Clone + 'static>(
     on_change: impl Fn(bool) -> M + 'static,
 ) -> Element<M> {
     let (fill, edge, mark) = if checked {
-        (t::ACCENT, t::ACCENT, Color::WHITE)
+        (t::accent(), t::accent(), Color::WHITE)
     } else {
-        (Color::TRANSPARENT, t::BORDER_HI, Color::TRANSPARENT)
+        (Color::TRANSPARENT, t::border_hi(), Color::TRANSPARENT)
     };
     div()
         .flex_row()
@@ -115,7 +120,7 @@ pub fn checkbox<M: Clone + 'static>(
         .h(8.0)
         .px(1.0)
         .rounded(1.0)
-        .focus(|s| s.bg(t::SURFACE))
+        .focus(|s| s.bg(t::surface()))
         .child(
             div()
                 .size(5.0)
@@ -128,15 +133,15 @@ pub fn checkbox<M: Clone + 'static>(
                 .transition(120.0)
                 .child(div().size(2.0).rounded(0.5).bg(mark)),
         )
-        .child(text(label).nowrap().text_color(t::TEXT))
+        .child(text(label).nowrap().text_color(t::text()))
         .on_click_with(move || on_change(!checked))
 }
 
 pub fn radio<M: Clone + 'static>(label: impl Into<String>, selected: bool, msg: M) -> Element<M> {
     let (edge, dot) = if selected {
-        (t::ACCENT, t::ACCENT)
+        (t::accent(), t::accent())
     } else {
-        (t::BORDER_HI, Color::TRANSPARENT)
+        (t::border_hi(), Color::TRANSPARENT)
     };
     div()
         .flex_row()
@@ -145,7 +150,7 @@ pub fn radio<M: Clone + 'static>(label: impl Into<String>, selected: bool, msg: 
         .h(8.0)
         .px(1.0)
         .rounded(1.0)
-        .focus(|s| s.bg(t::SURFACE))
+        .focus(|s| s.bg(t::surface()))
         .child(
             div()
                 .size(5.0)
@@ -157,7 +162,7 @@ pub fn radio<M: Clone + 'static>(label: impl Into<String>, selected: bool, msg: 
                 .transition(120.0)
                 .child(div().size(2.5).rounded_full().bg(dot)),
         )
-        .child(text(label).nowrap().text_color(t::TEXT))
+        .child(text(label).nowrap().text_color(t::text()))
         .on_click(msg)
 }
 
@@ -173,7 +178,7 @@ pub fn toggle<M: Clone + 'static>(
         .flex_row()
         .items_center()
         .rounded_full()
-        .bg(if on { t::ACCENT } else { t::SURFACE_HI })
+        .bg(if on { t::accent() } else { t::surface_hi() })
         .transition(150.0)
         .child(div().size(4.0).rounded_full().bg(Color::WHITE));
     let track = if on { track.justify_end() } else { track };
@@ -184,9 +189,9 @@ pub fn toggle<M: Clone + 'static>(
         .h(8.0)
         .px(1.0)
         .rounded(1.0)
-        .focus(|s| s.bg(t::SURFACE))
+        .focus(|s| s.bg(t::surface()))
         .child(track)
-        .child(text(label).nowrap().text_color(t::TEXT))
+        .child(text(label).nowrap().text_color(t::text()))
         .on_click_with(move || on_change(!on))
 }
 
@@ -217,9 +222,9 @@ pub fn titlebar<M: 'static>(
     cx: &ViewCx,
     extras: Vec<Element<M>>,
 ) -> Element<M> {
-    let line = || div().bg(t::TEXT);
-    let minimize = div().w(2.5).h(0.25).bg(t::TEXT);
-    let maximize = div().size(2.5).border(1.0).border_color(t::TEXT);
+    let line = || div().bg(t::text());
+    let minimize = div().w(2.5).h(0.25).bg(t::text());
+    let maximize = div().size(2.5).border(1.0).border_color(t::text());
     // two overlapping squares: the front one in full, the back one only where it shows
     let restore = div()
         .w(2.5)
@@ -231,23 +236,26 @@ pub fn titlebar<M: 'static>(
                 .top(0.5)
                 .size(2.0)
                 .border(1.0)
-                .border_color(t::TEXT),
+                .border_color(t::text()),
         )
         .child(line().absolute().left(0.5).top(0.0).w(2.0).h(0.25))
         .child(line().absolute().left(2.25).top(0.0).w(0.25).h(2.0));
-    let close = text("\u{d7}").text_size(20.0).text_color(t::TEXT).nowrap();
+    let close = text("\u{d7}")
+        .text_size(20.0)
+        .text_color(t::text())
+        .nowrap();
 
     div()
         .w_full()
         .h(10.0)
         .flex_row()
         .items_center()
-        .bg(t::SURFACE_LO)
+        .bg(t::surface_lo())
         .window_drag()
         .child(
             div()
                 .px(4.0)
-                .child(text(title).text_size(13.0).text_color(t::MUTED).nowrap()),
+                .child(text(title).text_size(13.0).text_color(t::muted()).nowrap()),
         )
         .child(div().grow())
         .child(
@@ -260,15 +268,15 @@ pub fn titlebar<M: 'static>(
         )
         .child(caption_button(
             WindowRole::Minimize,
-            t::SURFACE_HI,
+            t::surface_hi(),
             minimize,
         ))
         .child(caption_button(
             WindowRole::Maximize,
-            t::SURFACE_HI,
+            t::surface_hi(),
             if cx.maximized { restore } else { maximize },
         ))
-        .child(caption_button(WindowRole::Close, t::DANGER, close))
+        .child(caption_button(WindowRole::Close, t::danger(), close))
 }
 
 // ------------------------------------------------------------------ overlays
@@ -296,9 +304,10 @@ pub fn select<M: Clone + 'static>(
                 .gap(0.5)
                 .p(1.0)
                 .rounded(2.0)
-                .bg(t::SURFACE)
+                .bg(t::surface())
                 .border(1.0)
-                .border_color(t::BORDER_HI)
+                .border_color(t::border_hi())
+                .shadow(0.0, 6.0, 18.0, t::shadow())
                 .overflow_y_scroll()
                 .children(options.iter().enumerate().map(|(i, o)| {
                     let f = on_pick.clone();
@@ -309,14 +318,14 @@ pub fn select<M: Clone + 'static>(
                         .items_center()
                         .rounded(1.0)
                         .bg(if i == selected {
-                            t::ACCENT.with_alpha(0.28)
+                            t::accent().with_alpha(0.28)
                         } else {
                             Color::TRANSPARENT
                         })
-                        .hover(|s| s.bg(t::SURFACE_HI))
-                        .focus(|s| s.border(1.0).border_color(t::FOCUS))
+                        .hover(|s| s.bg(t::surface_hi()))
+                        .focus(|s| s.border(1.0).border_color(t::focus()))
                         .transition(100.0)
-                        .child(text(o.clone()).nowrap().text_color(t::TEXT))
+                        .child(text(o.clone()).nowrap().text_color(t::text()))
                         .on_click_with(move || f(i))
                 }));
             popup
@@ -331,17 +340,17 @@ pub fn select<M: Clone + 'static>(
         .justify_between()
         .px(3.0)
         .rounded(1.5)
-        .bg(t::SURFACE_HI)
+        .bg(t::surface_hi())
         .border(1.0)
-        .border_color(t::BORDER)
-        .hover(|s| s.bg(t::SURFACE_HOVER))
-        .focus(|s| s.border(2.0).border_color(t::FOCUS))
+        .border_color(t::border())
+        .hover(|s| s.bg(t::surface_hover()))
+        .focus(|s| s.border(2.0).border_color(t::focus()))
         .transition(120.0)
-        .child(text(current).nowrap().text_color(t::TEXT))
+        .child(text(current).nowrap().text_color(t::text()))
         .child(
             text(if open { "^" } else { "v" })
                 .nowrap()
-                .text_color(t::MUTED),
+                .text_color(t::muted()),
         )
         .on_click(on_toggle)
         .overlay_if(open, move || {
@@ -356,11 +365,11 @@ pub fn menu_item<M: Clone + 'static>(label: impl Into<String>, msg: M) -> Elemen
         .px(3.0)
         .items_center()
         .rounded(1.0)
-        .hover(|s| s.bg(t::SURFACE_HI))
-        .active(|s| s.bg(t::SURFACE_HOVER))
-        .focus(|s| s.border(1.0).border_color(t::FOCUS))
+        .hover(|s| s.bg(t::surface_hi()))
+        .active(|s| s.bg(t::surface_hover()))
+        .focus(|s| s.border(1.0).border_color(t::focus()))
         .transition(100.0)
-        .child(text(label).nowrap().text_color(t::TEXT))
+        .child(text(label).nowrap().text_color(t::text()))
         .on_click(msg)
 }
 
@@ -372,9 +381,10 @@ pub fn menu<M>(width: f32, items: Vec<Element<M>>) -> Element<M> {
         .gap(0.5)
         .p(1.0)
         .rounded(2.0)
-        .bg(t::SURFACE)
+        .bg(t::surface())
         .border(1.0)
-        .border_color(t::BORDER_HI)
+        .border_color(t::border_hi())
+        .shadow(0.0, 6.0, 18.0, t::shadow())
         .children(items)
 }
 
@@ -392,9 +402,10 @@ pub fn dialog<M: Clone + 'static>(
         .gap(4.0)
         .p(5.0)
         .rounded(3.0)
-        .bg(t::SURFACE)
+        .bg(t::surface())
         .border(1.0)
-        .border_color(t::BORDER_HI)
+        .border_color(t::border_hi())
+        .shadow(0.0, 12.0, 32.0, t::shadow())
         .child(subheading(title))
         .child(body)
         .child(div().flex_row().justify_end().gap(2.0).children(actions));
@@ -424,14 +435,14 @@ pub fn slider<M: 'static>(value: f32, on_change: impl Fn(f32) -> M + 'static) ->
         .flex_row()
         .items_center()
         .rounded(1.0)
-        .focus(|s| s.bg(t::SURFACE))
+        .focus(|s| s.bg(t::surface()))
         .child(
             div()
                 .flex_grow(v)
                 .basis(0.0)
                 .h(1.5)
                 .rounded_full()
-                .bg(t::ACCENT),
+                .bg(t::accent()),
         )
         .child(
             div()
@@ -439,7 +450,7 @@ pub fn slider<M: 'static>(value: f32, on_change: impl Fn(f32) -> M + 'static) ->
                 .rounded_full()
                 .bg(Color::WHITE)
                 .border(2.0)
-                .border_color(t::ACCENT),
+                .border_color(t::accent()),
         )
         .child(
             div()
@@ -447,7 +458,7 @@ pub fn slider<M: 'static>(value: f32, on_change: impl Fn(f32) -> M + 'static) ->
                 .basis(0.0)
                 .h(1.5)
                 .rounded_full()
-                .bg(t::SURFACE_HI),
+                .bg(t::surface_hi()),
         )
         .on_pointer_down(move |e| Some(fd(at(e))))
         .on_pointer_drag(move |e| Some(fm(at(e))))
@@ -471,7 +482,7 @@ pub fn progress<M>(fraction: f32, color: Color) -> Element<M> {
         .w_full()
         .h(2.0)
         .rounded_full()
-        .bg(t::SURFACE_HI)
+        .bg(t::surface_hi())
         .overflow_hidden()
         .child(div().h_full().w_frac(f).rounded_full().bg(color))
 }
@@ -503,11 +514,11 @@ pub fn avatar<M>(initials: impl Into<String>, size: f32, color: Color) -> Elemen
 }
 
 pub fn separator<M>() -> Element<M> {
-    div().w_full().h_px(1.0).bg(t::BORDER)
+    div().w_full().h_px(1.0).bg(t::border())
 }
 
 pub fn separator_v<M>() -> Element<M> {
-    div().h_full().w_px(1.0).bg(t::BORDER)
+    div().h_full().w_px(1.0).bg(t::border())
 }
 
 /// Empty bordered surface to put things in.
@@ -517,9 +528,9 @@ pub fn panel<M>() -> Element<M> {
         .gap(3.0)
         .p(4.0)
         .rounded(2.0)
-        .bg(t::SURFACE)
+        .bg(t::surface())
         .border(1.0)
-        .border_color(t::BORDER)
+        .border_color(t::border())
 }
 
 pub fn card<M>(title: impl Into<String>, body: Element<M>) -> Element<M> {
@@ -539,7 +550,7 @@ pub fn tabs<M: Clone + 'static>(
         .gap(1.0)
         .p(1.0)
         .rounded(2.0)
-        .bg(t::SURFACE_DEEP)
+        .bg(t::surface_deep())
         .children(labels.iter().enumerate().map(|(i, l)| {
             let f = on_select.clone();
             let sel = i == selected;
@@ -551,17 +562,17 @@ pub fn tabs<M: Clone + 'static>(
                 .justify_center()
                 .rounded(1.5)
                 .bg(if sel {
-                    t::SURFACE_HI
+                    t::surface_hi()
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(|s| s.bg(t::SURFACE))
-                .focus(|s| s.border(2.0).border_color(t::FOCUS))
+                .hover(|s| s.bg(t::surface()))
+                .focus(|s| s.border(2.0).border_color(t::focus()))
                 .transition(120.0)
                 .child(
                     text(*l)
                         .nowrap()
-                        .text_color(if sel { t::TEXT } else { t::MUTED }),
+                        .text_color(if sel { t::text() } else { t::muted() }),
                 )
                 .on_click_with(move || f(i))
         }))
@@ -581,9 +592,9 @@ pub fn list_view<M: Clone + 'static>(
         .p(1.0)
         .gap(0.5)
         .rounded(2.0)
-        .bg(t::SURFACE_DEEP)
+        .bg(t::surface_deep())
         .border(1.0)
-        .border_color(t::BORDER)
+        .border_color(t::border())
         .overflow_y_scroll()
         .children(items.iter().enumerate().map(|(i, item)| {
             let f = on_select.clone();
@@ -594,14 +605,14 @@ pub fn list_view<M: Clone + 'static>(
                 .items_center()
                 .rounded(1.0)
                 .bg(if selected == Some(i) {
-                    t::ACCENT.with_alpha(0.28)
+                    t::accent().with_alpha(0.28)
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(|s| s.bg(t::SURFACE_HI))
-                .focus(|s| s.border(1.0).border_color(t::FOCUS))
+                .hover(|s| s.bg(t::surface_hi()))
+                .focus(|s| s.border(1.0).border_color(t::focus()))
                 .transition(100.0)
-                .child(text(item.clone()).nowrap().text_color(t::TEXT))
+                .child(text(item.clone()).nowrap().text_color(t::text()))
                 .on_click_with(move || f(i))
         }))
 }
@@ -629,21 +640,21 @@ pub fn tree_row<M: Clone + 'static>(
         .pr(2.0)
         .rounded(1.0)
         .bg(if selected {
-            t::ACCENT.with_alpha(0.28)
+            t::accent().with_alpha(0.28)
         } else {
             Color::TRANSPARENT
         })
-        .hover(|s| s.bg(t::SURFACE_HI))
-        .focus(|s| s.border(1.0).border_color(t::FOCUS))
+        .hover(|s| s.bg(t::surface_hi()))
+        .focus(|s| s.border(1.0).border_color(t::focus()))
         .transition(100.0)
         .child(
             div()
                 .w(3.0)
                 .items_center()
                 .justify_center()
-                .child(text(marker).nowrap().text_color(t::MUTED)),
+                .child(text(marker).nowrap().text_color(t::muted())),
         )
-        .child(text(label).nowrap().text_color(t::TEXT))
+        .child(text(label).nowrap().text_color(t::text()))
         .on_click(msg)
 }
 
@@ -660,22 +671,22 @@ pub fn accordion<M: Clone + 'static>(
         .h(9.0)
         .px(3.0)
         .rounded(1.5)
-        .hover(|s| s.bg(t::SURFACE_HI))
-        .focus(|s| s.border(2.0).border_color(t::FOCUS))
+        .hover(|s| s.bg(t::surface_hi()))
+        .focus(|s| s.border(2.0).border_color(t::focus()))
         .transition(100.0)
-        .child(text(title).nowrap().text_color(t::TEXT))
+        .child(text(title).nowrap().text_color(t::text()))
         .child(
             text(if open { "-" } else { "+" })
                 .nowrap()
-                .text_color(t::MUTED),
+                .text_color(t::muted()),
         )
         .on_click(on_toggle);
     div()
         .flex_col()
         .rounded(2.0)
-        .bg(t::SURFACE)
+        .bg(t::surface())
         .border(1.0)
-        .border_color(t::BORDER)
+        .border_color(t::border())
         .child(head)
         .children(open.then(|| div().p(3.0).child(body)))
 }
@@ -695,19 +706,19 @@ pub fn table<M>(headers: &[&str], rows: &[Vec<String>], weights: &[f32]) -> Elem
         .flex_row()
         .items_center()
         .h(8.0)
-        .bg(t::SURFACE_HI)
+        .bg(t::surface_hi())
         .children(
             headers
                 .iter()
                 .enumerate()
-                .map(|(i, h)| cell(h, i, t::MUTED).id(i)),
+                .map(|(i, h)| cell(h, i, t::muted()).id(i)),
         );
     div()
         .flex_col()
         .rounded(2.0)
         .overflow_hidden()
         .border(1.0)
-        .border_color(t::BORDER)
+        .border_color(t::border())
         .child(head)
         .children(rows.iter().enumerate().map(|(r, row)| {
             div()
@@ -716,16 +727,16 @@ pub fn table<M>(headers: &[&str], rows: &[Vec<String>], weights: &[f32]) -> Elem
                 .items_center()
                 .h(8.0)
                 .bg(if r % 2 == 0 {
-                    t::SURFACE
+                    t::surface()
                 } else {
-                    t::SURFACE_LO
+                    t::surface_lo()
                 })
-                .hover(|s| s.bg(t::SURFACE_HI))
+                .hover(|s| s.bg(t::surface_hi()))
                 .transition(100.0)
                 .children(
                     row.iter()
                         .enumerate()
-                        .map(|(i, c)| cell(c, i, t::TEXT).id(i)),
+                        .map(|(i, c)| cell(c, i, t::text()).id(i)),
                 )
         }))
 }

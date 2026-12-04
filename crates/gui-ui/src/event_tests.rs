@@ -847,3 +847,187 @@ fn views_keep_their_identity_across_rebuilds() {
     assert_eq!(before, after);
     assert_ne!(before[0], before[1]);
 }
+
+// ------------------------------------------------------------------ styling & rendering
+
+fn cmds_of(h: &mut H) -> Vec<DrawCmd> {
+    let now = h.now();
+    h.ui.paint(200.0, 200.0, &mut Fixed, now).cmds
+}
+
+fn red() -> Color {
+    Color::hex(0xff0000)
+}
+
+fn overlap_view(_: &Probe) -> Element<String> {
+    // A comes first in the tree but has the higher z-index; both cover (0,0)-(100,100)
+    div()
+        .w_px(200.0)
+        .h_px(200.0)
+        .child(
+            div()
+                .absolute()
+                .top(0.0)
+                .left(0.0)
+                .w_px(100.0)
+                .h_px(100.0)
+                .bg(red())
+                .z_index(1)
+                .on_click("A".to_string()),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(0.0)
+                .left(0.0)
+                .w_px(100.0)
+                .h_px(100.0)
+                .bg(Color::hex(0x00ff00))
+                .on_click("B".to_string()),
+        )
+}
+
+#[test]
+fn z_index_orders_painting_and_hit_testing() {
+    let mut h = H::new(overlap_view);
+    h.click(50.0, 50.0);
+    assert_eq!(h.log(), ["A"], "the higher z-index is hit first");
+    let colors: Vec<Color> = cmds_of(&mut h)
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Rect { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        colors,
+        [Color::hex(0x00ff00), red()],
+        "A is painted last (on top)"
+    );
+}
+
+fn opacity_view(_: &Probe) -> Element<String> {
+    div().w_px(200.0).h_px(200.0).opacity(0.5).bg(red()).child(
+        div()
+            .w_px(50.0)
+            .h_px(50.0)
+            .bg(Color::hex(0x0000ff))
+            .opacity(0.5),
+    )
+}
+
+#[test]
+fn opacity_multiplies_down_the_tree() {
+    let mut h = H::new(opacity_view);
+    let alphas: Vec<f32> = cmds_of(&mut h)
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Rect { color, .. } => Some(color.a),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(alphas, [0.5, 0.25]);
+}
+
+fn hidden_view(_: &Probe) -> Element<String> {
+    div()
+        .w_px(200.0)
+        .h_px(200.0)
+        .child(
+            div()
+                .w_px(50.0)
+                .h_px(50.0)
+                .bg(red())
+                .opacity(0.0)
+                .child(text("gone")),
+        )
+        .child(
+            div()
+                .w_px(50.0)
+                .h_px(50.0)
+                .bg(red())
+                .on_click("hit".to_string()),
+        )
+}
+
+#[test]
+fn fully_transparent_subtrees_are_not_painted() {
+    let mut h = H::new(hidden_view);
+    let cmds = cmds_of(&mut h);
+    assert_eq!(
+        cmds.iter()
+            .filter(|c| matches!(c, DrawCmd::Rect { .. }))
+            .count(),
+        1
+    );
+    assert!(!cmds.iter().any(|c| matches!(c, DrawCmd::Text { .. })));
+}
+
+fn fancy_view(_: &Probe) -> Element<String> {
+    div()
+        .w_px(100.0)
+        .h_px(60.0)
+        .rounded(2.0)
+        .shadow(0.0, 4.0, 12.0, Color::BLACK.with_alpha(0.5))
+        .shadow_spread(2.0)
+        .gradient_y(red(), Color::hex(0x0000ff))
+}
+
+#[test]
+fn shadow_comes_first_and_gradient_replaces_the_flat_fill() {
+    let mut h = H::new(fancy_view);
+    let cmds = cmds_of(&mut h);
+    match &cmds[0] {
+        DrawCmd::Shadow {
+            rect, blur, radius, ..
+        } => {
+            // offset by dy, grown by the spread
+            assert_eq!((rect.x, rect.y, rect.w, rect.h), (-2.0, 2.0, 104.0, 64.0));
+            assert_eq!(*blur, 12.0);
+            assert_eq!(*radius, 10.0);
+        }
+        other => panic!("expected a shadow first, got {other:?}"),
+    }
+    match &cmds[1] {
+        DrawCmd::Gradient { dir, from, .. } => {
+            assert!(
+                dir[0].abs() < 1e-5 && (dir[1] - 1.0).abs() < 1e-5,
+                "{dir:?}"
+            );
+            assert_eq!(*from, red());
+        }
+        other => panic!("expected a gradient, got {other:?}"),
+    }
+    assert!(!cmds.iter().any(|c| matches!(c, DrawCmd::Rect { .. })));
+}
+
+fn image_view(p: &Probe) -> Element<String> {
+    let img = gui_core::Image::from_rgba(2, 1, vec![255; 8]).unwrap();
+    let e = crate::image(img);
+    if p.log.is_empty() {
+        e
+    } else {
+        e.w_px(100.0)
+            .h_px(100.0)
+            .image_fit(gui_core::ImageFit::Cover)
+    }
+}
+
+#[test]
+fn images_size_to_the_picture_and_crop_for_cover() {
+    let mut h = H::new(image_view);
+    let cmds = cmds_of(&mut h);
+    match &cmds[0] {
+        DrawCmd::Image { rect, .. } => assert_eq!((rect.w, rect.h), (2.0, 1.0)),
+        other => panic!("{other:?}"),
+    }
+    h.ui.app.log.push("cover".into());
+    h.ui.invalidate();
+    let cmds = cmds_of(&mut h);
+    assert!(matches!(cmds[0], DrawCmd::PushClip(_)), "{cmds:?}");
+    match &cmds[1] {
+        DrawCmd::Image { rect, .. } => assert_eq!((rect.w, rect.h), (200.0, 100.0)),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(cmds[2], DrawCmd::PopClip));
+}

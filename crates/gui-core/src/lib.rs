@@ -1,6 +1,12 @@
 //! Shared primitives: geometry, color, input events and the draw list.
 //! No dependencies, no platform code.
 
+pub mod png;
+mod window;
+pub use window::{
+    Backdrop, Window, WindowControl, set_translucent, set_window_control, translucent, window,
+};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -159,6 +165,25 @@ pub enum CursorIcon {
     ResizeH,
     ResizeV,
     NotAllowed,
+}
+
+thread_local! {
+    static CLEAR_COLOR: std::cell::Cell<Color> = const { std::cell::Cell::new(Color {
+        r: 0.06,
+        g: 0.09,
+        b: 0.16,
+        a: 1.0,
+    }) };
+}
+
+/// Color the window is cleared to before drawing (visible in slivers during a resize).
+/// The theme sets this; the runtime reads it each frame.
+pub fn set_clear_color(c: Color) {
+    CLEAR_COLOR.with(|v| v.set(c));
+}
+
+pub fn clear_color() -> Color {
+    CLEAR_COLOR.with(|v| v.get())
 }
 
 thread_local! {
@@ -534,11 +559,117 @@ pub enum DrawCmd {
         size: f32,
         color: Color,
     },
+    /// Rect filled with a two-stop linear gradient. `dir` is a unit vector (CSS-style: `[0,1]`
+    /// runs top to bottom); `from` is at the start corner/edge, `to` at the end.
+    Gradient {
+        rect: Rect,
+        from: Color,
+        to: Color,
+        dir: [f32; 2],
+        radius: f32,
+        border_width: f32,
+        border_color: Color,
+    },
+    /// Soft drop shadow of a rounded box. `rect` is the shadow's own box (already offset and
+    /// spread); `blur` is the soft edge width in px. Draw it before the element it belongs to.
+    Shadow {
+        rect: Rect,
+        color: Color,
+        radius: f32,
+        blur: f32,
+    },
+    /// An RGBA image stretched over `rect`, multiplied by `tint` (white = unchanged).
+    Image {
+        rect: Rect,
+        image: Image,
+        tint: Color,
+        radius: f32,
+    },
     PushClip(Rect),
     PopClip,
 }
 
+/// Decoded RGBA8 (straight alpha) pixels. Cheap to clone; the renderer caches its GPU copy by `id`.
+#[derive(Clone)]
+pub struct Image {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: std::sync::Arc<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Image#{} {}x{}", self.id, self.width, self.height)
+    }
+}
+
+/// How an image fills its box (like CSS `object-fit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ImageFit {
+    /// Stretch to the box.
+    #[default]
+    Fill,
+    /// Scale to fit inside, keeping the aspect ratio; centered.
+    Contain,
+    /// Scale to cover the box, keeping the aspect ratio; centered, overflow cropped.
+    Cover,
+}
+
+impl ImageFit {
+    /// The destination rect for an `iw`x`ih` image in `boxr`. For `Cover` it is larger than
+    /// the box (the caller clips).
+    pub fn dest(self, boxr: Rect, iw: f32, ih: f32) -> Rect {
+        if self == ImageFit::Fill || iw <= 0.0 || ih <= 0.0 || boxr.w <= 0.0 || boxr.h <= 0.0 {
+            return boxr;
+        }
+        let (sx, sy) = (boxr.w / iw, boxr.h / ih);
+        let k = if self == ImageFit::Contain {
+            sx.min(sy)
+        } else {
+            sx.max(sy)
+        };
+        let (w, h) = (iw * k, ih * k);
+        Rect {
+            x: boxr.x + (boxr.w - w) * 0.5,
+            y: boxr.y + (boxr.h - h) * 0.5,
+            w,
+            h,
+        }
+    }
+}
+
+impl Image {
+    /// Decode a PNG file's bytes (see `png` for what is supported).
+    pub fn from_png(bytes: &[u8]) -> Result<Image, String> {
+        let d = png::decode(bytes)?;
+        Image::from_rgba(d.width, d.height, d.rgba).ok_or_else(|| "PNG: bad dimensions".to_string())
+    }
+
+    /// `rgba.len()` must be `width * height * 4`; returns None otherwise.
+    pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Image> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
+            return None;
+        }
+        Some(Image {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            width,
+            height,
+            rgba: std::sync::Arc::new(rgba),
+        })
+    }
+}
+
 impl Color {
+    pub fn mul_alpha(self, k: f32) -> Color {
+        Color {
+            a: self.a * k,
+            ..self
+        }
+    }
+
     /// Interpolate in premultiplied space so fades to/from transparent don't go muddy.
     pub fn lerp(self, o: Color, t: f32) -> Color {
         let pm = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];

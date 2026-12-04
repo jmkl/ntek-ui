@@ -8,7 +8,7 @@
 mod element;
 mod ui;
 
-pub use element::{Element, Overlay, Placement, div, text};
+pub use element::{Element, Overlay, Placement, div, image, text};
 pub use ui::{Frame, NodeKey, Ui};
 
 /// Window metrics handed to `view()` so layouts can respond to the available space.

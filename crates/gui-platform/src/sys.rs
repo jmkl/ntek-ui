@@ -550,3 +550,260 @@ pub fn set_cursor(icon: gui_core::CursorIcon) {
         SetCursor(LoadCursorW(std::ptr::null_mut(), id));
     }
 }
+
+// ---------- window control (see gui_core::Window) ----------
+
+#[repr(C)]
+struct MonitorInfo {
+    size: u32,
+    monitor: Rect,
+    work: Rect,
+    flags: u32,
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(hwnd: *mut c_void, attr: u32, value: *const c_void, size: u32) -> i32;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetWindowTextW(hwnd: *mut c_void, text: *const u16) -> i32;
+    fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
+    fn CallWindowProcW(
+        prev: isize,
+        hwnd: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
+    fn SetWindowLongW(hwnd: *mut c_void, index: i32, value: i32) -> i32;
+    fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
+    fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+}
+
+const SWP_NOSIZE: u32 = 0x0001;
+const HWND_TOPMOST: isize = -1;
+const HWND_NOTOPMOST: isize = -2;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
+
+/// Set the client area to `w` x `h` device px. A frameless window's client area is the whole
+/// window, so it is sized directly.
+pub fn resize_client(hwnd: *mut c_void, w: i32, h: i32, frameless: bool) {
+    if frameless {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                w,
+                h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    } else {
+        set_client_size(hwnd, w, h, GetDpiForWindowSafe(hwnd));
+    }
+}
+
+#[allow(non_snake_case)]
+fn GetDpiForWindowSafe(hwnd: *mut c_void) -> u32 {
+    let d = unsafe { GetDpiForWindow(hwnd) };
+    if d == 0 { 96 } else { d }
+}
+
+/// Move the window frame's top-left to (x, y) on the virtual screen, device px.
+pub fn move_to(hwnd: *mut c_void, x: i32, y: i32) {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Center the window on the work area of its monitor.
+pub fn center(hwnd: *mut c_void) {
+    unsafe {
+        let m = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+        let mut info = MonitorInfo {
+            size: std::mem::size_of::<MonitorInfo>() as u32,
+            monitor: Rect::default(),
+            work: Rect::default(),
+            flags: 0,
+        };
+        if m.is_null() || GetMonitorInfoW(m, &mut info) == 0 {
+            return;
+        }
+        let r = window_rect(hwnd);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let x = info.work.left + ((info.work.right - info.work.left) - w) / 2;
+        let y = info.work.top + ((info.work.bottom - info.work.top) - h) / 2;
+        move_to(hwnd, x, y);
+    }
+}
+
+pub fn set_topmost(hwnd: *mut c_void, on: bool) {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            (if on { HWND_TOPMOST } else { HWND_NOTOPMOST }) as *mut c_void,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+pub fn is_topmost(hwnd: *mut c_void) -> bool {
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+
+pub fn set_title(hwnd: *mut c_void, title: &str) {
+    let w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        SetWindowTextW(hwnd, w.as_ptr());
+    }
+}
+
+/// Minimize / maximize / restore / close through the system menu commands, posted so the
+/// resulting messages arrive after the current one is finished.
+pub fn post_command(hwnd: *mut c_void, cmd: WindowCmd) {
+    let sc = match cmd {
+        WindowCmd::Minimize => SC_MINIMIZE,
+        WindowCmd::Maximize => SC_MAXIMIZE,
+        WindowCmd::Restore => SC_RESTORE,
+        WindowCmd::Close => SC_CLOSE,
+    };
+    unsafe {
+        PostMessageW(hwnd, WM_SYSCOMMAND, sc, 0);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum WindowCmd {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+
+pub const WM_SETTEXT: u32 = 0x000C;
+pub const WM_NCPAINT: u32 = 0x0085;
+pub const WM_NCACTIVATE: u32 = 0x0086;
+const WS_VISIBLE: u32 = 0x1000_0000;
+
+pub fn def_proc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// `WM_SETTEXT` of a frameless window. The default procedure repaints the (hidden) system
+/// caption over our client area unless the window is invisible while it runs.
+pub fn set_text_quiet(hwnd: *mut c_void, wparam: usize, lparam: isize) -> isize {
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_VISIBLE) as i32);
+        let r = DefWindowProcW(hwnd, WM_SETTEXT, wparam, lparam);
+        SetWindowLongW(hwnd, GWL_STYLE, style as i32);
+        r
+    }
+}
+
+pub fn set_dark_mode(hwnd: *mut c_void, on: bool) {
+    let v: i32 = on as i32;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &v as *const i32 as *const c_void,
+            4,
+        );
+    }
+}
+
+/// Select the DWM material behind the window. Returns false when the system rejects it
+/// (before Windows 11 22H2). Non-opaque materials extend the frame over the whole client area
+/// so they show wherever the window draws transparent pixels.
+pub fn set_backdrop(hwnd: *mut c_void, b: gui_core::Backdrop, frameless: bool) -> bool {
+    use gui_core::Backdrop as B;
+    let kind: i32 = match b {
+        B::Opaque => 1, // DWMSBT_NONE
+        B::Mica => 2,
+        B::Acrylic => 3,
+        B::Tabbed => 4,
+    };
+    let margins = if b == B::Opaque {
+        // back to how the window was before: nothing, or the 1px shadow anchor
+        Margins {
+            left: 0,
+            right: 0,
+            top: if frameless { 1 } else { 0 },
+            bottom: 0,
+        }
+    } else {
+        Margins {
+            left: -1,
+            right: -1,
+            top: -1,
+            bottom: -1,
+        }
+    };
+    unsafe {
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let ok = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &kind as *const i32 as *const c_void,
+            4,
+        ) >= 0;
+        // make DWM recompute the frame now (what a resize does): without it the material can
+        // show stale until the next resize
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        ok
+    }
+}
+
+// ---------- subclassing ----------
+
+pub type WndProc = unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize;
+
+/// Put `proc` in front of the window's procedure; returns the previous one (to be passed to
+/// `call_proc`). Runs outside the window crate's message callback, so work done there may
+/// freely send messages to the window.
+pub fn subclass(hwnd: *mut c_void, proc: WndProc) -> isize {
+    const GWLP_WNDPROC: i32 = -4;
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as usize as isize) }
+}
+
+pub fn call_proc(prev: isize, hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) }
+}
+
+/// Private message: "run the queued window commands".
+pub const WM_DRAIN: u32 = 0x8001;
+
+pub fn post_drain(hwnd: *mut c_void) {
+    unsafe {
+        PostMessageW(hwnd, WM_DRAIN, 0, 0);
+    }
+}

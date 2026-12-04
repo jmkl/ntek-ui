@@ -56,6 +56,35 @@ pub enum Overscroll {
 
 pub const SCALE: f32 = 4.0;
 
+/// Drop shadow behind the box (CSS `box-shadow` without `inset`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub dx: f32,
+    pub dy: f32,
+    /// soft edge width in px
+    pub blur: f32,
+    /// grows (or shrinks, if negative) the shadow box on every side
+    pub spread: f32,
+    pub color: Color,
+}
+
+/// Two-stop linear gradient replacing the flat `bg`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gradient {
+    pub from: Color,
+    pub to: Color,
+    /// CSS angle: 0 = to top, 90 = to right, 180 = to bottom (default for `gradient_y`)
+    pub angle_deg: f32,
+}
+
+impl Gradient {
+    /// Unit direction vector in screen space (y down).
+    pub fn dir(&self) -> [f32; 2] {
+        let a = self.angle_deg.to_radians();
+        [a.sin(), -a.cos()]
+    }
+}
+
 /// A partial style: only the `Some` fields override.
 #[derive(Clone, Debug, Default)]
 pub struct StyleRefinement {
@@ -91,6 +120,12 @@ pub struct StyleRefinement {
     pub border_width: Option<f32>,
     pub border_color: Option<Color>,
     pub radius: Option<f32>,
+    pub shadow: Option<Shadow>,
+    pub gradient: Option<Gradient>,
+    /// 0..=1, multiplies the alpha of this element and everything inside it. Not inherited.
+    pub opacity: Option<f32>,
+    /// Paint (and hit-test) order among siblings; higher is on top, ties keep tree order.
+    pub z_index: Option<i32>,
     pub text_color: Option<Color>,
     pub text_size: Option<f32>,
     /// Text stays on one line (buttons, badges, tabs) instead of wrapping at the box width.
@@ -131,7 +166,7 @@ impl StyleRefinement {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
                flex_shrink, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, text_color, text_size, nowrap, cursor, transition_ms);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, z_index, text_color, text_size, nowrap, cursor, transition_ms);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -466,6 +501,62 @@ pub trait Styled: Sized {
     }
     fn rounded(mut self, n: f32) -> Self {
         self.style_mut().radius = Some(n * SCALE);
+        self
+    }
+    /// Drop shadow: offset `(dx, dy)` px, soft edge `blur` px.
+    fn shadow(mut self, dx: f32, dy: f32, blur: f32, color: Color) -> Self {
+        self.style_mut().shadow = Some(Shadow {
+            dx,
+            dy,
+            blur,
+            spread: 0.0,
+            color,
+        });
+        self
+    }
+    fn shadow_spread(mut self, spread: f32) -> Self {
+        if let Some(sh) = &mut self.style_mut().shadow {
+            sh.spread = spread;
+        }
+        self
+    }
+    /// Preset: subtle elevation (cards).
+    fn shadow_sm(self) -> Self {
+        self.shadow(0.0, 1.0, 4.0, Color::BLACK.with_alpha(0.30))
+    }
+    fn shadow_md(self) -> Self {
+        self.shadow(0.0, 4.0, 12.0, Color::BLACK.with_alpha(0.35))
+    }
+    /// Preset: floating panels (menus, dialogs).
+    fn shadow_lg(self) -> Self {
+        self.shadow(0.0, 10.0, 28.0, Color::BLACK.with_alpha(0.45))
+    }
+    fn shadow_none(mut self) -> Self {
+        self.style_mut().shadow = None;
+        self
+    }
+    /// Linear gradient fill; `angle_deg` is CSS-style (180 = top to bottom).
+    fn gradient(mut self, from: Color, to: Color, angle_deg: f32) -> Self {
+        self.style_mut().gradient = Some(Gradient {
+            from,
+            to,
+            angle_deg,
+        });
+        self
+    }
+    fn gradient_y(self, top: Color, bottom: Color) -> Self {
+        self.gradient(top, bottom, 180.0)
+    }
+    fn gradient_x(self, left: Color, right: Color) -> Self {
+        self.gradient(left, right, 90.0)
+    }
+    /// 0.0 = invisible, 1.0 = normal; applies to the whole subtree.
+    fn opacity(mut self, o: f32) -> Self {
+        self.style_mut().opacity = Some(o.clamp(0.0, 1.0));
+        self
+    }
+    fn z_index(mut self, z: i32) -> Self {
+        self.style_mut().z_index = Some(z);
         self
     }
     fn text_color(mut self, c: Color) -> Self {

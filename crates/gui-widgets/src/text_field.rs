@@ -634,8 +634,8 @@ impl<M: 'static> TextInput<M> {
                             .top((i as f32 * line_h - sy) / SCALE)
                             .w_px((x1 - x0).max(2.0))
                             .h_px(line_h)
-                            .bg(t::SURFACE_HOVER)
-                            .focus_inside(|s| s.bg(t::ACCENT.with_alpha(0.45))),
+                            .bg(t::surface_hover())
+                            .focus_inside(|s| s.bg(t::accent().with_alpha(0.45))),
                     );
                 }
             }
@@ -647,7 +647,7 @@ impl<M: 'static> TextInput<M> {
                         .left(0.0)
                         .top(0.0)
                         .text_size(size)
-                        .text_color(t::DISABLED_TEXT),
+                        .text_color(t::disabled_text()),
                 );
             }
             for (i, line) in lay.lines.iter().enumerate() {
@@ -661,7 +661,11 @@ impl<M: 'static> TextInput<M> {
                         .left(-sx / SCALE)
                         .top((i as f32 * line_h - sy) / SCALE)
                         .text_size(size)
-                        .text_color(if disabled { t::DISABLED_TEXT } else { t::TEXT }),
+                        .text_color(if disabled {
+                            t::disabled_text()
+                        } else {
+                            t::text()
+                        }),
                 );
             }
             // the caret only shows while the field has focus
@@ -673,7 +677,7 @@ impl<M: 'static> TextInput<M> {
                     .w_px(CARET_W)
                     .h_px(line_h)
                     .bg(Color::TRANSPARENT)
-                    .focus_inside(|s| s.bg(t::TEXT)),
+                    .focus_inside(|s| s.bg(t::text())),
             );
         }
 
@@ -683,11 +687,11 @@ impl<M: 'static> TextInput<M> {
             .py(PAD_Y / SCALE)
             .h_px(view_h + 2.0 * PAD_Y)
             .rounded(1.5)
-            .bg(t::SURFACE_DEEP)
+            .bg(t::surface_deep())
             .border(1.0)
-            .border_color(t::BORDER)
-            .focus(|s| s.border_color(t::ACCENT))
-            .when_disabled(|s| s.bg(t::SURFACE_LO))
+            .border_color(t::border())
+            .focus(|s| s.border_color(t::accent()))
+            .when_disabled(|s| s.bg(t::surface_lo()))
             .cursor(CursorIcon::Text)
             .focusable()
             .disabled(disabled)

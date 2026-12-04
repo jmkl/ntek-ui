@@ -15,12 +15,14 @@ enum Page {
     Navigation,
     Data,
     Overlays,
+    Styling,
+    Window,
     Web,
     Responsive,
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 11] = [
         Page::Layout,
         Page::Controls,
         Page::Inputs,
@@ -28,6 +30,8 @@ impl Page {
         Page::Navigation,
         Page::Data,
         Page::Overlays,
+        Page::Styling,
+        Page::Window,
         Page::Web,
         Page::Responsive,
     ];
@@ -40,6 +44,8 @@ impl Page {
             Page::Navigation => "Navigation",
             Page::Data => "Data",
             Page::Overlays => "Overlays",
+            Page::Styling => "Styling",
+            Page::Window => "Window",
             Page::Web => "Web",
             Page::Responsive => "Responsive",
         }
@@ -69,6 +75,24 @@ enum Msg {
     Bio(TextField),
     Submit,
     Site(usize),
+    Theme,
+    Fade(f32),
+    Win(WinAct),
+}
+
+#[derive(Clone, Copy)]
+enum WinAct {
+    Size(f32, f32),
+    Nudge,
+    Center,
+    Topmost(bool),
+    Backdrop(gui::core::Backdrop),
+    Title,
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+    Refresh,
 }
 
 /// (id, depth, label, is_branch) in display order.
@@ -106,6 +130,31 @@ struct Gallery {
     bio: TextField,
     submitted: String,
     site: usize,
+    fade: f32,
+    title_n: u32,
+    img: gui::core::Image,
+}
+
+/// A procedural 96x64 RGBA picture: a diagonal color ramp inside a soft-edged ellipse,
+/// transparent outside it (exercises alpha, fit modes and tinting without a file).
+fn demo_image() -> gui::core::Image {
+    let (w, h) = (96u32, 64u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32 / (w - 1) as f32, y as f32 / (h - 1) as f32);
+            let (dx, dy) = ((fx - 0.5) * 2.0, (fy - 0.5) * 2.0);
+            let r = (dx * dx + dy * dy).sqrt();
+            let a = ((1.0 - r) * 6.0).clamp(0.0, 1.0);
+            px.extend_from_slice(&[
+                (255.0 * fx) as u8,
+                (200.0 * (1.0 - fy) + 40.0) as u8,
+                (255.0 * (1.0 - fx)) as u8,
+                (255.0 * a) as u8,
+            ]);
+        }
+    }
+    gui::core::Image::from_rgba(w, h, px).expect("valid size")
 }
 
 impl Gallery {
@@ -135,6 +184,9 @@ impl Gallery {
             ),
             submitted: "nothing yet".into(),
             site: 0,
+            fade: 0.6,
+            title_n: 0,
+            img: demo_image(),
         }
     }
 }
@@ -173,6 +225,32 @@ impl App for Gallery {
             Msg::Search(f) => self.search = f,
             Msg::Bio(f) => self.bio = f,
             Msg::Site(i) => self.site = i,
+            Msg::Theme => t::toggle(),
+            Msg::Win(a) => {
+                let win = gui::core::window();
+                match a {
+                    WinAct::Size(w, h) => win.set_size(w, h),
+                    WinAct::Nudge => {
+                        let (x, y) = win.position();
+                        win.set_position(x + 40.0, y + 40.0);
+                    }
+                    WinAct::Center => win.center(),
+                    WinAct::Topmost(on) => win.set_topmost(on),
+                    WinAct::Backdrop(b) => {
+                        win.set_backdrop(b);
+                    }
+                    WinAct::Title => {
+                        self.title_n += 1;
+                        win.set_title(&format!("gui gallery #{}", self.title_n));
+                    }
+                    WinAct::Minimize => win.minimize(),
+                    WinAct::Maximize => win.maximize(),
+                    WinAct::Restore => win.restore(),
+                    WinAct::Close => win.close(),
+                    WinAct::Refresh => {}
+                }
+            }
+            Msg::Fade(v) => self.fade = v,
             Msg::Submit => self.submitted = self.name.text().to_string(),
         }
     }
@@ -193,6 +271,8 @@ impl App for Gallery {
                 Page::Layout => self.layout_page(),
                 Page::Controls => self.controls_page(),
                 Page::Inputs => self.inputs_page(cx),
+                Page::Styling => self.styling_page(),
+                Page::Window => self.window_page(),
                 Page::Web => self.web_page(),
                 Page::Display => self.display_page(),
                 Page::Navigation => self.navigation_page(),
@@ -213,7 +293,7 @@ impl App for Gallery {
                         .flex_col()
                         .gap(1.0)
                         .p(2.0)
-                        .bg(t::SURFACE_LO)
+                        .bg(t::surface_lo())
                         .children(Page::ALL.iter().map(|p| self.nav_item(*p))),
                 )
                 .child(content)
@@ -229,7 +309,7 @@ impl App for Gallery {
                         .items_center()
                         .gap(1.0)
                         .px(2.0)
-                        .bg(t::SURFACE_LO)
+                        .bg(t::surface_lo())
                         .overflow_x_scroll()
                         .children(Page::ALL.iter().map(|p| self.nav_item(*p))),
                 )
@@ -239,7 +319,12 @@ impl App for Gallery {
         div()
             .size_full()
             .flex_col()
-            .bg(t::BG)
+            // a system backdrop (Window page) shows through a transparent root
+            .bg(if gui::core::window().is_translucent() {
+                Color::TRANSPARENT
+            } else {
+                t::bg()
+            })
             .overlay_if(self.dialog_open, || {
                 w::dialog(
                     "Delete project?",
@@ -255,8 +340,18 @@ impl App for Gallery {
                 "gui gallery",
                 cx,
                 vec![
+                    w::button_kind(
+                        ButtonKind::Secondary,
+                        if t::current() == t::Theme::Dark {
+                            "Light"
+                        } else {
+                            "Dark"
+                        },
+                        Msg::Theme,
+                        false,
+                    ),
                     w::muted(format!("{} x {} px", cx.width as i32, cx.height as i32)),
-                    w::badge(format!("{:?}", cx.breakpoint()), t::ACCENT),
+                    w::badge(format!("{:?}", cx.breakpoint()), t::accent()),
                 ],
             ))
             .child(body)
@@ -275,17 +370,17 @@ impl Gallery {
             .items_center()
             .rounded(1.5)
             .bg(if sel {
-                t::ACCENT.with_alpha(0.28)
+                t::accent().with_alpha(0.28)
             } else {
                 Color::TRANSPARENT
             })
-            .hover(|s| s.bg(t::SURFACE_HI))
-            .focus(|s| s.border(2.0).border_color(t::FOCUS))
+            .hover(|s| s.bg(t::surface_hi()))
+            .focus(|s| s.border(2.0).border_color(t::focus()))
             .transition(120.0)
             .child(
                 text(p.name())
                     .nowrap()
-                    .text_color(if sel { t::TEXT } else { t::MUTED }),
+                    .text_color(if sel { t::text() } else { t::muted() }),
             )
             .on_click(Msg::Go(p))
     }
@@ -322,9 +417,9 @@ fn tile(label: &str, color: Color) -> Element<Msg> {
 fn frame(el: Element<Msg>) -> Element<Msg> {
     el.p(2.0)
         .rounded(2.0)
-        .bg(t::SURFACE_DEEP)
+        .bg(t::surface_deep())
         .border(1.0)
-        .border_color(t::BORDER)
+        .border_color(t::border())
 }
 
 fn captioned(caption: &str, el: Element<Msg>) -> Element<Msg> {
@@ -335,7 +430,15 @@ fn captioned(caption: &str, el: Element<Msg>) -> Element<Msg> {
         .child(el)
 }
 
-const PALETTE: [Color; 5] = [t::ACCENT, t::SUCCESS, t::WARNING, t::DANGER, t::ACCENT_LO];
+fn palette() -> [Color; 5] {
+    [
+        t::accent(),
+        t::success(),
+        t::warning(),
+        t::danger(),
+        t::accent_lo(),
+    ]
+}
 
 // --------------------------------------------------------------- pages
 
@@ -349,9 +452,9 @@ impl Gallery {
             };
             frame(
                 base.gap(2.0)
-                    .child(tile("A", PALETTE[0]))
-                    .child(tile("B", PALETTE[1]))
-                    .child(tile("C", PALETTE[2])),
+                    .child(tile("A", palette()[0]))
+                    .child(tile("B", palette()[1]))
+                    .child(tile("C", palette()[2])),
             )
         };
         let direction = div()
@@ -362,9 +465,9 @@ impl Gallery {
 
         let row = |j: u8| -> Element<Msg> {
             let r = frame(div().w_full().flex_row())
-                .child(tile("A", PALETTE[0]))
-                .child(tile("B", PALETTE[1]))
-                .child(tile("C", PALETTE[2]));
+                .child(tile("A", palette()[0]))
+                .child(tile("B", palette()[1]))
+                .child(tile("C", palette()[2]));
             match j {
                 0 => r,
                 1 => r.justify_center(),
@@ -384,9 +487,9 @@ impl Gallery {
             captioned(
                 name,
                 frame(f(div().h(24.0).flex_row().gap(2.0)))
-                    .child(tile("short", PALETTE[0]))
-                    .child(tile("tall", PALETTE[1]).h(14.0))
-                    .child(tile("mid", PALETTE[2]).h(10.0)),
+                    .child(tile("short", palette()[0]))
+                    .child(tile("tall", palette()[1]).h(14.0))
+                    .child(tile("mid", palette()[2]).h(10.0)),
             )
         };
         let aligns = div()
@@ -402,9 +505,9 @@ impl Gallery {
                 .w_full()
                 .flex_row()
                 .gap(2.0)
-                .child(tile("fixed w(20)", PALETTE[3]).w(20.0))
-                .child(tile("grow 1", PALETTE[0]).flex_grow(1.0).basis(0.0))
-                .child(tile("grow 2", PALETTE[1]).flex_grow(2.0).basis(0.0)),
+                .child(tile("fixed w(20)", palette()[3]).w(20.0))
+                .child(tile("grow 1", palette()[0]).flex_grow(1.0).basis(0.0))
+                .child(tile("grow 2", palette()[1]).flex_grow(2.0).basis(0.0)),
         );
 
         let wrap = frame(
@@ -413,20 +516,20 @@ impl Gallery {
                 .flex_row()
                 .flex_wrap()
                 .gap(2.0)
-                .children((0..14).map(|i| tile(&format!("tag {i}"), PALETTE[i % 5]).id(i))),
+                .children((0..14).map(|i| tile(&format!("tag {i}"), palette()[i % 5]).id(i))),
         );
 
         let overlay = frame(
             div()
                 .w_full()
                 .h(20.0)
-                .child(tile("content", t::SURFACE_HI).w_full().h_full())
+                .child(tile("content", t::surface_hi()).w_full().h_full())
                 .child(
                     div()
                         .absolute()
                         .top(2.0)
                         .right(2.0)
-                        .child(w::badge("absolute top/right", t::DANGER)),
+                        .child(w::badge("absolute top/right", t::danger())),
                 ),
         );
 
@@ -435,13 +538,13 @@ impl Gallery {
                 .w_full()
                 .flex_col()
                 .gap(2.0)
-                .child(tile("max_w(60)", PALETTE[0]).max_w(60.0))
+                .child(tile("max_w(60)", palette()[0]).max_w(60.0))
                 .child(
-                    tile("min_w(50) + margin ml(6)", PALETTE[1])
+                    tile("min_w(50) + margin ml(6)", palette()[1])
                         .min_w(50.0)
                         .ml(6.0),
                 )
-                .child(tile("w_frac(0.5)", PALETTE[2]).w_frac(0.5)),
+                .child(tile("w_frac(0.5)", palette()[2]).w_frac(0.5)),
         );
 
         let strip = frame(
@@ -451,7 +554,7 @@ impl Gallery {
                 .gap(2.0)
                 .overflow_x_scroll()
                 .children(
-                    (0..16).map(|i| tile(&format!("card {i}"), PALETTE[i % 5]).w(26.0).id(i)),
+                    (0..16).map(|i| tile(&format!("card {i}"), palette()[i % 5]).w(26.0).id(i)),
                 ),
         );
         let vscroll = frame(
@@ -468,7 +571,7 @@ impl Gallery {
                         .px(2.0)
                         .items_center()
                         .rounded(1.0)
-                        .bg(t::SURFACE)
+                        .bg(t::surface())
                         .child(w::label(format!("scroll row {i}")))
                 })),
         );
@@ -536,7 +639,7 @@ impl Gallery {
         let level = div()
             .flex_col()
             .gap(3.0)
-            .child(w::progress(self.level as f32 / 10.0, t::ACCENT))
+            .child(w::progress(self.level as f32 / 10.0, t::accent()))
             .child(
                 div()
                     .flex_row()
@@ -590,6 +693,251 @@ impl Gallery {
                     .gap(2.0)
                     .child(w::slider(self.volume, Msg::Volume))
                     .child(w::muted(format!("volume {:.0}%", self.volume * 100.0))),
+            ))
+    }
+
+    fn styling_page(&self) -> Element<Msg> {
+        let swatch = |label: &str| {
+            div()
+                .w(30.0)
+                .h(18.0)
+                .items_center()
+                .justify_center()
+                .rounded(2.0)
+                .bg(t::surface())
+                .child(w::muted(label.to_string()))
+        };
+        let shadows = div()
+            .flex_row()
+            .flex_wrap()
+            .gap(6.0)
+            .p(4.0)
+            .child(swatch("sm").shadow_sm())
+            .child(swatch("md").shadow_md())
+            .child(swatch("lg").shadow_lg())
+            .child(
+                swatch("hover me")
+                    .shadow(0.0, 1.0, 4.0, t::shadow())
+                    .hover(|s| s.shadow(0.0, 10.0, 24.0, t::shadow()))
+                    .transition(160.0),
+            )
+            .child(
+                swatch("spread")
+                    .shadow(0.0, 0.0, 10.0, t::accent().with_alpha(0.8))
+                    .shadow_spread(3.0),
+            );
+
+        let grad = |label: &str| {
+            div()
+                .w(30.0)
+                .h(18.0)
+                .items_center()
+                .justify_center()
+                .rounded(2.0)
+                .child(text(label.to_string()).nowrap().text_color(Color::WHITE))
+        };
+        let gradients = div()
+            .flex_row()
+            .flex_wrap()
+            .gap(4.0)
+            .child(grad("vertical").gradient_y(t::accent_hi(), t::accent_lo()))
+            .child(grad("horizontal").gradient_x(t::success(), t::accent()))
+            .child(grad("135°").gradient(t::warning(), t::danger(), 135.0))
+            .child(
+                grad("to transparent")
+                    .gradient_x(t::accent(), t::accent().with_alpha(0.0))
+                    .border(1.0)
+                    .border_color(t::accent()),
+            )
+            .child(
+                div()
+                    .h(10.0)
+                    .px(5.0)
+                    .items_center()
+                    .rounded_full()
+                    .gradient_y(t::accent_hi(), t::accent_lo())
+                    .shadow(0.0, 3.0, 8.0, t::accent().with_alpha(0.45))
+                    .hover(|s| s.gradient_y(t::accent(), t::accent_lo()))
+                    .active(|s| s.opacity(0.85))
+                    .transition(120.0)
+                    .child(text("Pill button").nowrap().text_color(Color::WHITE))
+                    .on_click(Msg::Clicked),
+            );
+
+        let stripes = div()
+            .flex_row()
+            .h(12.0)
+            .rounded(2.0)
+            .overflow_hidden()
+            .children((0..12).map(|i| {
+                div()
+                    .flex_1()
+                    .bg(if i % 2 == 0 {
+                        t::surface_hi()
+                    } else {
+                        t::surface_hover()
+                    })
+                    .id(i)
+            }));
+        let fading = div()
+            .flex_row()
+            .gap(3.0)
+            .opacity(self.fade)
+            .child(tile("opacity", t::accent()))
+            .child(tile("applies to", t::success()))
+            .child(tile("the subtree", t::danger()));
+        let opacity = div()
+            .flex_col()
+            .gap(2.0)
+            .child(div().flex_col().gap(2.0).child(stripes).child(fading))
+            .child(captioned(
+                &format!("opacity {:.2}", self.fade),
+                div().w(60.0).child(w::slider(self.fade, Msg::Fade)),
+            ));
+
+        let front = self.picked.unwrap_or(0).min(2);
+        let card = |i: usize, label: &str, color: Color| {
+            div()
+                .id(i)
+                .absolute()
+                .left(i as f32 * 14.0)
+                .top(i as f32 * 5.0)
+                .w(36.0)
+                .h(22.0)
+                .rounded(2.0)
+                .bg(color)
+                .shadow_md()
+                .z_index(if i == front { 10 } else { i as i32 })
+                .p(2.0)
+                .child(text(label.to_string()).text_color(Color::WHITE))
+                .on_click(Msg::Pick(i))
+        };
+        let stack = div()
+            .w(80.0)
+            .h(36.0)
+            .child(card(0, "first", t::accent()))
+            .child(card(1, "second", t::success()))
+            .child(card(2, "third", t::danger()));
+
+        let pic = |fit: gui::core::ImageFit, label: &str| {
+            captioned(
+                label,
+                gui::ui::image(self.img.clone())
+                    .w_px(110.0)
+                    .h_px(80.0)
+                    .rounded(3.0)
+                    .bg(t::surface_deep())
+                    .border(1.0)
+                    .border_color(t::border())
+                    .overflow_hidden()
+                    .image_fit(fit),
+            )
+        };
+        use gui::core::ImageFit as F;
+        let images = div()
+            .flex_row()
+            .flex_wrap()
+            .gap(4.0)
+            .child(pic(F::Fill, "Fill"))
+            .child(pic(F::Contain, "Contain"))
+            .child(pic(F::Cover, "Cover (cropped)"))
+            .child(captioned(
+                "Tinted + rounded",
+                gui::ui::image(self.img.clone())
+                    .w_px(110.0)
+                    .h_px(80.0)
+                    .rounded_full()
+                    .image_fit(F::Cover)
+                    .image_tint(t::accent_hi()),
+            ));
+
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Styling & rendering"))
+            .child(w::muted(
+                "Shadows, gradients, opacity, z-index and images, plus the light/dark switch \
+                 in the title bar. Opacity here multiplies each shape's alpha, so overlapping \
+                 children inside a faded group show through each other.",
+            ))
+            .child(section("Shadows", "Soft SDF shadows with offset, blur and spread; they animate with .transition().", shadows))
+            .child(section("Gradients", "Two-stop linear gradients at any CSS angle, rounded and bordered; they tween on hover.", gradients))
+            .child(section("Opacity", "Fades a whole subtree; fully transparent subtrees are skipped.", opacity))
+            .child(section("Z-index", "Click a card to bring it to the front (paint and hit-test order agree).", stack))
+            .child(section("Images", "RGBA textures with fit modes, tint and rounded corners. PNG files: Image::from_png(bytes).", images))
+    }
+
+    fn window_page(&self) -> Element<Msg> {
+        use gui::core::Backdrop as B;
+        let win = gui::core::window();
+        let (w, h) = win.size();
+        let (x, y) = win.position();
+        let act = |label: &str, a: WinAct| {
+            w::button_kind(ButtonKind::Secondary, label.to_string(), Msg::Win(a), false)
+        };
+        let row = || div().flex_row().flex_wrap().gap(2.0);
+        let capable = std::env::var_os("GUI_TRANSPARENT").is_some();
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Window API"))
+            .child(w::muted(
+                "gui::core::window() controls the native window from update(). Changes apply \
+                 right after update returns, so use Refresh to re-read the values below.",
+            ))
+            .child(section(
+                "State",
+                "Read with window().size() / position() / is_topmost() / is_maximized() / backdrop().",
+                div()
+                    .flex_col()
+                    .gap(1.0)
+                    .child(text(format!("client size   {:.0} x {:.0}", w, h)).text_color(t::text()))
+                    .child(text(format!("position      {:.0}, {:.0}", x, y)).text_color(t::text()))
+                    .child(text(format!("topmost       {}", win.is_topmost())).text_color(t::text()))
+                    .child(text(format!("maximized     {}", win.is_maximized())).text_color(t::text()))
+                    .child(text(format!("backdrop      {:?}", win.backdrop())).text_color(t::text()))
+                    .child(act("Refresh", WinAct::Refresh)),
+            ))
+            .child(section(
+                "Size & position",
+                "set_size(w, h) is the client area in logical px; set_position moves the frame.",
+                row()
+                    .child(act("800 x 600", WinAct::Size(800.0, 600.0)))
+                    .child(act("1100 x 760", WinAct::Size(1100.0, 760.0)))
+                    .child(act("1280 x 720", WinAct::Size(1280.0, 720.0)))
+                    .child(act("Move +40,+40", WinAct::Nudge))
+                    .child(act("Center", WinAct::Center)),
+            ))
+            .child(section(
+                "Window state",
+                "These are what a custom titlebar's own buttons would call.",
+                row()
+                    .child(w::toggle("Always on top", win.is_topmost(), |on| {
+                        Msg::Win(WinAct::Topmost(on))
+                    }))
+                    .child(act("Minimize", WinAct::Minimize))
+                    .child(act("Maximize", WinAct::Maximize))
+                    .child(act("Restore", WinAct::Restore))
+                    .child(act("Set title", WinAct::Title))
+                    .child(w::button_kind(
+                        ButtonKind::Danger,
+                        "Close",
+                        Msg::Win(WinAct::Close),
+                        false,
+                    )),
+            ))
+            .child(section(
+                "Backdrop",
+                if capable {
+                    "System material behind the window (Windows 11 22H2+). The page background is transparent while one is active."
+                } else {
+                    "Needs a composited window: start with GUI_TRANSPARENT=1 (PowerShell: $env:GUI_TRANSPARENT=1) and run again."
+                },
+                row()
+                    .child(act("Opaque", WinAct::Backdrop(B::Opaque)))
+                    .child(act("Mica", WinAct::Backdrop(B::Mica)))
+                    .child(act("Acrylic", WinAct::Backdrop(B::Acrylic)))
+                    .child(act("Mica Alt", WinAct::Backdrop(B::Tabbed))),
             ))
     }
 
@@ -700,26 +1048,26 @@ impl Gallery {
             .flex_row()
             .flex_wrap()
             .gap(2.0)
-            .child(w::badge("info", t::ACCENT))
-            .child(w::badge("success", t::SUCCESS))
-            .child(w::badge("warning", t::WARNING))
-            .child(w::badge("error", t::DANGER));
+            .child(w::badge("info", t::accent()))
+            .child(w::badge("success", t::success()))
+            .child(w::badge("warning", t::warning()))
+            .child(w::badge("error", t::danger()));
 
         let avatars = div()
             .flex_row()
             .items_center()
             .gap(3.0)
-            .child(w::avatar("S", 6.0, PALETTE[0]))
-            .child(w::avatar("MK", 8.0, PALETTE[1]))
-            .child(w::avatar("JD", 11.0, PALETTE[2]))
-            .child(w::avatar("XL", 14.0, PALETTE[3]));
+            .child(w::avatar("S", 6.0, palette()[0]))
+            .child(w::avatar("MK", 8.0, palette()[1]))
+            .child(w::avatar("JD", 11.0, palette()[2]))
+            .child(w::avatar("XL", 14.0, palette()[3]));
 
         let bars = div()
             .flex_col()
             .gap(3.0)
-            .child(w::progress(0.2, t::ACCENT))
-            .child(w::progress(0.55, t::SUCCESS))
-            .child(w::progress(0.9, t::WARNING));
+            .child(w::progress(0.2, t::accent()))
+            .child(w::progress(0.55, t::success()))
+            .child(w::progress(0.9, t::warning()));
 
         let seps = div().flex_col().gap(3.0).child(w::separator()).child(
             div()
@@ -810,9 +1158,9 @@ impl Gallery {
             .flex_col()
             .p(1.0)
             .rounded(2.0)
-            .bg(t::SURFACE_DEEP)
+            .bg(t::surface_deep())
             .border(1.0)
-            .border_color(t::BORDER)
+            .border_color(t::border())
             .children(rows);
 
         let items: Vec<String> = (0..30).map(|i| format!("Item {i}")).collect();
@@ -972,7 +1320,7 @@ impl Gallery {
                     .items_center()
                     .justify_center()
                     .rounded(2.0)
-                    .bg(PALETTE[i % 5].with_alpha(0.35))
+                    .bg(palette()[i % 5].with_alpha(0.35))
                     .child(w::label(format!("{}", i + 1)))
             }));
 
@@ -1001,7 +1349,7 @@ impl Gallery {
                                 let on = cx.at_least(*b);
                                 w::badge(
                                     format!("{:?}+", b),
-                                    if on { t::SUCCESS } else { t::MUTED },
+                                    if on { t::success() } else { t::muted() },
                                 )
                                 .id(i)
                             }),
@@ -1037,7 +1385,7 @@ impl Gallery {
                     .child(w::label("Always visible"))
                     .children(
                         cx.at_least(Breakpoint::Lg)
-                            .then(|| w::badge("Visible at Lg and up", t::ACCENT)),
+                            .then(|| w::badge("Visible at Lg and up", t::accent())),
                     ),
             ))
     }
@@ -1052,7 +1400,13 @@ fn main() {
     run_with(
         "gui gallery",
         (1100, 760),
-        WindowOptions { frameless: true },
+        WindowOptions {
+            frameless: true,
+            dark_mode: true,
+            // GUI_TRANSPARENT=1 composites the window so the Window page can switch backdrops
+            transparent: std::env::var_os("GUI_TRANSPARENT").is_some(),
+            ..WindowOptions::default()
+        },
         Gallery::new(),
     )
     .expect("window");

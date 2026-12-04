@@ -7,10 +7,11 @@ mod sys;
 mod web;
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use gui_core::{Event, KeyEvent, MouseButton, Point, WindowRole, resize_edge};
+use gui_core::{Backdrop, Event, KeyEvent, MouseButton, Point, WindowRole, resize_edge};
 use gui_render::win32_handles;
 use gui_runtime::{Host, Runtime};
 use gui_ui::App;
@@ -43,6 +44,168 @@ struct WinHost {
     nc_pressed: Cell<Option<isize>>,
 }
 
+/// Window changes asked for by the app. They can't run inside the window procedure (the
+/// calls send messages back to it), so they wait here until the current message is done.
+enum Cmd {
+    Size(i32, i32),
+    Move(i32, i32),
+    Center,
+    Topmost(bool),
+    Title(String),
+    Backdrop(Backdrop),
+    Dark(bool),
+}
+
+struct CtlShared {
+    queue: RefCell<VecDeque<Cmd>>,
+    frameless: bool,
+    /// created with a composited surface, so backdrops can work
+    transparent: bool,
+    backdrop: Cell<Backdrop>,
+    dark: Cell<bool>,
+}
+
+impl CtlShared {
+    fn apply(&self, hwnd: *mut c_void, cmd: Cmd) {
+        match cmd {
+            Cmd::Size(w, h) => sys::resize_client(hwnd, w, h, self.frameless),
+            Cmd::Move(x, y) => sys::move_to(hwnd, x, y),
+            Cmd::Center => sys::center(hwnd),
+            Cmd::Topmost(on) => sys::set_topmost(hwnd, on),
+            Cmd::Title(t) => sys::set_title(hwnd, &t),
+            Cmd::Dark(on) => {
+                self.dark.set(on);
+                sys::set_dark_mode(hwnd, on);
+            }
+            Cmd::Backdrop(b) => {
+                let ok = sys::set_backdrop(hwnd, b, self.frameless);
+                // the material's light/dark variant is read when it is applied
+                sys::set_dark_mode(hwnd, self.dark.get());
+                let shown = if ok { b } else { Backdrop::Opaque };
+                self.backdrop.set(shown);
+                // translucent = clear to transparent so the material shows through
+                gui_core::set_translucent(shown != Backdrop::Opaque);
+                sys::invalidate(hwnd);
+            }
+        }
+    }
+
+    fn drain(&self, hwnd: *mut c_void) {
+        // one at a time: applying a command re-enters the window procedure, which may queue more
+        loop {
+            let next = self.queue.borrow_mut().pop_front();
+            match next {
+                Some(c) => self.apply(hwnd, c),
+                None => break,
+            }
+        }
+    }
+}
+
+thread_local! {
+    static SUB: RefCell<Option<(Rc<CtlShared>, isize)>> = const { RefCell::new(None) };
+}
+
+/// Sits in front of the window crate's procedure. Window commands run here, not inside its
+/// message callback: they send messages back to the window (WM_SIZE, WM_NCCALCSIZE, ...),
+/// and sent from inside the callback those would be dropped, leaving the frame half-updated.
+unsafe extern "system" fn sub_proc(
+    hwnd: *mut c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    let (shared, prev) = match SUB.with(|s| s.borrow().clone()) {
+        Some(v) => v,
+        None => return sys::def_proc(hwnd, msg, wparam, lparam),
+    };
+    if msg == sys::WM_DRAIN {
+        shared.drain(hwnd);
+        return 0;
+    }
+    sys::call_proc(prev, hwnd, msg, wparam, lparam)
+}
+
+struct WinCtl {
+    hwnd: *mut c_void,
+    shared: Rc<CtlShared>,
+}
+
+impl WinCtl {
+    fn push(&self, c: Cmd) {
+        self.shared.queue.borrow_mut().push_back(c);
+        // handled by `sub_proc` once the current message is completely finished
+        sys::post_drain(self.hwnd);
+    }
+    fn scale(&self) -> f32 {
+        sys::window_scale(self.hwnd)
+    }
+}
+
+impl gui_core::WindowControl for WinCtl {
+    fn size(&self) -> (f32, f32) {
+        let (w, h) = sys::client_size(self.hwnd);
+        let s = self.scale();
+        (w as f32 / s, h as f32 / s)
+    }
+    fn set_size(&self, w: f32, h: f32) {
+        let s = self.scale();
+        self.push(Cmd::Size(
+            (w * s).round().max(1.0) as i32,
+            (h * s).round().max(1.0) as i32,
+        ));
+    }
+    fn position(&self) -> (f32, f32) {
+        let r = sys::window_rect(self.hwnd);
+        let s = self.scale();
+        (r.left as f32 / s, r.top as f32 / s)
+    }
+    fn set_position(&self, x: f32, y: f32) {
+        let s = self.scale();
+        self.push(Cmd::Move((x * s).round() as i32, (y * s).round() as i32));
+    }
+    fn center(&self) {
+        self.push(Cmd::Center);
+    }
+    fn set_topmost(&self, on: bool) {
+        self.push(Cmd::Topmost(on));
+    }
+    fn is_topmost(&self) -> bool {
+        sys::is_topmost(self.hwnd)
+    }
+    fn set_title(&self, title: &str) {
+        self.push(Cmd::Title(title.to_string()));
+    }
+    fn minimize(&self) {
+        sys::post_command(self.hwnd, sys::WindowCmd::Minimize);
+    }
+    fn maximize(&self) {
+        sys::post_command(self.hwnd, sys::WindowCmd::Maximize);
+    }
+    fn restore(&self) {
+        sys::post_command(self.hwnd, sys::WindowCmd::Restore);
+    }
+    fn close(&self) {
+        sys::post_command(self.hwnd, sys::WindowCmd::Close);
+    }
+    fn is_maximized(&self) -> bool {
+        sys::is_zoomed(self.hwnd)
+    }
+    fn set_backdrop(&self, b: Backdrop) -> bool {
+        if b != Backdrop::Opaque && !self.shared.transparent {
+            return false;
+        }
+        self.push(Cmd::Backdrop(b));
+        true
+    }
+    fn backdrop(&self) -> Backdrop {
+        self.shared.backdrop.get()
+    }
+    fn set_dark_mode(&self, on: bool) {
+        self.push(Cmd::Dark(on));
+    }
+}
+
 /// Window creation options.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowOptions {
@@ -51,6 +214,15 @@ pub struct WindowOptions {
     /// Resizing, dragging, snapping, double-click-to-maximize, the shadow and the Windows 11
     /// snap-layout flyout still come from the OS.
     pub frameless: bool,
+    /// Present through DirectComposition so the window can be see-through. Required for any
+    /// `backdrop` other than `Opaque`, and for switching backdrops at runtime with
+    /// `window().set_backdrop(..)`. (A composited surface can't be captured by RenderDoc.)
+    pub transparent: bool,
+    /// Initial system material behind the window (implies `transparent`). The UI must leave
+    /// its root background transparent for it to show: check `window().is_translucent()`.
+    pub backdrop: Backdrop,
+    /// Dark title bar / dark system material (follow your theme with `window().set_dark_mode`).
+    pub dark_mode: bool,
 }
 
 /// Width of the invisible resize grip along a frameless window's edges, logical px.
@@ -105,6 +277,11 @@ fn handle_frame<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) 
             }
             Some(0)
         }
+        // never let the system paint a caption over our client area (it would show up after
+        // size / title changes)
+        sys::WM_NCPAINT => Some(0),
+        sys::WM_NCACTIVATE => Some(sys::def_proc(hwnd, msg, wparam, -1)),
+        sys::WM_SETTEXT => Some(sys::set_text_quiet(hwnd, wparam, lparam)),
         sys::WM_NCHITTEST => {
             let p = client_pos(lparam);
             let (w, h) = rt.size();
@@ -381,6 +558,14 @@ pub fn run_with<A: App + 'static>(
 
     sys::enable_dpi_awareness();
 
+    let transparent = options.transparent || options.backdrop != Backdrop::Opaque;
+    let ctl = Rc::new(CtlShared {
+        queue: RefCell::new(VecDeque::new()),
+        frameless: options.frameless,
+        transparent,
+        backdrop: Cell::new(Backdrop::Opaque),
+        dark: Cell::new(false),
+    });
     let rt = runtime.clone();
     let window = windows_window::Window::new(title)
         .client_size(size.0, size.1)
@@ -408,7 +593,13 @@ pub fn run_with<A: App + 'static>(
         sys::set_client_size(hwnd, want.0, want.1, (scale * 96.0).round() as u32);
     }
 
+    let prev = sys::subclass(hwnd, sub_proc);
+    SUB.with(|s| *s.borrow_mut() = Some((ctl.clone(), prev)));
     gui_core::set_clipboard(Box::new(WinClipboard(hwnd)));
+    gui_core::set_window_control(Box::new(WinCtl {
+        hwnd,
+        shared: ctl.clone(),
+    }));
     let (w, h) = window.client_size();
     let fail = |e: gui_render::GpuError| {
         // no console when started from Explorer: say it where the user will see it
@@ -432,12 +623,17 @@ pub fn run_with<A: App + 'static>(
         window_handle,
         (w.max(1) as u32, h.max(1) as u32),
         scale,
+        transparent,
     )
     .map_err(fail)?;
     *runtime.borrow_mut() = Some(created);
     if options.frameless {
         // from here on the client area is the whole window; WM_NCCALCSIZE / WM_SIZE follow
         sys::apply_frameless(hwnd, want.0, want.1);
+    }
+    ctl.apply(hwnd, Cmd::Dark(options.dark_mode));
+    if options.backdrop != Backdrop::Opaque {
+        ctl.apply(hwnd, Cmd::Backdrop(options.backdrop));
     }
     sys::invalidate(hwnd);
 

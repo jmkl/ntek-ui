@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::panic::Location;
 use std::rc::Rc;
 
-use gui_core::{Color, KeyEvent, NativeContent, Point, PointerEvent, WindowRole};
+use gui_core::{Color, Image, ImageFit, KeyEvent, NativeContent, Point, PointerEvent, WindowRole};
 use gui_style::{StyleRefinement, Styled};
 
 /// Event handlers. Key/char/wheel handlers return `None` to let the event bubble up.
@@ -120,6 +120,7 @@ pub struct Element<M> {
     pub(crate) overlays: Vec<Overlay<M>>,
     pub(crate) role: Option<WindowRole>,
     pub(crate) native: Option<NativeContent>,
+    pub(crate) image: Option<ImageSpec>,
     pub(crate) site: &'static Location<'static>,
 }
 
@@ -133,7 +134,43 @@ pub fn text<M>(s: impl Into<String>) -> Element<M> {
     Element::new(Kind::Text(s.into()), Location::caller())
 }
 
+/// An image element: sized to the image unless the style says otherwise.
+#[track_caller]
+pub fn image<M>(img: Image) -> Element<M> {
+    let (w, h) = (img.width as f32, img.height as f32);
+    let mut e = Element::new(Kind::Div, Location::caller()).w_px(w).h_px(h);
+    e.image = Some(ImageSpec {
+        image: img,
+        fit: ImageFit::Fill,
+        tint: Color::WHITE,
+    });
+    e
+}
+
+#[derive(Clone)]
+pub(crate) struct ImageSpec {
+    pub image: Image,
+    pub fit: ImageFit,
+    pub tint: Color,
+}
+
 impl<M> Element<M> {
+    /// How an `image` fills its box (default: stretch).
+    pub fn image_fit(mut self, fit: ImageFit) -> Self {
+        if let Some(i) = &mut self.image {
+            i.fit = fit;
+        }
+        self
+    }
+
+    /// Multiply the image by `c` (use alpha to fade it, a color to recolor white icons).
+    pub fn image_tint(mut self, c: Color) -> Self {
+        if let Some(i) = &mut self.image {
+            i.tint = c;
+        }
+        self
+    }
+
     fn new(kind: Kind, site: &'static Location<'static>) -> Self {
         Element {
             kind,
@@ -146,6 +183,7 @@ impl<M> Element<M> {
             overlays: Vec::new(),
             role: None,
             native: None,
+            image: None,
             site,
         }
     }
