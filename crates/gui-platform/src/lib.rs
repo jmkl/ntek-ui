@@ -78,6 +78,10 @@ impl CtlShared {
                 sys::set_dark_mode(hwnd, on);
             }
             Cmd::Backdrop(b) => {
+                diag::log(&format!(
+                    "backdrop {b:?}: before  {}",
+                    sys::geometry_report(hwnd)
+                ));
                 let ok = sys::set_backdrop(hwnd, b, self.frameless);
                 // the material's light/dark variant is read when it is applied
                 sys::set_dark_mode(hwnd, self.dark.get());
@@ -85,6 +89,13 @@ impl CtlShared {
                 self.backdrop.set(shown);
                 // translucent = clear to transparent so the material shows through
                 gui_core::set_translucent(shown != Backdrop::Opaque);
+                if shown != Backdrop::Opaque && !sys::is_zoomed(hwnd) {
+                    sys::nudge_size(hwnd);
+                }
+                diag::log(&format!(
+                    "backdrop {b:?}: after   {}",
+                    sys::geometry_report(hwnd)
+                ));
                 sys::invalidate(hwnd);
             }
         }
@@ -280,7 +291,10 @@ fn handle_frame<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) 
         // never let the system paint a caption over our client area (it would show up after
         // size / title changes)
         sys::WM_NCPAINT => Some(0),
-        sys::WM_NCACTIVATE => Some(sys::def_proc(hwnd, msg, wparam, -1)),
+        // Everything is drawn by us, so there is nothing for DefWindowProc to paint. Calling it
+        // makes DWM redraw its classic inactive frame (a light edge on the right / bottom under
+        // Mica / Acrylic). TRUE = proceed with the activation change.
+        sys::WM_NCACTIVATE => Some(1),
         sys::WM_SETTEXT => Some(sys::set_text_quiet(hwnd, wparam, lparam)),
         sys::WM_NCHITTEST => {
             let p = client_pos(lparam);
@@ -394,6 +408,9 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
                 let (w, h) = sys::lparam_size(lparam);
                 rt.set_maximized(wparam == sys::SIZE_MAXIMIZED);
                 rt.resize(w, h);
+                if gui_core::translucent() {
+                    sys::clear_window(hwnd); // newly exposed area starts transparent, not white
+                }
                 // Present a frame of the new size *now*. Waiting for WM_PAINT (low priority,
                 // behind the stream of WM_SIZE) lets the compositor stretch the old frame
                 // to the new size, which shows up as flicker while dragging an edge.
@@ -427,6 +444,16 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
         }
         sys::WM_PAINT => {
             sys::validate(hwnd);
+            // the surface must match the client area exactly; a composited (DirectComposition)
+            // surface doesn't stretch, so any drift shows as an unpainted strip along an edge
+            let (cw, ch) = sys::client_size(hwnd);
+            if cw > 0 && ch > 0 && (cw as u32, ch as u32) != rt.size() {
+                diag::log(&format!(
+                    "size drift: surface {:?} client {cw}x{ch}, resizing",
+                    rt.size()
+                ));
+                rt.resize(cw as u32, ch as u32);
+            }
             let t = std::time::Instant::now();
             rt.paint();
             if diag::flags().trace {
@@ -436,7 +463,15 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
                 ));
             }
         }
-        sys::WM_ERASEBKGND => return Some(1),
+        // Under a system backdrop the window's own bitmap must be black: DWM treats black as
+        // transparent there. Whatever else is in it (the class brush's white, from before the
+        // first frame or from a size change) shows up as a stale opaque block.
+        sys::WM_ERASEBKGND => {
+            if gui_core::translucent() {
+                sys::fill_black(wparam as *mut c_void, hwnd);
+            }
+            return Some(1);
+        }
         // over the client area the cursor is whatever the element under the pointer asks for;
         // resize borders and caption buttons keep the system's
         sys::WM_SETCURSOR if (lparam & 0xFFFF) == sys::HTCLIENT => {

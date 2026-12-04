@@ -563,6 +563,7 @@ struct MonitorInfo {
 
 #[link(name = "dwmapi")]
 unsafe extern "system" {
+    fn DwmGetWindowAttribute(hwnd: *mut c_void, attr: u32, value: *mut c_void, size: u32) -> i32;
     fn DwmSetWindowAttribute(hwnd: *mut c_void, attr: u32, value: *const c_void, size: u32) -> i32;
 }
 
@@ -699,6 +700,9 @@ pub enum WindowCmd {
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+const DWMWA_NCRENDERING_POLICY: u32 = 2;
+const DWMWA_BORDER_COLOR: u32 = 34;
+const DWMWA_CAPTION_COLOR: u32 = 35;
 
 pub const WM_SETTEXT: u32 = 0x000C;
 pub const WM_NCPAINT: u32 = 0x0085;
@@ -733,9 +737,93 @@ pub fn set_dark_mode(hwnd: *mut c_void, on: bool) {
     }
 }
 
-/// Select the DWM material behind the window. Returns false when the system rejects it
-/// (before Windows 11 22H2). Non-opaque materials extend the frame over the whole client area
-/// so they show wherever the window draws transparent pixels.
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn GetStockObject(index: i32) -> *mut c_void;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn FillRect(hdc: *mut c_void, rect: *const Rect, brush: *mut c_void) -> i32;
+    fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+    fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+}
+
+/// Paint the client area of `hdc` black (alpha 0 as far as DWM is concerned).
+pub fn fill_black(hdc: *mut c_void, hwnd: *mut c_void) {
+    const BLACK_BRUSH: i32 = 4;
+    if hdc.is_null() {
+        return;
+    }
+    let mut r = Rect::default();
+    unsafe {
+        GetClientRect(hwnd, &mut r);
+        FillRect(hdc, &r, GetStockObject(BLACK_BRUSH));
+    }
+}
+
+/// Black out the window's own bitmap (see `fill_black`).
+pub fn clear_window(hwnd: *mut c_void) {
+    unsafe {
+        let dc = GetDC(hwnd);
+        if !dc.is_null() {
+            fill_black(dc, hwnd);
+            ReleaseDC(hwnd, dc);
+        }
+    }
+}
+
+/// What DWM considers the visible frame (DWMWA_EXTENDED_FRAME_BOUNDS), screen coordinates.
+pub fn dwm_frame_bounds(hwnd: *mut c_void) -> Rect {
+    let mut r = Rect::default();
+    unsafe {
+        DwmGetWindowAttribute(hwnd, 9, &mut r as *mut Rect as *mut c_void, 16);
+    }
+    r
+}
+
+/// One line describing the window geometry, for the trace log.
+pub fn geometry_report(hwnd: *mut c_void) -> String {
+    let w = window_rect(hwnd);
+    let f = dwm_frame_bounds(hwnd);
+    let (cw, ch) = client_size(hwnd);
+    format!(
+        "window=({},{})-({},{}) = {}x{}  dwm_frame=({},{})-({},{}) = {}x{}  client={}x{}  dpi={}  zoomed={}",
+        w.left,
+        w.top,
+        w.right,
+        w.bottom,
+        w.right - w.left,
+        w.bottom - w.top,
+        f.left,
+        f.top,
+        f.right,
+        f.bottom,
+        f.right - f.left,
+        f.bottom - f.top,
+        cw,
+        ch,
+        GetDpiForWindowSafe(hwnd),
+        is_zoomed(hwnd)
+    )
+}
+
+/// Grow the window by one pixel and back. A user's drag-resize makes DWM recompute the
+/// backdrop region (an unpainted strip along the right / bottom edge disappears); changing the
+/// frame state alone doesn't, so do the same thing programmatically.
+pub fn nudge_size(hwnd: *mut c_void) {
+    let r = window_rect(hwnd);
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+    unsafe {
+        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w + 1, h + 1, flags);
+        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, w, h, flags);
+    }
+}
+
+/// Select the DWM system backdrop behind the window (Windows 11 22H2+). Non-opaque materials
+/// extend the frame over the whole client area so they show wherever the window's own bitmap
+/// is black / transparent. Returns false when the system rejects it.
 pub fn set_backdrop(hwnd: *mut c_void, b: gui_core::Backdrop, frameless: bool) -> bool {
     use gui_core::Backdrop as B;
     let kind: i32 = match b {
@@ -745,7 +833,6 @@ pub fn set_backdrop(hwnd: *mut c_void, b: gui_core::Backdrop, frameless: bool) -
         B::Tabbed => 4,
     };
     let margins = if b == B::Opaque {
-        // back to how the window was before: nothing, or the 1px shadow anchor
         Margins {
             left: 0,
             right: 0,
@@ -760,16 +847,44 @@ pub fn set_backdrop(hwnd: *mut c_void, b: gui_core::Backdrop, frameless: bool) -
             bottom: -1,
         }
     };
+    let ok;
     unsafe {
         DwmExtendFrameIntoClientArea(hwnd, &margins);
-        let ok = DwmSetWindowAttribute(
+        ok = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &kind as *const i32 as *const c_void,
             4,
         ) >= 0;
-        // make DWM recompute the frame now (what a resize does): without it the material can
-        // show stale until the next resize
+    }
+    // the system's 1px window border (accent colored, grey when inactive) would outline the
+    // see-through window; Windows 11 lets us switch it off
+    let border: u32 = if b == B::Opaque {
+        0xFFFF_FFFF // DWMWA_COLOR_DEFAULT
+    } else {
+        0xFFFF_FFFE // DWMWA_COLOR_NONE
+    };
+    unsafe {
+        for attr in [DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR] {
+            DwmSetWindowAttribute(hwnd, attr, &border as *const u32 as *const c_void, 4);
+        }
+    }
+    // keep DWM drawing the frame itself: with its non-client rendering off the window gets the
+    // classic "best performance" border instead
+    let policy: i32 = 2; // DWMNCRP_ENABLED
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &policy as *const i32 as *const c_void,
+            4,
+        );
+    }
+    if b != B::Opaque {
+        clear_window(hwnd);
+    }
+    unsafe {
+        // make DWM recompute the frame now (what a resize does)
         SetWindowPos(
             hwnd,
             std::ptr::null_mut(),
@@ -779,8 +894,8 @@ pub fn set_backdrop(hwnd: *mut c_void, b: gui_core::Backdrop, frameless: bool) -
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
-        ok
     }
+    ok
 }
 
 // ---------- subclassing ----------
