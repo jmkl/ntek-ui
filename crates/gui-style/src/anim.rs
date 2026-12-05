@@ -12,8 +12,8 @@
 //! assert!(breathe.sample(0.0).0.opacity == Some(1.0));
 //! ```
 //!
-//! Animatable: opacity, background, border color, text color (which also tints icons) and
-//! `rotate` (degrees; icons and images only). An animated property replaces the style's own
+//! Animatable: opacity, background, border color, text color (which also tints icons),
+//! `translate` (px, the whole subtree; visual only) and `rotate` (degrees; icons only). An animated property replaces the style's own
 //! value while the animation runs.
 
 use gui_core::Color;
@@ -64,6 +64,9 @@ pub struct Keyframe {
     pub border_color: Option<Color>,
     pub text_color: Option<Color>,
     pub rotate: Option<f32>,
+    /// shift in px (visual only: hit-testing and layout stay where they were)
+    pub dx: Option<f32>,
+    pub dy: Option<f32>,
 }
 
 impl Keyframe {
@@ -81,6 +84,12 @@ impl Keyframe {
     }
     pub fn text_color(mut self, c: Color) -> Self {
         self.text_color = Some(c);
+        self
+    }
+    /// Move the element (and everything inside it) by this many px.
+    pub fn translate(mut self, dx: f32, dy: f32) -> Self {
+        self.dx = Some(dx);
+        self.dy = Some(dy);
         self
     }
     /// Degrees, clockwise.
@@ -168,6 +177,20 @@ impl Animation {
             .from(|k| k.opacity(1.0))
             .to(|k| k.opacity(0.0))
     }
+    /// Fade in while sliding from `(dx, dy)` px away into place.
+    pub fn slide_in(dx: f32, dy: f32, ms: f32) -> Self {
+        Animation::new(ms)
+            .easing(Easing::EaseOut)
+            .from(|k| k.translate(dx, dy).opacity(0.0))
+            .to(|k| k.translate(0.0, 0.0).opacity(1.0))
+    }
+    /// Fade out while sliding `(dx, dy)` px away (use with `Element::exit`).
+    pub fn slide_out(dx: f32, dy: f32, ms: f32) -> Self {
+        Animation::new(ms)
+            .easing(Easing::EaseIn)
+            .from(|k| k.translate(0.0, 0.0).opacity(1.0))
+            .to(|k| k.translate(dx, dy).opacity(0.0))
+    }
     /// Endless hard on/off (a caret).
     pub fn blink(ms: f32) -> Self {
         Animation::new(ms)
@@ -226,6 +249,8 @@ impl Animation {
         Keyframe {
             opacity: pick(&self.frames, |k| k.opacity, p, ease, f),
             rotate: pick(&self.frames, |k| k.rotate, p, ease, f),
+            dx: pick(&self.frames, |k| k.dx, p, ease, f),
+            dy: pick(&self.frames, |k| k.dy, p, ease, f),
             bg: pick(&self.frames, |k| k.bg, p, ease, c),
             border_color: pick(&self.frames, |k| k.border_color, p, ease, c),
             text_color: pick(&self.frames, |k| k.text_color, p, ease, c),
@@ -300,6 +325,17 @@ mod tests {
             .from(|k| k.bg(Color::TRANSPARENT))
             .to(|k| k.bg(red));
         assert_eq!(b.sample(100.0).0.bg, Some(red));
+    }
+
+    #[test]
+    fn slide_presets_move_and_fade() {
+        let a = Animation::slide_in(0.0, 20.0, 100.0);
+        let (s0, _) = a.sample(0.0);
+        assert_eq!((s0.dy, s0.opacity), (Some(20.0), Some(0.0)));
+        let (s1, done) = a.sample(100.0);
+        assert_eq!((s1.dy, s1.opacity, done), (Some(0.0), Some(1.0), true));
+        let o = Animation::slide_out(-30.0, 0.0, 100.0).sample(100.0).0;
+        assert_eq!((o.dx, o.opacity), (Some(-30.0), Some(0.0)));
     }
 
     #[test]

@@ -494,6 +494,8 @@ pub fn menu<M>(width: f32, items: Vec<Element<M>>) -> Element<M> {
         .border(1.0)
         .border_color(t::border_hi())
         .shadow(0.0, 6.0, 18.0, t::shadow())
+        .enter(Animation::fade_in(110.0))
+        .exit(Animation::fade_out(90.0))
         .children(items)
 }
 
@@ -515,6 +517,8 @@ pub fn dialog<M: Clone + 'static>(
         .border(1.0)
         .border_color(t::border_hi())
         .shadow(0.0, 12.0, 32.0, t::shadow())
+        .enter(Animation::slide_in(0.0, 10.0, 160.0))
+        .exit(Animation::slide_out(0.0, 10.0, 120.0))
         .child(subheading(title))
         .child(body)
         .child(div().flex_row().justify_end().gap(2.0).children(actions));

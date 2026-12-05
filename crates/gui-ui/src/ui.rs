@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gui_core::{
-    Color, CursorIcon, DrawCmd, Event, ImageFit, Key, KeyEvent, Modifiers, MouseButton,
+    Color, Corners, CursorIcon, DrawCmd, Event, ImageFit, Key, KeyEvent, Modifiers, MouseButton,
     NativeContent, NativeView, Point, PointerEvent, Rect, TextMeasure, WindowRole,
 };
 use gui_style::{
@@ -72,6 +72,8 @@ struct Node<M> {
     style: StyleRefinement,
     handlers: Handlers<M>,
     focus_flag: bool,
+    autofocus: bool,
+    focus_name: Option<String>,
     /// effective: own flag or any ancestor's
     disabled: bool,
     taffy: NodeId,
@@ -84,6 +86,7 @@ struct Node<M> {
     image: Option<ImageSpec>,
     icon: Option<IconSpec>,
     anim: Option<Animation>,
+    exit: Option<Animation>,
     /// extent of the children relative to `rect`'s origin (incl. far padding); the scrollable size
     content: (f32, f32),
     /// text nodes: the lines chosen at the final width, and the line height
@@ -349,12 +352,15 @@ fn build<M>(
         children,
         handlers,
         focus_flag,
+        autofocus,
+        focus_name,
         overlays,
         role,
         native,
         image,
         icon,
         anim,
+        exit,
         ..
     } = el;
     for overlay in overlays {
@@ -413,6 +419,8 @@ fn build<M>(
         style,
         handlers,
         focus_flag,
+        autofocus,
+        focus_name,
         disabled,
         taffy,
         rect: Rect::default(),
@@ -422,11 +430,32 @@ fn build<M>(
         image,
         icon,
         anim,
+        exit,
         content: (0.0, 0.0),
         lines: Vec::new(),
         line_h: 0.0,
         contain_wheel,
         children,
+    }
+}
+
+thread_local! {
+    static FOCUS_REQUEST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Move keyboard focus to the element named `name` (`.focus_name(name)`) once the next view is
+/// built: call it from `update`. Does nothing if no focusable element has that name.
+pub fn set_focus(name: impl Into<String>) {
+    FOCUS_REQUEST.with(|r| *r.borrow_mut() = Some(name.into()));
+}
+
+/// (key, autofocus, name) of every node, in tree order.
+fn focus_hints<M>(node: &Node<M>, out: &mut Vec<(NodeKey, bool, Option<String>)>) {
+    if node.autofocus || node.focus_name.is_some() {
+        out.push((node.key, node.autofocus, node.focus_name.clone()));
+    }
+    for c in &node.children {
+        focus_hints(c, out);
     }
 }
 
@@ -789,7 +818,7 @@ struct Visual {
     bg: Color,
     border_color: Color,
     text_color: Color,
-    radius: f32,
+    radius: Corners,
     border_width: f32,
     opacity: f32,
     shadow: Shadow,
@@ -810,7 +839,7 @@ impl Visual {
             bg: s.bg.unwrap_or(Color::TRANSPARENT),
             border_color: s.border_color.unwrap_or(Color::TRANSPARENT),
             text_color: s.text_color.unwrap_or(DEFAULT_TEXT_COLOR),
-            radius: s.radius.unwrap_or(0.0),
+            radius: s.radius.unwrap_or(Corners::ZERO),
             border_width: s.border_width.unwrap_or(0.0),
             opacity: s.opacity.unwrap_or(1.0),
             shadow: s.shadow.unwrap_or(NO_SHADOW),
@@ -824,7 +853,7 @@ impl Visual {
             bg: a.bg.lerp(b.bg, t),
             border_color: a.border_color.lerp(b.border_color, t),
             text_color: a.text_color.lerp(b.text_color, t),
-            radius: f(a.radius, b.radius),
+            radius: a.radius.lerp(b.radius, t),
             border_width: f(a.border_width, b.border_width),
             opacity: f(a.opacity, b.opacity),
             shadow: Shadow {
@@ -879,6 +908,15 @@ struct PaintCx<'a> {
     in_focus: bool,
     anims: &'a mut HashMap<NodeKey, NodeAnim>,
     keyframes: &'a mut HashMap<NodeKey, (Animation, Instant)>,
+    /// nodes with an `exit` animation painted this frame, with what they drew
+    exit_now: &'a mut HashMap<NodeKey, ExitCapture>,
+    /// parents of last frame's exit nodes; those painted this frame go into `alive`
+    watch: &'a HashSet<NodeKey>,
+    alive: &'a mut HashSet<NodeKey>,
+    /// the node being painted is a child of this one
+    parent: NodeKey,
+    /// the intersection of the clips enclosing the node being painted
+    clip: Option<Rect>,
     seen: &'a mut HashSet<NodeKey>,
     scroll: &'a HashMap<NodeKey, ScrollState>,
     /// sum of ancestors' scroll offsets
@@ -946,6 +984,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     };
     // keyframe animation on top: animated properties replace the style's
     let mut spin = 0.0;
+    let mut shift = (0.0f32, 0.0f32);
     if let Some(a) = &node.anim {
         let now = cx.now;
         cx.seen.insert(node.key);
@@ -965,6 +1004,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         v.border_color = s.border_color.unwrap_or(v.border_color);
         v.text_color = s.text_color.unwrap_or(v.text_color);
         spin = s.rotate.unwrap_or(0.0);
+        shift = (s.dx.unwrap_or(0.0), s.dy.unwrap_or(0.0));
     }
 
     let prev_alpha = cx.alpha;
@@ -978,6 +1018,22 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         return;
     }
     cx.alpha = alpha;
+    if cx.watch.contains(&node.key) {
+        cx.alive.insert(node.key);
+    }
+    // an animated translation moves this node and everything in it
+    let entry_offset = cx.offset;
+    let rect = if shift != (0.0, 0.0) {
+        cx.offset = (cx.offset.0 - shift.0, cx.offset.1 - shift.1);
+        Rect {
+            x: rect.x + shift.0,
+            y: rect.y + shift.1,
+            ..rect
+        }
+    } else {
+        rect
+    };
+    let captured_from = cx.out.len();
 
     if v.shadow.color.a > 0.0 {
         let sp = v.shadow.spread;
@@ -989,7 +1045,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
                 h: (rect.h + 2.0 * sp).max(0.0),
             },
             color: v.shadow.color.mul_alpha(alpha),
-            radius: (v.radius + sp).max(0.0),
+            radius: (v.radius.max() + sp).max(0.0),
             blur: v.shadow.blur,
         });
     }
@@ -1034,7 +1090,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
                     .or(cx.text_color)
                     .unwrap_or(v.text_color)
                     .mul_alpha(alpha),
-                radius: 0.0,
+                radius: Corners::ZERO,
             });
         }
     }
@@ -1052,7 +1108,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
             image: img.image.clone(),
             tint: img.tint.mul_alpha(alpha),
             // a rounded box rounds its image too (not for Cover crops: the clip is rectangular)
-            radius: if crop { 0.0 } else { v.radius },
+            radius: if crop { Corners::ZERO } else { v.radius },
         });
         if crop {
             cx.out.push(DrawCmd::PopClip);
@@ -1084,9 +1140,15 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     }
 
     let clips = node.clips();
+    let prev_clip = cx.clip;
     if clips {
         cx.out.push(DrawCmd::PushClip(rect));
+        cx.clip = Some(match prev_clip {
+            Some(c) => intersect(c, rect),
+            None => rect,
+        });
     }
+    let prev_parent = std::mem::replace(&mut cx.parent, node.key);
     let prev = cx.offset;
     let s = scroll_of(cx.scroll, node.key);
     cx.offset = (prev.0 + s.0, prev.1 + s.1);
@@ -1096,12 +1158,92 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     }
     cx.in_focus = prev_focus;
     cx.offset = prev;
+    cx.parent = prev_parent;
     if clips {
         paint_scrollbars(node, rect, s, alpha, cx.out);
         cx.out.push(DrawCmd::PopClip);
     }
+    cx.clip = prev_clip;
+    if let Some(exit) = &node.exit {
+        // remember the picture: if the node leaves the view, this is what fades out
+        cx.exit_now.insert(
+            node.key,
+            ExitCapture {
+                cmds: cx.out[captured_from..].to_vec(),
+                exit: exit.clone(),
+                parent: cx.parent,
+                clip: prev_clip,
+            },
+        );
+    }
+    cx.offset = entry_offset;
     cx.alpha = prev_alpha;
     cx.text_color = prev_text;
+}
+
+/// What a node with an exit animation drew last frame.
+struct ExitCapture {
+    cmds: Vec<DrawCmd>,
+    exit: Animation,
+    /// the node it was painted under (`NodeKey::ROOT` for roots of the tree and overlays)
+    parent: NodeKey,
+    /// the enclosing clip
+    clip: Option<Rect>,
+}
+
+/// A removed node still on its way out.
+struct Ghost {
+    cap: ExitCapture,
+    start: Instant,
+}
+
+/// Apply an exit animation's opacity (`k`) and shift to a captured picture.
+fn shade(cmds: &mut [DrawCmd], k: f32, dx: f32, dy: f32) {
+    let mv = |r: &mut Rect| {
+        r.x += dx;
+        r.y += dy;
+    };
+    for c in cmds {
+        match c {
+            DrawCmd::Rect {
+                rect,
+                color,
+                border_color,
+                ..
+            } => {
+                mv(rect);
+                *color = color.mul_alpha(k);
+                *border_color = border_color.mul_alpha(k);
+            }
+            DrawCmd::Gradient {
+                rect,
+                from,
+                to,
+                border_color,
+                ..
+            } => {
+                mv(rect);
+                *from = from.mul_alpha(k);
+                *to = to.mul_alpha(k);
+                *border_color = border_color.mul_alpha(k);
+            }
+            DrawCmd::Shadow { rect, color, .. } => {
+                mv(rect);
+                *color = color.mul_alpha(k);
+            }
+            DrawCmd::Image { rect, tint, .. } => {
+                mv(rect);
+                *tint = tint.mul_alpha(k);
+            }
+            DrawCmd::Text { pos, color, .. } => {
+                pos.x += dx;
+                pos.y += dy;
+                *color = color.mul_alpha(k);
+            }
+            DrawCmd::PushClip(r) => mv(r),
+            DrawCmd::PopClip => {}
+        }
+    }
 }
 
 /// Thin overlay indicators (not draggable yet). `rect` is the node's on-screen rect.
@@ -1118,7 +1260,7 @@ fn paint_scrollbars<M>(
         out.push(DrawCmd::Rect {
             rect: r,
             color,
-            radius: SCROLLBAR_W / 2.0,
+            radius: Corners::all(SCROLLBAR_W / 2.0),
             border_width: 0.0,
             border_color: Color::TRANSPARENT,
         });
@@ -1164,6 +1306,8 @@ pub struct Ui<A: App> {
     active: HashSet<NodeKey>,
     pressed: Option<NodeKey>,
     focused: Option<NodeKey>,
+    /// nodes with `autofocus` in the last build: only newcomers take focus
+    autofocus_seen: HashSet<NodeKey>,
     /// element that receives drag/up events until the button is released
     capture: Option<Capture>,
     /// top modal overlay (its root key) and where focus goes when it closes
@@ -1173,6 +1317,10 @@ pub struct Ui<A: App> {
     last_click: Option<LastClick>,
     anims: HashMap<NodeKey, NodeAnim>,
     keyframes: HashMap<NodeKey, (Animation, Instant)>,
+    /// exit-animation nodes painted last frame, and the parents to watch for this frame
+    exit_prev: HashMap<NodeKey, ExitCapture>,
+    exit_watch: HashSet<NodeKey>,
+    ghosts: HashMap<NodeKey, Ghost>,
     scroll: HashMap<NodeKey, ScrollState>,
     last_paint: Option<Instant>,
 }
@@ -1207,6 +1355,7 @@ impl<A: App> Ui<A> {
             active: HashSet::new(),
             pressed: None,
             focused: None,
+            autofocus_seen: HashSet::new(),
             capture: None,
             modal_key: None,
             maximized: false,
@@ -1214,6 +1363,9 @@ impl<A: App> Ui<A> {
             last_click: None,
             anims: HashMap::new(),
             keyframes: HashMap::new(),
+            exit_prev: HashMap::new(),
+            exit_watch: HashSet::new(),
+            ghosts: HashMap::new(),
             scroll: HashMap::new(),
             last_paint: None,
         }
@@ -1827,6 +1979,32 @@ impl<A: App> Ui<A> {
                 }
                 self.modal_key = modal;
             }
+            // autofocus: what appeared (or just turned it on) since the last build takes focus;
+            // then an explicit `set_focus(name)`
+            let mut hints = Vec::new();
+            focus_hints(&r.node, &mut hints);
+            for l in &r.overlays {
+                focus_hints(&l.node, &mut hints);
+            }
+            let wants = |h: &&(NodeKey, bool, Option<String>)| r.focus_order.contains(&h.0);
+            if let Some(h) = hints
+                .iter()
+                .rev()
+                .filter(wants)
+                .find(|h| h.1 && !self.autofocus_seen.contains(&h.0))
+            {
+                self.focused = Some(h.0);
+            }
+            self.autofocus_seen = hints.iter().filter(|h| h.1).map(|h| h.0).collect();
+            if let Some(name) = FOCUS_REQUEST.with(|q| q.borrow_mut().take()) {
+                if let Some(h) = hints
+                    .iter()
+                    .filter(wants)
+                    .find(|h| h.2.as_deref() == Some(name.as_str()))
+                {
+                    self.focused = Some(h.0);
+                }
+            }
             // focus must point at a node that still exists and is still focusable
             if let Some(f) = self.focused {
                 if !r.focus_order.contains(&f) {
@@ -1867,6 +2045,9 @@ impl<A: App> Ui<A> {
 
         let mut out = Vec::new();
         let mut seen = HashSet::new();
+        let mut exit_now: HashMap<NodeKey, ExitCapture> = HashMap::new();
+        let mut alive: HashSet<NodeKey> = HashSet::new();
+        alive.insert(NodeKey::ROOT);
         let mut cx = PaintCx {
             now,
             hover: &self.hover,
@@ -1875,6 +2056,11 @@ impl<A: App> Ui<A> {
             in_focus: false,
             anims: &mut self.anims,
             keyframes: &mut self.keyframes,
+            exit_now: &mut exit_now,
+            watch: &self.exit_watch,
+            alive: &mut alive,
+            parent: NodeKey::ROOT,
+            clip: None,
             seen: &mut seen,
             scroll: &self.scroll,
             offset: (0.0, 0.0),
@@ -1896,7 +2082,7 @@ impl<A: App> Ui<A> {
                         h,
                     },
                     color,
-                    radius: 0.0,
+                    radius: Corners::ZERO,
                     border_width: 0.0,
                     border_color: Color::TRANSPARENT,
                 });
@@ -1906,7 +2092,43 @@ impl<A: App> Ui<A> {
             paint_node(&l.node, &mut cx);
         }
         cx.offset = (0.0, 0.0);
-        let animating = cx.animating || scrolling;
+        let mut animating = cx.animating || scrolling;
+        drop(cx);
+
+        // nodes with an exit animation that were on screen last frame and are not now (and
+        // whose parent still is) start fading out; ones that came back stop
+        for (k, cap) in std::mem::take(&mut self.exit_prev) {
+            if !exit_now.contains_key(&k) && alive.contains(&cap.parent) {
+                self.ghosts.entry(k).or_insert(Ghost { cap, start: now });
+            }
+        }
+        self.ghosts.retain(|k, _| !exit_now.contains_key(k));
+        self.exit_watch = exit_now.values().map(|c| c.parent).collect();
+        self.exit_prev = exit_now;
+        self.ghosts.retain(|_, g| {
+            let ms = (now - g.start).as_secs_f32() * 1000.0;
+            let (s, done) = g.cap.exit.sample(ms);
+            // an exit that loops would never leave: it runs one cycle
+            if done || ms >= g.cap.exit.delay_ms + g.cap.exit.duration_ms {
+                return false;
+            }
+            let mut cmds = g.cap.cmds.clone();
+            shade(
+                &mut cmds,
+                s.opacity.unwrap_or(1.0),
+                s.dx.unwrap_or(0.0),
+                s.dy.unwrap_or(0.0),
+            );
+            if let Some(c) = g.cap.clip {
+                out.push(DrawCmd::PushClip(c));
+            }
+            out.extend(cmds);
+            if g.cap.clip.is_some() {
+                out.push(DrawCmd::PopClip);
+            }
+            animating = true;
+            true
+        });
         self.anims.retain(|k, _| seen.contains(k));
         self.keyframes.retain(|k, _| seen.contains(k));
 

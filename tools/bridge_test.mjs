@@ -86,7 +86,6 @@ function page(file, { origin = 'null', top = true } = {}) {
   assert.equal(p.win.APP, 'x');
   assert.equal(p.win.SECOND, 2, 'a failing script does not stop the next');
   assert.ok(p.errors.some((e) => e.includes('initialization script failed')));
-  assert.equal(p.win.listeners.contextmenu.length, 1, 'context menu hook installed');
 }
 
 // --- origin gating

@@ -46,6 +46,15 @@ pub enum WebEvent {
     },
     /// The page called `window.ipc.emit(name, payload)`. `payload` is JSON text.
     Event { name: String, payload: String },
+    /// A security rule stopped something: `what` is `"navigation"`, `"message"`, `"permission"`
+    /// or `"download"`, `uri` the page or target involved.
+    Blocked { what: String, uri: String },
+    /// The page asked for a new window (`window.open`, `target=_blank`); none was opened. Open
+    /// the link yourself if you want it.
+    NewWindow(String),
+    /// The browser process behind the page failed (`kind` is a debug name). A renderer crash
+    /// can be recovered with `reload()`.
+    Crashed(String),
     /// Result of `execute_script`: the JSON text of the value, or the error text.
     ScriptResult {
         id: u32,
@@ -127,16 +136,128 @@ pub const BRIDGE_JS: &str = r#"(() => {
   });
 })();"#;
 
-/// What a named web view is created with. Fixed for the life of the view.
+/// What a web view is created with (settings are fixed for the life of the view).
+///
+/// The defaults are the locked-down ones: dev tools only in debug builds, no host objects,
+/// pages cannot ask for permissions (camera, location, ...), start downloads or open windows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WebOptions {
-    /// Run in every page after `window.ipc` exists and before the page's own scripts.
+    /// Run in every page after `window.ipc` exists and before the page's own scripts (named
+    /// views).
     pub scripts: Vec<String>,
     /// Origins (`"https://app.example"`; a `data:` page is `"null"`) whose pages get
-    /// `window.ipc`, frames included. Empty: every top-level page, no iframes.
+    /// `window.ipc` and may message the app, frames included. Empty: only the page the view
+    /// shows (same origin as the top-level document), never other frames. Named views.
     pub allowed_origins: Vec<String>,
-    /// Hide the browser's right-click menu (it has "Inspect", "Back", ...).
+    /// Navigations to other origins are cancelled (`WebEvent::Blocked`). Empty: any. The
+    /// origin of the view's URL, and of what `WebController::navigate` / a changed URL asks
+    /// for, is always allowed.
+    pub allowed_navigation: Vec<String>,
+    /// `None`: dev tools (F12, "Inspect") in debug builds only.
+    pub dev_tools: Option<bool>,
+    /// Hide the browser's right-click menu.
     pub no_context_menu: bool,
+    /// Let the page's permission requests (camera, microphone, location, clipboard, ...)
+    /// through to the browser's own prompt. Otherwise they are denied (`WebEvent::Blocked`).
+    pub allow_permissions: bool,
+    /// Let pages download files. Otherwise downloads are cancelled (`WebEvent::Blocked`).
+    pub allow_downloads: bool,
+    /// Let pages open browser windows. Otherwise `WebEvent::NewWindow(uri)` and nothing opens.
+    pub allow_new_windows: bool,
+    pub user_agent: Option<String>,
+}
+
+// ---- origins and the rules that use them
+
+/// The origin of a URL as `location.origin` reports it: `scheme://host[:port]` lower-cased with
+/// default ports dropped; `"null"` for URLs that have none (`data:`, `about:`, `blob:`, `file:`).
+pub fn origin_of(url: &str) -> String {
+    let url = url.trim();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "null".into();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp") {
+        return "null".into();
+    }
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = auth
+        .rsplit_once('@')
+        .map_or(auth, |(_, h)| h)
+        .to_ascii_lowercase();
+    let (host, port) = match host.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') || h.contains(']') => {
+            (h.to_string(), Some(p.to_string()))
+        }
+        _ => (host, None),
+    };
+    let default = match scheme.as_str() {
+        "http" | "ws" => "80",
+        "https" | "wss" => "443",
+        _ => "21",
+    };
+    match port {
+        Some(p) if p != default && !p.is_empty() => format!("{scheme}://{host}:{p}"),
+        _ => format!("{scheme}://{host}"),
+    }
+}
+
+/// The security decisions of one web view, shared by the backend's event handlers.
+#[derive(Clone, Debug, Default)]
+pub struct WebGuard {
+    allowed_origins: Vec<String>,
+    allowed_navigation: Vec<String>,
+    /// origins the application itself navigated to
+    trusted: Vec<String>,
+    /// the top-level document's URL
+    top: String,
+}
+
+impl WebGuard {
+    pub fn new(o: &WebOptions, initial_url: &str) -> WebGuard {
+        let norm = |l: &[String]| {
+            l.iter()
+                .map(|x| x.trim_end_matches('/').to_ascii_lowercase())
+                .collect()
+        };
+        let mut g = WebGuard {
+            allowed_origins: norm(&o.allowed_origins),
+            allowed_navigation: norm(&o.allowed_navigation),
+            ..Default::default()
+        };
+        g.trust(initial_url);
+        g
+    }
+
+    /// The application navigates to `url` itself: its origin is allowed from now on.
+    pub fn trust(&mut self, url: &str) {
+        let o = origin_of(url);
+        if !self.trusted.contains(&o) {
+            self.trusted.push(o);
+        }
+    }
+
+    pub fn navigation_allowed(&self, uri: &str) -> bool {
+        if self.allowed_navigation.is_empty() {
+            return true;
+        }
+        let o = origin_of(uri);
+        self.trusted.contains(&o) || self.allowed_navigation.contains(&o)
+    }
+
+    /// A top-level navigation to `uri` went ahead.
+    pub fn navigated(&mut self, uri: &str) {
+        self.top = uri.to_string();
+    }
+
+    /// May a message from the document at `source` reach the application?
+    pub fn message_allowed(&self, source: &str) -> bool {
+        let o = origin_of(source);
+        if !self.allowed_origins.is_empty() {
+            return self.allowed_origins.contains(&o);
+        }
+        self.top.is_empty() || o == origin_of(&self.top)
+    }
 }
 
 /// The script registered for a named view: the bridge (restricted to the allowed origins),
@@ -152,9 +273,6 @@ pub fn init_script_source(o: &WebOptions) -> String {
             .join(",")
     );
     let mut s = BRIDGE_JS.replacen("/*ORIGINS*/[]", &origins, 1);
-    if o.no_context_menu {
-        s.push_str("\naddEventListener('contextmenu', (e) => e.preventDefault(), true);");
-    }
     for js in &o.scripts {
         s.push_str("\ntry { (0, eval)(");
         s.push_str(&json_string(js));
@@ -243,8 +361,15 @@ pub enum WebCmd {
     Back,
     Forward,
     Zoom(f64),
-    Script { id: u32, js: String },
+    Script {
+        id: u32,
+        js: String,
+    },
     Post(String),
+    /// DevTools window (when `WebOptions::dev_tools` allows it)
+    OpenDevTools,
+    ClearCookies,
+    Stop,
 }
 
 /// What the backend currently knows about a web view.
@@ -326,6 +451,19 @@ impl WebController {
     }
     /// Send text to the page: `window.ipc.onmessage` gets it. For structured data send JSON
     /// text and `JSON.parse` it there.
+    /// Open the browser's developer tools window (needs `dev_tools`: on by default in debug
+    /// builds only).
+    pub fn open_dev_tools(&self) {
+        self.send(WebCmd::OpenDevTools)
+    }
+    /// Delete every cookie of the view's profile.
+    pub fn clear_cookies(&self) {
+        self.send(WebCmd::ClearCookies)
+    }
+    /// Stop the current navigation.
+    pub fn stop(&self) {
+        self.send(WebCmd::Stop)
+    }
     pub fn post_message(&self, text: impl AsRef<str>) {
         self.send(WebCmd::Post(frame(&["m", text.as_ref()])))
     }
@@ -442,6 +580,65 @@ mod tests {
     }
 
     #[test]
+    fn origins_are_normalized_like_location_origin() {
+        assert_eq!(
+            origin_of("https://App.Example/a/b?q#h"),
+            "https://app.example"
+        );
+        assert_eq!(origin_of("https://app.example:443/"), "https://app.example");
+        assert_eq!(
+            origin_of("http://localhost:8080/x"),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            origin_of("http://user:pw@host.test:80/"),
+            "http://host.test"
+        );
+        assert_eq!(origin_of("data:text/html,hi"), "null");
+        assert_eq!(origin_of("about:blank"), "null");
+        assert_eq!(origin_of("file:///c:/x.html"), "null");
+        assert_eq!(origin_of("garbage"), "null");
+        assert_eq!(origin_of("http://[::1]:3000/"), "http://[::1]:3000");
+    }
+
+    #[test]
+    fn the_guard_limits_navigation_and_message_sources() {
+        let opts = WebOptions {
+            allowed_navigation: vec!["https://docs.example/".into()],
+            ..Default::default()
+        };
+        let mut g = WebGuard::new(&opts, "https://app.example/index.html");
+        assert!(
+            g.navigation_allowed("https://app.example/other"),
+            "the view's own origin"
+        );
+        assert!(g.navigation_allowed("https://docs.example/x"));
+        assert!(!g.navigation_allowed("https://evil.example/"));
+        assert!(!g.navigation_allowed("data:text/html,x"));
+        g.trust("https://later.example/page"); // the app navigated there on purpose
+        assert!(g.navigation_allowed("https://later.example/else"));
+
+        // no list: everything goes
+        let open = WebGuard::new(&WebOptions::default(), "https://a.test/");
+        assert!(open.navigation_allowed("https://anything.test/"));
+
+        // messages: by default only from the top-level document's origin
+        g.navigated("https://app.example/index.html");
+        assert!(g.message_allowed("https://app.example/other.html"));
+        assert!(!g.message_allowed("https://evil.example/frame.html"));
+        // an allow-list replaces that rule
+        let pinned = WebGuard::new(
+            &WebOptions {
+                allowed_origins: vec!["https://api.example".into()],
+                ..Default::default()
+            },
+            "https://app.example/",
+        );
+        assert!(pinned.message_allowed("https://api.example/x"));
+        assert!(!pinned.message_allowed("https://app.example/"));
+    }
+
+    #[test]
     fn json_strings_are_escaped_and_scripts_wrapped() {
         assert_eq!(json_string("a\"b\\c\n"), r#""a\"b\\c\n""#);
         assert_eq!(json_string("\u{1}\u{2028}"), "\"\\u0001\\u2028\"");
@@ -492,8 +689,10 @@ mod tests {
             return;
         };
         let open = WebOptions {
-            scripts: vec!["window.APP = 'x'; throw new Error('boom')".into(), "window.SECOND = 2".into()],
-            no_context_menu: true,
+            scripts: vec![
+                "window.APP = 'x'; throw new Error('boom')".into(),
+                "window.SECOND = 2".into(),
+            ],
             ..Default::default()
         };
         let pinned = WebOptions {

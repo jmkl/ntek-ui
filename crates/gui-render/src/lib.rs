@@ -24,11 +24,14 @@ struct Instance {
     color2: [f32; 4],
     /// x = mode (0 rect, 1 gradient, 2 shadow); gradient: yz = direction; shadow: y = blur px
     params: [f32; 4],
+    /// corner radii (top-left, top-right, bottom-right, bottom-left) of rects, gradients
+    /// and images; shadows use `radius`
+    radii: [f32; 4],
 }
 
-const INSTANCE_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+const INSTANCE_ATTRS: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
     0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32, 5 => Float32,
-    6 => Float32x4, 7 => Float32x4
+    6 => Float32x4, 7 => Float32x4, 8 => Float32x4
 ];
 
 fn c4(c: &Color) -> [f32; 4] {
@@ -640,10 +643,11 @@ impl Gpu {
                         size: [w, h],
                         color: c4(color),
                         border_color: c4(border_color),
-                        radius: *radius * scale,
+                        radius: radius.max() * scale,
                         border_width: dev_border(*border_width, scale),
                         color2: [0.0; 4],
                         params: [0.0; 4],
+                        radii: radius.scale(scale).to_array(),
                     });
                 }
                 DrawCmd::Gradient {
@@ -661,10 +665,11 @@ impl Gpu {
                         size: [w, h],
                         color: c4(from),
                         border_color: c4(border_color),
-                        radius: *radius * scale,
+                        radius: radius.max() * scale,
                         border_width: dev_border(*border_width, scale),
                         color2: c4(to),
                         params: [1.0, dir[0], dir[1], 0.0],
+                        radii: radius.scale(scale).to_array(),
                     });
                 }
                 DrawCmd::Shadow {
@@ -686,6 +691,7 @@ impl Gpu {
                         border_width: 0.0,
                         color2: [g, g, w, h],
                         params: [2.0, blur_px, 0.0, 0.0],
+                        radii: [0.0; 4],
                     });
                 }
                 DrawCmd::Image {
@@ -703,10 +709,11 @@ impl Gpu {
                         size: [w, h],
                         color: c4(tint),
                         border_color: [0.0; 4],
-                        radius: *radius * scale,
+                        radius: radius.max() * scale,
                         border_width: 0.0,
                         color2: [0.0; 4],
                         params: [0.0; 4],
+                        radii: radius.scale(scale).to_array(),
                     });
                     batches.push(Batch {
                         clip,
@@ -751,6 +758,7 @@ impl Gpu {
                             border_width: 0.0,
                             color2: [0.0; 4],
                             params: [0.0; 4],
+                            radii: [0.0; 4],
                         });
                         batches.push(Batch {
                             clip,

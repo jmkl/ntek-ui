@@ -77,6 +77,11 @@ impl App for Demo {
             Msg::Web(WebEvent::Event { name, payload }) => {
                 self.log.push(format!("event {name}: {payload}"))
             }
+            Msg::Web(WebEvent::Blocked { what, uri }) => {
+                self.log.push(format!("blocked {what}: {uri}"))
+            }
+            Msg::Web(WebEvent::NewWindow(uri)) => self.log.push(format!("new window: {uri}")),
+            Msg::Web(WebEvent::Crashed(kind)) => self.log.push(format!("crashed: {kind}")),
             Msg::Web(WebEvent::Ready) => self.log.push("page ready".into()),
             Msg::Web(WebEvent::Message(text)) => self.log.push(format!("page said: {text}")),
             Msg::Web(WebEvent::ScriptResult { id, result }) => {
@@ -120,6 +125,9 @@ impl App for Demo {
                     // only this origin (a data: page is "null") gets window.ipc; no iframes
                     .web_allow_origin("null")
                     .web_no_context_menu()
+                    // pages may only navigate within this origin; dev tools stay available
+                    .web_allow_navigation("null")
+                    .web_dev_tools(true)
                     .w_full()
                     .flex_1(),
             )

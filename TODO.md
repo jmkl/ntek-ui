@@ -20,7 +20,9 @@
 [x] SVG icons: `gui::icon_svg(include_str!(..))`, `ui::icon(..)`, tinted by text color, `register_icon`/`icon_named` bundle, `w::icon_button`, `w::spinner` (lucide-style subset: path/rect/circle/line/poly*, strokes, dashes; no transforms/gradients)
 [x] Animation API: `.animate(Animation::spin|pulse|blink|fade_in|new(ms).from(..).to(..))` (opacity, bg, border, text color, icon rotate)
 [ ] icons: rasterize at the real device scale (now fixed 2x), transforms/`<use>`, gradient alpha ramps
-[ ] animation: translate/scale transforms, spring easing, animate layout props, start/stop control from Rust
+[x] enter/exit animations for shown/hidden elements (`.enter(..)`, `.exit(..)`, `Animation::slide_in/slide_out`; translate is visual only; dialogs and menus use them)
+[ ] animation: scale transforms, exit that holds layout space, animate layout (height collapse)
+[ ] (was) animation: translate/scale transforms, spring easing, animate layout props, start/stop control from Rust
 [x] color_name (base on daisyui): `theme::color::*()`, `ColorName`, `ButtonKind::Tonal(ColorName)`
     - primary
     - primary-content
@@ -42,3 +44,6 @@
     - warning-content
     - error
     - error-content
+
+- [x] frameless window system shadow: `window().set_undecorated_shadow(bool)`, `WindowOptions::no_shadow`, re-asserted on activate/restore/composition change
+- [x] `TextInput::autofocus(bool)` / `gui::set_focus(name)`; `p()/m()/rounded()` accept `n`, `equal(n)`, tuples

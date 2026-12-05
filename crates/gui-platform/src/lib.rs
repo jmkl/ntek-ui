@@ -54,6 +54,9 @@ enum Cmd {
     Title(String),
     Backdrop(Backdrop),
     Dark(bool),
+    Shadow(bool),
+    /// Windows may have reset the frame (activation, restore, composition): put it back
+    ReassertFrame,
 }
 
 struct CtlShared {
@@ -63,6 +66,8 @@ struct CtlShared {
     transparent: bool,
     backdrop: Cell<Backdrop>,
     dark: Cell<bool>,
+    /// the system shadow of a frameless window
+    shadow: Cell<bool>,
     #[cfg(feature = "webview")]
     web: web::WebManager,
 }
@@ -79,12 +84,23 @@ impl CtlShared {
                 self.dark.set(on);
                 sys::set_dark_mode(hwnd, on);
             }
+            Cmd::Shadow(on) => {
+                self.shadow.set(on);
+                sys::apply_shadow(hwnd, self.frameless, on, self.backdrop.get(), true);
+            }
+            Cmd::ReassertFrame => sys::apply_shadow(
+                hwnd,
+                self.frameless,
+                self.shadow.get(),
+                self.backdrop.get(),
+                false,
+            ),
             Cmd::Backdrop(b) => {
                 diag::log(&format!(
                     "backdrop {b:?}: before  {}",
                     sys::geometry_report(hwnd)
                 ));
-                let ok = sys::set_backdrop(hwnd, b, self.frameless);
+                let ok = sys::set_backdrop(hwnd, b, self.frameless, self.shadow.get());
                 // the material's light/dark variant is read when it is applied
                 sys::set_dark_mode(hwnd, self.dark.get());
                 let shown = if ok { b } else { Backdrop::Opaque };
@@ -138,7 +154,22 @@ unsafe extern "system" fn sub_proc(
         shared.drain(hwnd);
         return 0;
     }
-    sys::call_proc(prev, hwnd, msg, wparam, lparam)
+    let r = sys::call_proc(prev, hwnd, msg, wparam, lparam);
+    // Windows can drop a frameless window's shadow when it is activated, restored from
+    // maximized, or when composition changes: put it back once the message is done
+    if shared.frameless
+        && (msg == sys::WM_ACTIVATE
+            || msg == sys::WM_DWMCOMPOSITIONCHANGED
+            || (msg == sys::WM_SIZE && wparam != 1/* not SIZE_MINIMIZED */))
+    {
+        let mut q = shared.queue.borrow_mut();
+        if !matches!(q.back(), Some(Cmd::ReassertFrame)) {
+            q.push_back(Cmd::ReassertFrame);
+            drop(q);
+            sys::post_drain(hwnd);
+        }
+    }
+    r
 }
 
 struct WinCtl {
@@ -191,6 +222,12 @@ impl gui_core::WindowControl for WinCtl {
     fn set_title(&self, title: &str) {
         self.push(Cmd::Title(title.to_string()));
     }
+    fn set_undecorated_shadow(&self, on: bool) {
+        self.push(Cmd::Shadow(on));
+    }
+    fn has_undecorated_shadow(&self) -> bool {
+        self.shared.frameless && self.shared.shadow.get()
+    }
     fn minimize(&self) {
         sys::post_command(self.hwnd, sys::WindowCmd::Minimize);
     }
@@ -238,6 +275,9 @@ pub struct WindowOptions {
     pub backdrop: Backdrop,
     /// Dark title bar / dark system material (follow your theme with `window().set_dark_mode`).
     pub dark_mode: bool,
+    /// A frameless window starts without its system shadow (`window().set_undecorated_shadow(..)`
+    /// changes it later). By default it has one.
+    pub no_shadow: bool,
 }
 
 /// Width of the invisible resize grip along a frameless window's edges, logical px.
@@ -612,6 +652,7 @@ pub fn run_with<A: App + 'static>(
         transparent,
         backdrop: Cell::new(Backdrop::Opaque),
         dark: Cell::new(false),
+        shadow: Cell::new(!options.no_shadow),
         #[cfg(feature = "webview")]
         web: web::WebManager::default(),
     });
@@ -681,6 +722,7 @@ pub fn run_with<A: App + 'static>(
     if options.frameless {
         // from here on the client area is the whole window; WM_NCCALCSIZE / WM_SIZE follow
         sys::apply_frameless(hwnd, want.0, want.1);
+        sys::apply_shadow(hwnd, true, ctl.shadow.get(), Backdrop::Opaque, true);
     }
     ctl.apply(hwnd, Cmd::Dark(options.dark_mode));
     if options.backdrop != Backdrop::Opaque {

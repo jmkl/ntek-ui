@@ -36,6 +36,8 @@ struct Entry {
     ipc_ready: bool,
     /// application scripts registered after the bridge (fixed at creation)
     options: gui_core::WebOptions,
+    /// the security rules, shared with the event handlers
+    guard: Rc<RefCell<gui_core::WebGuard>>,
     url: String,
     /// what the page was last navigated to / given
     shown_url: Option<String>,
@@ -136,6 +138,7 @@ impl Entry {
             }
         }
         if self.ipc_ready && self.shown_url.as_deref() != Some(self.url.as_str()) {
+            self.guard.borrow_mut().trust(&self.url);
             if host.webview().navigate(self.url.as_str()).is_ok() {
                 self.shown_url = Some(self.url.clone());
             }
@@ -203,6 +206,7 @@ impl WebManager {
                                 pending: Vec::new(),
                                 ipc_ready: name.is_none(),
                                 options: options.clone(),
+                                guard: Rc::new(RefCell::new(gui_core::WebGuard::new(options, url))),
                                 url: url.clone(),
                                 shown_url: None,
                                 bounds,
@@ -237,11 +241,12 @@ impl WebManager {
                                 events: events.clone(),
                                 shadow: shadow.clone(),
                             });
+                            ffi::harden(&host, em.as_ref(), &e.guard, &e.options);
                             if let Some(em) = &em {
                                 // `Ready` and the first navigation follow once the bridge is
                                 // registered (`ffi::bootstrapped`); if it can't be, carry on
                                 // without it
-                                if !ffi::wire(&host, em, &inner, key, &e.options) {
+                                if !ffi::wire(&host, em, &inner, key, &e.options, &e.guard) {
                                     e.ipc_ready = true;
                                 }
                             }
@@ -251,7 +256,7 @@ impl WebManager {
                                 (&em, &e.state, e.ipc_ready)
                             {
                                 for cmd in std::mem::take(&mut e.pending) {
-                                    ffi::exec(host, cmd, em);
+                                    ffi::exec(host, cmd, em, &e.guard);
                                 }
                                 em.emit(WebEvent::Ready);
                             }
@@ -304,7 +309,7 @@ impl WebManager {
                 shadow: self.shadow.clone(),
             };
             match &e.state {
-                State::Ready(host) if e.ipc_ready => ffi::exec(host, cmd, &em),
+                State::Ready(host) if e.ipc_ready => ffi::exec(host, cmd, &em, &e.guard),
                 State::Ready(_) | State::Creating => e.pending.push(cmd),
                 State::Failed => {}
             }
@@ -352,6 +357,129 @@ impl WebManager {
 mod ffi {
     use super::*;
 
+    /// Tell the application (when the view is named) or the log that a rule stopped something.
+    fn report(em: Option<&Emitter>, what: &str, uri: &str) {
+        match em {
+            Some(em) => em.emit(WebEvent::Blocked {
+                what: what.to_string(),
+                uri: uri.to_string(),
+            }),
+            None => eprintln!("gui: web view blocked {what}: {uri}"),
+        }
+    }
+
+    fn keep(
+        host: &WebViewHost,
+        what: &str,
+        r: windows_core::Result<windows_webview::EventRegistration>,
+    ) {
+        match r {
+            // the registration unsubscribes when dropped: keep it for the life of the page
+            Ok(reg) => host.retain(reg),
+            Err(e) => eprintln!("gui: web view {what} handler failed: {e:?}"),
+        }
+    }
+
+    /// The locked-down defaults and the rules of `options`, for every view (named or not):
+    /// settings, navigation limits, permissions, downloads, new windows, crash reports.
+    pub(super) fn harden(
+        host: &WebViewHost,
+        em: Option<&Emitter>,
+        guard: &Rc<RefCell<gui_core::WebGuard>>,
+        o: &gui_core::WebOptions,
+    ) {
+        let wv = host.webview();
+        match wv.settings() {
+            Ok(s) => {
+                let dev = o.dev_tools.unwrap_or(cfg!(debug_assertions));
+                let log = |what: &str, r: windows_core::Result<()>| {
+                    if let Err(e) = r {
+                        eprintln!("gui: web view setting {what} failed: {e:?}");
+                    }
+                };
+                log("dev tools", s.set_dev_tools_enabled(dev));
+                log("host objects", s.set_host_objects_allowed(false));
+                log(
+                    "context menu",
+                    s.set_default_context_menus_enabled(!o.no_context_menu),
+                );
+                if let Some(ua) = &o.user_agent {
+                    log("user agent", s.set_user_agent(ua));
+                }
+            }
+            Err(e) => eprintln!("gui: web view settings unavailable: {e:?}"),
+        }
+
+        let (e1, g1) = (em.cloned(), guard.clone());
+        keep(
+            host,
+            "navigation",
+            wv.on_navigation_starting(move |args| {
+                let uri = args.uri();
+                if g1.borrow().navigation_allowed(&uri) {
+                    g1.borrow_mut().navigated(&uri);
+                } else {
+                    _ = args.set_cancel(true);
+                    report(e1.as_ref(), "navigation", &uri);
+                }
+            }),
+        );
+
+        if !o.allow_new_windows {
+            let e2 = em.cloned();
+            keep(
+                host,
+                "new window",
+                wv.on_new_window_requested(move |args| {
+                    _ = args.set_handled(true);
+                    let uri = args.uri();
+                    match &e2 {
+                        Some(e) => e.emit(WebEvent::NewWindow(uri)),
+                        None => eprintln!("gui: web view blocked new window: {uri}"),
+                    }
+                }),
+            );
+        }
+        if !o.allow_permissions {
+            let e3 = em.cloned();
+            keep(
+                host,
+                "permission",
+                wv.on_permission_requested(move |args| {
+                    _ = args.set_state(windows_webview::PermissionState::Deny);
+                    report(e3.as_ref(), "permission", &args.uri());
+                }),
+            );
+        }
+        if !o.allow_downloads {
+            let e4 = em.cloned();
+            keep(
+                host,
+                "download",
+                wv.on_download_starting(move |args| {
+                    _ = args.set_cancel(true);
+                    let uri = args
+                        .download_operation()
+                        .map(|d| d.uri())
+                        .unwrap_or_default();
+                    report(e4.as_ref(), "download", &uri);
+                }),
+            );
+        }
+        let e5 = em.cloned();
+        keep(
+            host,
+            "process failed",
+            wv.on_process_failed(move |args| {
+                let kind = format!("{:?}", args.kind());
+                match &e5 {
+                    Some(e) => e.emit(WebEvent::Crashed(kind)),
+                    None => eprintln!("gui: web view process failed: {kind}"),
+                }
+            }),
+        );
+    }
+
     /// Install the page -> application half (called once, before the first navigation).
     /// Page messages are untrusted input: the application decides what to do with them.
     /// Returns false if the bridge script could not even be submitted.
@@ -361,12 +489,20 @@ mod ffi {
         inner: &Rc<RefCell<Inner>>,
         key: u64,
         options: &gui_core::WebOptions,
+        guard: &Rc<RefCell<gui_core::WebGuard>>,
     ) -> bool {
         let wv = host.webview();
         let em = em.clone();
         match wv.on_web_message_received({
             let em = em.clone();
+            let guard = guard.clone();
             move |args| {
+                // only the allowed documents may talk to the application
+                let source = args.source();
+                if !guard.borrow().message_allowed(&source) {
+                    report(Some(&em), "message", &source);
+                    return;
+                }
                 // the bridge always sends strings; anything else arrives as its JSON text
                 let text = args
                     .try_web_message_as_string()
@@ -403,17 +539,28 @@ mod ffi {
         e.apply();
         if let State::Ready(host) = &e.state {
             for cmd in std::mem::take(&mut e.pending) {
-                exec(host, cmd, em);
+                exec(host, cmd, em, &e.guard);
             }
             em.emit(WebEvent::Ready);
         }
     }
 
     /// One command from application code.
-    pub(super) fn exec(host: &WebViewHost, cmd: WebCmd, em: &Emitter) {
+    pub(super) fn exec(
+        host: &WebViewHost,
+        cmd: WebCmd,
+        em: &Emitter,
+        guard: &Rc<RefCell<gui_core::WebGuard>>,
+    ) {
         let wv = host.webview();
         let r = match cmd {
-            WebCmd::Navigate(url) => wv.navigate(url.as_str()),
+            WebCmd::Navigate(url) => {
+                guard.borrow_mut().trust(&url); // the app's own navigation is allowed
+                wv.navigate(url.as_str())
+            }
+            WebCmd::Stop => wv.stop(),
+            WebCmd::OpenDevTools => wv.open_dev_tools_window(),
+            WebCmd::ClearCookies => wv.cookie_manager().and_then(|c| c.delete_all_cookies()),
             WebCmd::Reload => wv.reload(),
             WebCmd::Back => wv.go_back(),
             WebCmd::Forward => wv.go_forward(),

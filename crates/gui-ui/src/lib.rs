@@ -9,7 +9,7 @@ mod element;
 mod ui;
 
 pub use element::{Element, Overlay, Placement, div, icon, image, text};
-pub use ui::{Frame, NodeKey, Ui};
+pub use ui::{Frame, NodeKey, Ui, set_focus};
 
 /// Window metrics handed to `view()` so layouts can respond to the available space.
 /// The view is rebuilt whenever the window size changes.

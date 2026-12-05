@@ -498,6 +498,8 @@ pub struct TextInput<M> {
     size: f32,
     disabled: bool,
     on_submit: Option<Rc<dyn Fn() -> M>>,
+    autofocus: bool,
+    focus_name: Option<String>,
 }
 
 /// One-line input. Enter does nothing unless you set `.on_submit(..)`.
@@ -533,6 +535,8 @@ impl<M: 'static> TextInput<M> {
             size: DEFAULT_SIZE,
             disabled: false,
             on_submit: None,
+            autofocus: false,
+            focus_name: None,
         }
     }
 
@@ -564,6 +568,19 @@ impl<M: 'static> TextInput<M> {
         self
     }
 
+    /// Take focus when the input appears in the view (first frame, newly added or shown by a
+    /// condition, or when this turns `true`).
+    pub fn autofocus(mut self, on: bool) -> Self {
+        self.autofocus = on;
+        self
+    }
+
+    /// Name for `gui::ui::set_focus(name)`: call that from `update` to focus this input.
+    pub fn focus_name(mut self, name: impl Into<String>) -> Self {
+        self.focus_name = Some(name.into());
+        self
+    }
+
     /// Message for Enter in a one-line input.
     pub fn on_submit(mut self, msg: M) -> Self
     where
@@ -584,6 +601,8 @@ impl<M: 'static> TextInput<M> {
             size,
             disabled,
             on_submit,
+            autofocus,
+            focus_name,
         } = self;
 
         // geometry at view time: line height and where the lines break
@@ -694,8 +713,12 @@ impl<M: 'static> TextInput<M> {
             .when_disabled(|s| s.bg(t::surface_lo()))
             .cursor(CursorIcon::Text)
             .focusable()
+            .autofocus(autofocus)
             .disabled(disabled)
             .child(viewport);
+        if let Some(n) = focus_name {
+            outer = outer.focus_name(n);
+        }
         outer = match outer_w {
             Some(w) => outer.w_px(w),
             None => outer.w_full(),

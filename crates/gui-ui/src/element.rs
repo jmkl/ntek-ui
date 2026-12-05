@@ -119,6 +119,8 @@ pub struct Element<M> {
     pub(crate) handlers: Handlers<M>,
     pub(crate) id: Option<u64>,
     pub(crate) focus_flag: bool,
+    pub(crate) autofocus: bool,
+    pub(crate) focus_name: Option<String>,
     pub(crate) disabled: bool,
     pub(crate) overlays: Vec<Overlay<M>>,
     pub(crate) role: Option<WindowRole>,
@@ -126,6 +128,7 @@ pub struct Element<M> {
     pub(crate) image: Option<ImageSpec>,
     pub(crate) icon: Option<IconSpec>,
     pub(crate) anim: Option<Animation>,
+    pub(crate) exit: Option<Animation>,
     pub(crate) site: &'static Location<'static>,
 }
 
@@ -214,6 +217,22 @@ impl<M> Element<M> {
         self
     }
 
+    /// Play `a` when this element first appears (a view change that adds it): an alias of
+    /// `animate`, named for what it is for. `Animation::fade_in(150.0)`, `slide_in(0.0, 12.0, 200.0)`.
+    pub fn enter(self, a: Animation) -> Self {
+        self.animate(a)
+    }
+
+    /// Play `a` after this element disappears from the view (a conditional child that is no
+    /// longer returned): its last frame stays on screen, drawn above the rest, while `a` runs
+    /// (`Animation::fade_out(150.0)`, `slide_out(0.0, 12.0, 200.0)`), then goes. It is a
+    /// picture only: not clickable, and the space is already given back to its siblings.
+    /// The element needs a stable identity for this (`.id(..)` in lists).
+    pub fn exit(mut self, a: Animation) -> Self {
+        self.exit = Some(a);
+        self
+    }
+
     /// Multiply the image by `c` (use alpha to fade it, a color to recolor white icons).
     pub fn image_tint(mut self, c: Color) -> Self {
         if let Some(i) = &mut self.image {
@@ -230,6 +249,8 @@ impl<M> Element<M> {
             handlers: Handlers::default(),
             id: None,
             focus_flag: false,
+            autofocus: false,
+            focus_name: None,
             disabled: false,
             overlays: Vec::new(),
             role: None,
@@ -237,6 +258,7 @@ impl<M> Element<M> {
             image: None,
             icon: None,
             anim: None,
+            exit: None,
             site,
         }
     }
@@ -304,6 +326,31 @@ impl<M> Element<M> {
         self
     }
 
+    /// Cancel navigations to origins other than the view's own URL and these (repeatable;
+    /// `WebEvent::Blocked` reports them).
+    pub fn web_allow_navigation(mut self, origin: impl Into<String>) -> Self {
+        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
+            options.allowed_navigation.push(origin.into());
+        }
+        self
+    }
+
+    /// Force the browser's developer tools on or off (default: on in debug builds only).
+    pub fn web_dev_tools(mut self, on: bool) -> Self {
+        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
+            options.dev_tools = Some(on);
+        }
+        self
+    }
+
+    /// Set every web view option at once (see `WebOptions` for the locked-down defaults).
+    pub fn web_options(mut self, o: gui_core::WebOptions) -> Self {
+        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
+            *options = o;
+        }
+        self
+    }
+
     /// Attach an overlay (see `Overlay`). Anchored placements use this element's box.
     pub fn overlay(mut self, o: Overlay<M>) -> Self {
         self.overlays.push(o);
@@ -325,6 +372,21 @@ impl<M> Element<M> {
 
     /// Make this element a Tab stop / click-to-focus target. Elements with a click, key or
     /// char handler are focusable already.
+    /// Take keyboard focus when this element appears in the view: the first frame, when a
+    /// conditional child is added, or when it becomes `true` after being `false`. While it
+    /// stays `true` and on screen, focus is left alone. The element must be focusable (inputs
+    /// and anything clickable are).
+    pub fn autofocus(mut self, on: bool) -> Self {
+        self.autofocus = on;
+        self
+    }
+
+    /// A name for `set_focus(name)`, which moves keyboard focus here from `update`.
+    pub fn focus_name(mut self, name: impl Into<String>) -> Self {
+        self.focus_name = Some(name.into());
+        self
+    }
+
     pub fn focusable(mut self) -> Self {
         self.focus_flag = true;
         self

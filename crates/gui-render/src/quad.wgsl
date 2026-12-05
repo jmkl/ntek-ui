@@ -14,6 +14,8 @@ struct Inst {
     @location(6) color2: vec4<f32>,
     // x = mode (0 rect, 1 gradient, 2 shadow), yz = direction (gradient) / blur,0 (shadow)
     @location(7) params: vec4<f32>,
+    // corner radii: top-left, top-right, bottom-right, bottom-left (rects, gradients, images)
+    @location(8) radii: vec4<f32>,
 };
 
 struct VOut {
@@ -26,6 +28,7 @@ struct VOut {
     @location(5) border_width: f32,
     @location(6) color2: vec4<f32>,
     @location(7) params: vec4<f32>,
+    @location(8) radii: vec4<f32>,
 };
 
 @vertex
@@ -45,12 +48,21 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     o.border_width = inst.border_width;
     o.color2 = inst.color2;
     o.params = inst.params;
+    o.radii = inst.radii;
     return o;
 }
 
 fn sd_round_box(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
     let q = abs(p) - half + vec2<f32>(r);
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// rounded box with a radius per corner: (tl, tr, br, bl); y points down
+fn sd_round_box4(p: vec2<f32>, half: vec2<f32>, r: vec4<f32>) -> f32 {
+    let side = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let rad = select(side.x, side.y, p.y > 0.0);
+    let q = abs(p) - half + vec2<f32>(rad);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - rad;
 }
 
 @fragment
@@ -70,8 +82,8 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
         return vec4<f32>(v.color.rgb, v.color.a * t);
     }
 
-    let r = min(v.radius, min(v.size.x, v.size.y) * 0.5);
-    let d = sd_round_box(v.local, v.size * 0.5, r);
+    let rmax = min(v.size.x, v.size.y) * 0.5;
+    let d = sd_round_box4(v.local, v.size * 0.5, min(v.radii, vec4<f32>(rmax)));
     let cover = 1.0 - smoothstep(-0.5, 0.5, d);
 
     var fill = v.color;
@@ -111,8 +123,8 @@ fn fs_text(v: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_image(v: VOut) -> @location(0) vec4<f32> {
     let uv = v.local / v.size + vec2<f32>(0.5);
-    let r = min(v.radius, min(v.size.x, v.size.y) * 0.5);
-    let d = sd_round_box(v.local, v.size * 0.5, r);
+    let rmax = min(v.size.x, v.size.y) * 0.5;
+    let d = sd_round_box4(v.local, v.size * 0.5, min(v.radii, vec4<f32>(rmax)));
     let cover = 1.0 - smoothstep(-0.5, 0.5, d);
     let t = textureSample(glyphs, glyph_samp, uv);
     return vec4<f32>(t.rgb * v.color.rgb, t.a * v.color.a * cover);

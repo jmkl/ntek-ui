@@ -7,8 +7,8 @@ pub use svg::{Icon, icon_named, icon_svg, register_icon};
 mod web;
 mod window;
 pub use web::{
-    BRIDGE_JS, WebCmd, WebControl, WebController, WebEvent, WebOptions, WebState, decode_incoming,
-    init_script_source, json_string, set_web_control, web,
+    BRIDGE_JS, WebCmd, WebControl, WebController, WebEvent, WebGuard, WebOptions, WebState,
+    decode_incoming, init_script_source, json_string, origin_of, set_web_control, web,
 };
 pub use window::{
     Backdrop, Window, WindowControl, set_translucent, set_window_control, translucent, window,
@@ -44,6 +44,67 @@ impl Rect {
             w: (x1 - x0).max(0.0),
             h: (y1 - y0).max(0.0),
         }
+    }
+}
+
+/// Corner radii in px: top-left, top-right, bottom-right, bottom-left (CSS order).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Corners {
+    pub tl: f32,
+    pub tr: f32,
+    pub br: f32,
+    pub bl: f32,
+}
+
+impl Corners {
+    pub const ZERO: Corners = Corners::all(0.0);
+    pub const fn all(r: f32) -> Corners {
+        Corners {
+            tl: r,
+            tr: r,
+            br: r,
+            bl: r,
+        }
+    }
+    pub fn max(self) -> f32 {
+        self.tl.max(self.tr).max(self.br).max(self.bl)
+    }
+    pub fn scale(self, k: f32) -> Corners {
+        Corners {
+            tl: self.tl * k,
+            tr: self.tr * k,
+            br: self.br * k,
+            bl: self.bl * k,
+        }
+    }
+    pub fn lerp(self, o: Corners, t: f32) -> Corners {
+        let f = |a: f32, b: f32| a + (b - a) * t;
+        Corners {
+            tl: f(self.tl, o.tl),
+            tr: f(self.tr, o.tr),
+            br: f(self.br, o.br),
+            bl: f(self.bl, o.bl),
+        }
+    }
+    pub fn to_array(self) -> [f32; 4] {
+        [self.tl, self.tr, self.br, self.bl]
+    }
+}
+
+impl From<f32> for Corners {
+    fn from(r: f32) -> Corners {
+        Corners::all(r)
+    }
+}
+/// `(top_left, top_right, bottom_right, bottom_left)`
+impl From<(f32, f32, f32, f32)> for Corners {
+    fn from((tl, tr, br, bl): (f32, f32, f32, f32)) -> Corners {
+        Corners { tl, tr, br, bl }
+    }
+}
+impl From<[f32; 4]> for Corners {
+    fn from([tl, tr, br, bl]: [f32; 4]) -> Corners {
+        Corners { tl, tr, br, bl }
     }
 }
 
@@ -562,7 +623,7 @@ pub enum DrawCmd {
     Rect {
         rect: Rect,
         color: Color,
-        radius: f32,
+        radius: Corners,
         border_width: f32,
         border_color: Color,
     },
@@ -580,7 +641,7 @@ pub enum DrawCmd {
         from: Color,
         to: Color,
         dir: [f32; 2],
-        radius: f32,
+        radius: Corners,
         border_width: f32,
         border_color: Color,
     },
@@ -597,7 +658,7 @@ pub enum DrawCmd {
         rect: Rect,
         image: Image,
         tint: Color,
-        radius: f32,
+        radius: Corners,
     },
     PushClip(Rect),
     PopClip,

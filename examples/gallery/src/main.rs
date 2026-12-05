@@ -83,6 +83,7 @@ enum Msg {
     Site(usize),
     Theme,
     UseTheme(String),
+    Panel,
     Fade(f32),
     Win(WinAct),
 }
@@ -119,6 +120,8 @@ struct Gallery {
     checks: [bool; 3],
     radio: usize,
     toggle: bool,
+    /// the show/hide animation demo on the Icons page
+    panel: bool,
     level: i32,
     volume: f32,
     select_open: bool,
@@ -171,6 +174,7 @@ impl Gallery {
             checks: [true, false, false],
             radio: 0,
             toggle: true,
+            panel: true,
             level: 4,
             volume: 0.35,
             select_open: false,
@@ -233,6 +237,7 @@ impl App for Gallery {
             Msg::Bio(f) => self.bio = f,
             Msg::Site(i) => self.site = i,
             Msg::Theme => t::toggle(),
+            Msg::Panel => self.panel = !self.panel,
             Msg::UseTheme(name) => {
                 t::apply(&name);
             }
@@ -1082,6 +1087,37 @@ impl Gallery {
                     .child(
                         w::muted("fade in once".to_string())
                             .animate(Animation::fade_in(1200.0)),
+                    ),
+            ))
+            .child(section(
+                "Show and hide",
+                ".enter(slide_in(..)) plays when an element appears, .exit(slide_out(..)) after the view stops returning it",
+                div()
+                    .flex_col()
+                    .gap(3.0)
+                    .child(
+                        div().flex_row().child(w::button_kind(
+                            ButtonKind::Secondary,
+                            if self.panel { "Hide" } else { "Show" },
+                            Msg::Panel,
+                            false,
+                        )),
+                    )
+                    .child(
+                        div().h(24.0).children(self.panel.then(|| {
+                            div()
+                                .id(1)
+                                .p(4.0)
+                                .rounded(t::radius_box())
+                                .bg(t::color::secondary())
+                                .shadow_md()
+                                .enter(Animation::slide_in(0.0, 16.0, 220.0))
+                                .exit(Animation::slide_out(0.0, -16.0, 180.0))
+                                .child(
+                                    text("I animate in and out")
+                                        .text_color(t::color::secondary_content()),
+                                )
+                        })),
                     ),
             ))
     }

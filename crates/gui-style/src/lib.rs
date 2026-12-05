@@ -3,10 +3,70 @@
 //! Spacing methods use a 4px scale like Tailwind: `.p(4.0)` = 16px, `.gap(2.0)` = 8px.
 //! Use the `*_px` variants for raw pixels.
 
-use gui_core::Color;
+use gui_core::{Color, Corners};
 
 mod anim;
 pub use anim::{Animation, Easing, Keyframe, Repeat, Sample};
+
+/// Four per-side values in the 4px scale, as `(left, top, right, bottom)`.
+/// `f32` converts to all sides, `(x, y)` to horizontal and vertical.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edges {
+    pub l: f32,
+    pub t: f32,
+    pub r: f32,
+    pub b: f32,
+}
+
+/// The same value on every side: `.p(equal(2.0))` is `.p(2.0)`.
+pub fn equal(n: f32) -> Edges {
+    Edges::from(n)
+}
+
+impl Edges {
+    /// px values in style order: top, right, bottom, left
+    fn sides(self) -> [Option<f32>; 4] {
+        [
+            Some(self.t * SCALE),
+            Some(self.r * SCALE),
+            Some(self.b * SCALE),
+            Some(self.l * SCALE),
+        ]
+    }
+}
+
+impl From<f32> for Edges {
+    fn from(n: f32) -> Edges {
+        Edges {
+            l: n,
+            t: n,
+            r: n,
+            b: n,
+        }
+    }
+}
+/// `(horizontal, vertical)`
+impl From<(f32, f32)> for Edges {
+    fn from((x, y): (f32, f32)) -> Edges {
+        Edges {
+            l: x,
+            t: y,
+            r: x,
+            b: y,
+        }
+    }
+}
+/// `(left, top, right, bottom)`
+impl From<(f32, f32, f32, f32)> for Edges {
+    fn from((l, t, r, b): (f32, f32, f32, f32)) -> Edges {
+        Edges { l, t, r, b }
+    }
+}
+impl From<[f32; 4]> for Edges {
+    fn from([l, t, r, b]: [f32; 4]) -> Edges {
+        Edges { l, t, r, b }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
@@ -122,7 +182,7 @@ pub struct StyleRefinement {
     pub bg: Option<Color>,
     pub border_width: Option<f32>,
     pub border_color: Option<Color>,
-    pub radius: Option<f32>,
+    pub radius: Option<Corners>,
     pub shadow: Option<Shadow>,
     pub gradient: Option<Gradient>,
     /// 0..=1, multiplies the alpha of this element and everything inside it. Not inherited.
@@ -385,8 +445,9 @@ pub trait Styled: Sized {
     }
 
     // ---- margin / single-side padding ----
-    fn m(mut self, n: f32) -> Self {
-        self.style_mut().margin = [Some(n * SCALE); 4];
+    /// Margin; takes the same forms as `p`.
+    fn m(mut self, e: impl Into<Edges>) -> Self {
+        self.style_mut().margin = e.into().sides();
         self
     }
     fn mx(mut self, n: f32) -> Self {
@@ -495,8 +556,10 @@ pub trait Styled: Sized {
     }
 
     // ---- padding ----
-    fn p(mut self, n: f32) -> Self {
-        self.style_mut().padding = [Some(n * SCALE); 4];
+    /// Padding in the 4px scale: `.p(2.0)` or `.p(equal(2.0))` all sides, `.p((x, y))`
+    /// horizontal and vertical, `.p((l, t, r, b))` / `.p([l, t, r, b])` per side.
+    fn p(mut self, e: impl Into<Edges>) -> Self {
+        self.style_mut().padding = e.into().sides();
         self
     }
     fn px(mut self, n: f32) -> Self {
@@ -527,11 +590,14 @@ pub trait Styled: Sized {
     }
     /// Pill / circle: the renderer clamps the radius to half the shorter side.
     fn rounded_full(mut self) -> Self {
-        self.style_mut().radius = Some(9999.0);
+        self.style_mut().radius = Some(Corners::all(9999.0));
         self
     }
-    fn rounded(mut self, n: f32) -> Self {
-        self.style_mut().radius = Some(n * SCALE);
+    /// Corner radius in the 4px scale: `.rounded(2.0)` all corners, or
+    /// `.rounded((tl, tr, br, bl))` / `.rounded([tl, tr, br, bl])` per corner (CSS order):
+    /// `.rounded((2.0, 2.0, 0.0, 0.0))` rounds the top.
+    fn rounded(mut self, r: impl Into<Corners>) -> Self {
+        self.style_mut().radius = Some(r.into().scale(SCALE));
         self
     }
     /// Drop shadow: offset `(dx, dy)` px, soft edge `blur` px.
@@ -676,6 +742,39 @@ mod tests {
 
     fn bg(s: &StyleRefinement, st: StyleState) -> Color {
         s.resolve(&st).bg.unwrap()
+    }
+
+    #[test]
+    fn padding_and_radius_take_one_value_or_per_side() {
+        let s = StyleRefinement::default().p(2.0);
+        assert_eq!(s.padding, [Some(2.0 * SCALE); 4]);
+        assert_eq!(StyleRefinement::default().p(equal(2.0)).padding, s.padding);
+        let s = StyleRefinement::default().p((1.0, 2.0, 3.0, 4.0)); // l, t, r, b
+        assert_eq!(
+            s.padding,
+            [
+                Some(2.0 * SCALE),
+                Some(3.0 * SCALE),
+                Some(4.0 * SCALE),
+                Some(1.0 * SCALE)
+            ]
+        ); // stored top, right, bottom, left
+        let s = StyleRefinement::default().p((3.0, 1.0));
+        assert_eq!(s.padding[1], Some(3.0 * SCALE));
+        assert_eq!(s.padding[0], Some(1.0 * SCALE));
+        assert_eq!(
+            StyleRefinement::default().m([1.0, 0.0, 0.0, 0.0]).margin[3],
+            Some(SCALE)
+        );
+        let r = StyleRefinement::default()
+            .rounded((2.0, 0.0, 0.0, 1.0))
+            .radius
+            .unwrap();
+        assert_eq!((r.tl, r.tr, r.br, r.bl), (2.0 * SCALE, 0.0, 0.0, SCALE));
+        assert_eq!(
+            StyleRefinement::default().rounded(1.0).radius,
+            Some(Corners::all(SCALE))
+        );
     }
 
     #[test]

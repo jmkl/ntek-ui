@@ -49,6 +49,11 @@ pub trait WindowControl {
         false
     }
     fn set_title(&self, _title: &str) {}
+    /// the system drop shadow of a frameless window
+    fn set_undecorated_shadow(&self, _on: bool) {}
+    fn has_undecorated_shadow(&self) -> bool {
+        false
+    }
     fn minimize(&self) {}
     fn maximize(&self) {}
     fn restore(&self) {}
@@ -124,6 +129,15 @@ impl Window {
     }
     pub fn is_topmost(&self) -> bool {
         with(false, |w| w.is_topmost())
+    }
+    /// The system drop shadow (and the Windows 11 rounded corners) of a frameless window,
+    /// like tao's `set_undecorated_shadow`. On by default; `WindowOptions::no_shadow` starts
+    /// without. Windows with a system frame always have theirs.
+    pub fn set_undecorated_shadow(&self, on: bool) {
+        with((), |c| c.set_undecorated_shadow(on))
+    }
+    pub fn has_undecorated_shadow(&self) -> bool {
+        with(false, |w| w.has_undecorated_shadow())
     }
     pub fn set_title(&self, title: &str) {
         with((), |c| c.set_title(title))

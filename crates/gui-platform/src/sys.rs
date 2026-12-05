@@ -6,6 +6,8 @@ use std::ffi::c_void;
 use gui_core::{Key, Modifiers, MouseButton};
 
 pub const WM_SIZE: u32 = 0x0005;
+pub const WM_ACTIVATE: u32 = 0x0006;
+pub const WM_DWMCOMPOSITIONCHANGED: u32 = 0x031E;
 pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
 pub const WM_NCCALCSIZE: u32 = 0x0083;
@@ -824,7 +826,67 @@ pub fn nudge_size(hwnd: *mut c_void) {
 /// Select the DWM system backdrop behind the window (Windows 11 22H2+). Non-opaque materials
 /// extend the frame over the whole client area so they show wherever the window's own bitmap
 /// is black / transparent. Returns false when the system rejects it.
-pub fn set_backdrop(hwnd: *mut c_void, b: gui_core::Backdrop, frameless: bool) -> bool {
+/// How far DWM's frame reaches into the client area. A frameless window's shadow hangs on a
+/// 1px frame (like tao's `set_undecorated_shadow`); a material needs the whole window.
+fn frame_margins(frameless: bool, shadow: bool, b: gui_core::Backdrop) -> Margins {
+    let m = |v: i32| Margins {
+        left: v,
+        right: v,
+        top: v,
+        bottom: v,
+    };
+    if b != gui_core::Backdrop::Opaque {
+        m(-1)
+    } else if frameless && shadow {
+        m(1)
+    } else {
+        m(0)
+    }
+}
+
+/// (Re)assert what gives a frameless window its shadow: DWM draws the non-client frame and
+/// the frame reaches 1px into the client area. Cheap enough to repeat whenever Windows may
+/// have reset it (activation, restore from maximized, composition changes).
+pub fn apply_shadow(
+    hwnd: *mut c_void,
+    frameless: bool,
+    shadow: bool,
+    b: gui_core::Backdrop,
+    frame_changed: bool,
+) {
+    if !frameless {
+        return;
+    }
+    let margins = frame_margins(frameless, shadow, b);
+    let policy: i32 = if shadow { 2 } else { 1 }; // DWMNCRP_ENABLED / DWMNCRP_DISABLED
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &policy as *const i32 as *const c_void,
+            4,
+        );
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+        if frame_changed {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+pub fn set_backdrop(
+    hwnd: *mut c_void,
+    b: gui_core::Backdrop,
+    frameless: bool,
+    shadow: bool,
+) -> bool {
     use gui_core::Backdrop as B;
     let kind: i32 = match b {
         B::Opaque => 1, // DWMSBT_NONE
@@ -832,21 +894,7 @@ pub fn set_backdrop(hwnd: *mut c_void, b: gui_core::Backdrop, frameless: bool) -
         B::Acrylic => 3,
         B::Tabbed => 4,
     };
-    let margins = if b == B::Opaque {
-        Margins {
-            left: 0,
-            right: 0,
-            top: if frameless { 1 } else { 0 },
-            bottom: 0,
-        }
-    } else {
-        Margins {
-            left: -1,
-            right: -1,
-            top: -1,
-            bottom: -1,
-        }
-    };
+    let margins = frame_margins(frameless, shadow, b);
     let ok;
     unsafe {
         DwmExtendFrameIntoClientArea(hwnd, &margins);
@@ -871,7 +919,11 @@ pub fn set_backdrop(hwnd: *mut c_void, b: gui_core::Backdrop, frameless: bool) -
     }
     // keep DWM drawing the frame itself: with its non-client rendering off the window gets the
     // classic "best performance" border instead
-    let policy: i32 = 2; // DWMNCRP_ENABLED
+    let policy: i32 = if frameless && !shadow && b == B::Opaque {
+        1 // DWMNCRP_DISABLED: no frame, no shadow
+    } else {
+        2 // DWMNCRP_ENABLED
+    };
     unsafe {
         DwmSetWindowAttribute(
             hwnd,

@@ -1139,3 +1139,170 @@ fn a_one_shot_animation_ends_and_holds_its_last_frame() {
         "faded to nothing"
     );
 }
+
+// ---------------------------------------------------------------- exit animations
+
+fn presence_view(p: &Probe) -> Element<String> {
+    let shown = p.log.is_empty();
+    div().w_px(200.0).h_px(200.0).children(shown.then(|| {
+        div().id(7).w_px(50.0).h_px(50.0).bg(red()).exit(
+            gui_style::Animation::slide_out(0.0, 20.0, 100.0).easing(gui_style::Easing::Linear),
+        )
+    }))
+}
+
+fn red_rects(cmds: &[DrawCmd]) -> Vec<(f32, f32, f32)> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            DrawCmd::Rect { rect, color, .. } if color.r == 1.0 => Some((rect.y, rect.h, color.a)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_removed_element_fades_out_as_a_ghost_then_disappears() {
+    let mut h = H::new(presence_view);
+    assert_eq!(red_rects(&cmds_of(&mut h)), [(0.0, 50.0, 1.0)]);
+
+    // the view stops returning it
+    h.ui.app.log.push("hide".into());
+    h.ui.invalidate();
+    h.ms += 50;
+    let now = h.now();
+    let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    assert!(f.animating, "the ghost keeps the frame loop going");
+    assert_eq!(
+        red_rects(&f.cmds),
+        [(0.0, 50.0, 1.0)],
+        "starts where it was"
+    );
+    h.ms += 50;
+    let now = h.now();
+    let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    let r = red_rects(&f.cmds);
+    assert_eq!(r.len(), 1, "drawn once, as a ghost");
+    assert!(r[0].2 < 1.0 && r[0].2 > 0.0, "half faded: {r:?}");
+    assert!(r[0].0 > 0.0, "and sliding down");
+
+    h.ms += 200;
+    let now = h.now();
+    let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    assert!(!f.animating);
+    assert!(red_rects(&f.cmds).is_empty(), "gone");
+}
+
+#[test]
+fn an_element_that_comes_back_cancels_its_ghost() {
+    let mut h = H::new(presence_view);
+    cmds_of(&mut h);
+    h.ui.app.log.push("hide".into());
+    h.ui.invalidate();
+    h.ms += 30;
+    cmds_of(&mut h);
+    h.ui.app.log.clear();
+    h.ui.invalidate();
+    h.ms += 10;
+    let r = red_rects(&cmds_of(&mut h));
+    assert_eq!(
+        r,
+        [(0.0, 50.0, 1.0)],
+        "the live element, not a second ghost"
+    );
+}
+
+#[test]
+fn an_exit_node_inside_a_removed_parent_is_not_drawn_twice() {
+    fn view(p: &Probe) -> Element<String> {
+        div()
+            .w_px(200.0)
+            .h_px(200.0)
+            .children(p.log.is_empty().then(|| {
+                div()
+                    .id(1)
+                    .w_px(60.0)
+                    .h_px(60.0)
+                    .exit(gui_style::Animation::fade_out(100.0))
+                    .child(
+                        div()
+                            .id(2)
+                            .w_px(30.0)
+                            .h_px(30.0)
+                            .bg(red())
+                            .exit(gui_style::Animation::fade_out(100.0)),
+                    )
+            }))
+    }
+    let mut h = H::new(view);
+    cmds_of(&mut h);
+    h.ui.app.log.push("x".into());
+    h.ui.invalidate();
+    h.ms += 20;
+    assert_eq!(red_rects(&cmds_of(&mut h)).len(), 1);
+}
+
+// ---------------------------------------------------------------- autofocus
+
+fn focus_view(p: &Probe) -> Element<String> {
+    let show = !p.log.iter().any(|l| l == "hide");
+    div()
+        .w_px(200.0)
+        .h_px(200.0)
+        .child(
+            div()
+                .id(1)
+                .w_px(50.0)
+                .h_px(20.0)
+                .focus_name("first")
+                .on_key_down(|_| Some("first".to_string())),
+        )
+        .children(show.then(|| {
+            div()
+                .id(2)
+                .w_px(50.0)
+                .h_px(20.0)
+                .autofocus(true)
+                .focus_name("second")
+                .on_key_down(|_| Some("second".to_string()))
+        }))
+}
+
+fn pressed(h: &mut H) -> String {
+    h.ui.app.log.retain(|l| l == "hide");
+    h.key(Key::Enter);
+    h.ui.app
+        .log
+        .iter()
+        .find(|l| *l != "hide")
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn autofocus_focuses_what_appears_and_leaves_it_alone_afterwards() {
+    let mut h = H::new(focus_view);
+    assert_eq!(pressed(&mut h), "second", "on the first frame");
+
+    gui_ui_set_focus("first");
+    h.ui.invalidate();
+    h.frame();
+    assert_eq!(pressed(&mut h), "first", "set_focus by name");
+
+    // a rebuild does not steal focus back while the autofocus element stays
+    h.ui.invalidate();
+    h.frame();
+    assert_eq!(pressed(&mut h), "first");
+
+    // hide and show again: it is new again, so it takes focus
+    h.ui.app.log.push("hide".into());
+    h.ui.invalidate();
+    h.frame();
+    h.ui.app.log.clear();
+    h.ui.invalidate();
+    h.frame();
+    assert_eq!(pressed(&mut h), "second");
+}
+
+fn gui_ui_set_focus(name: &str) {
+    crate::set_focus(name);
+}
