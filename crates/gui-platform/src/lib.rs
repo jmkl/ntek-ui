@@ -63,6 +63,8 @@ struct CtlShared {
     transparent: bool,
     backdrop: Cell<Backdrop>,
     dark: Cell<bool>,
+    #[cfg(feature = "webview")]
+    web: web::WebManager,
 }
 
 impl CtlShared {
@@ -110,6 +112,8 @@ impl CtlShared {
                 None => break,
             }
         }
+        #[cfg(feature = "webview")]
+        self.web.flush();
     }
 }
 
@@ -385,6 +389,14 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
         // the modal move/size loop: low-latency presenting while an edge is being dragged
         #[cfg(feature = "webview")]
         sys::WM_MOVE => rt.host().web.window_moved(),
+        // pages reported something: hand it to the app
+        #[cfg(feature = "webview")]
+        sys::WM_WEB => {
+            for (name, event) in rt.host().web.take_events() {
+                rt.web_event(&name, event);
+            }
+            return Some(0);
+        }
         #[cfg(feature = "webview")]
         sys::WM_CLOSE => {
             rt.host().web.close_all();
@@ -600,6 +612,8 @@ pub fn run_with<A: App + 'static>(
         transparent,
         backdrop: Cell::new(Backdrop::Opaque),
         dark: Cell::new(false),
+        #[cfg(feature = "webview")]
+        web: web::WebManager::default(),
     });
     let rt = runtime.clone();
     let window = windows_window::Window::new(title)
@@ -631,6 +645,8 @@ pub fn run_with<A: App + 'static>(
     let prev = sys::subclass(hwnd, sub_proc);
     SUB.with(|s| *s.borrow_mut() = Some((ctl.clone(), prev)));
     gui_core::set_clipboard(Box::new(WinClipboard(hwnd)));
+    #[cfg(feature = "webview")]
+    gui_core::set_web_control(Box::new(web::WebCtl::new(ctl.web.clone(), hwnd)));
     gui_core::set_window_control(Box::new(WinCtl {
         hwnd,
         shared: ctl.clone(),
@@ -646,7 +662,7 @@ pub fn run_with<A: App + 'static>(
         app,
         WinHost {
             #[cfg(feature = "webview")]
-            web: web::WebManager::default(),
+            web: ctl.web.clone(),
             hwnd,
             tracking_leave: Cell::new(false),
             high_surrogate: Cell::new(0),

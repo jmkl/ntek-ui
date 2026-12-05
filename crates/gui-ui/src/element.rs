@@ -3,7 +3,10 @@ use std::hash::{Hash, Hasher};
 use std::panic::Location;
 use std::rc::Rc;
 
-use gui_core::{Color, Image, ImageFit, KeyEvent, NativeContent, Point, PointerEvent, WindowRole};
+use gui_core::{
+    Color, Icon, Image, ImageFit, KeyEvent, NativeContent, Point, PointerEvent, WindowRole,
+};
+use gui_style::Animation;
 use gui_style::{StyleRefinement, Styled};
 
 /// Event handlers. Key/char/wheel handlers return `None` to let the event bubble up.
@@ -121,6 +124,8 @@ pub struct Element<M> {
     pub(crate) role: Option<WindowRole>,
     pub(crate) native: Option<NativeContent>,
     pub(crate) image: Option<ImageSpec>,
+    pub(crate) icon: Option<IconSpec>,
+    pub(crate) anim: Option<Animation>,
     pub(crate) site: &'static Location<'static>,
 }
 
@@ -147,6 +152,28 @@ pub fn image<M>(img: Image) -> Element<M> {
     e
 }
 
+/// An SVG icon element: sized to the icon's declared size unless the style says otherwise.
+/// It is drawn as a mask in the nearest explicit `.text_color(..)` of itself or an ancestor (so
+/// a button's hover color recolors its icon), or in `.icon_color(..)`.
+#[track_caller]
+pub fn icon<M>(icon: Icon) -> Element<M> {
+    let (w, h) = icon.size();
+    let mut e = Element::new(Kind::Div, Location::caller()).w_px(w).h_px(h);
+    e.icon = Some(IconSpec {
+        icon,
+        tint: None,
+        rotate: 0.0,
+    });
+    e
+}
+
+#[derive(Clone)]
+pub(crate) struct IconSpec {
+    pub icon: Icon,
+    pub tint: Option<Color>,
+    pub rotate: f32,
+}
+
 #[derive(Clone)]
 pub(crate) struct ImageSpec {
     pub image: Image,
@@ -160,6 +187,30 @@ impl<M> Element<M> {
         if let Some(i) = &mut self.image {
             i.fit = fit;
         }
+        self
+    }
+
+    /// Color of an `icon` (default: the text color it inherits).
+    pub fn icon_color(mut self, c: Color) -> Self {
+        if let Some(i) = &mut self.icon {
+            i.tint = Some(c);
+        }
+        self
+    }
+
+    /// Rotate an `icon` by `deg` degrees clockwise around its center (a static angle; use
+    /// `animate(Animation::spin(..))` to move it).
+    pub fn icon_rotate(mut self, deg: f32) -> Self {
+        if let Some(i) = &mut self.icon {
+            i.rotate = deg;
+        }
+        self
+    }
+
+    /// Play a keyframe animation on this element (see `Animation`). It starts when the
+    /// element first appears and restarts when the animation value changes.
+    pub fn animate(mut self, a: Animation) -> Self {
+        self.anim = Some(a);
         self
     }
 
@@ -184,6 +235,8 @@ impl<M> Element<M> {
             role: None,
             native: None,
             image: None,
+            icon: None,
+            anim: None,
             site,
         }
     }
@@ -216,6 +269,38 @@ impl<M> Element<M> {
     /// `NativeView` for the limits of native views.
     pub fn native_view(mut self, content: NativeContent) -> Self {
         self.native = Some(content);
+        self
+    }
+
+    /// Run `js` in every page of this named web view before the page's own scripts (like
+    /// Tauri's `initialization_script`), after the `window.ipc` bridge is defined. Fixed when
+    /// the view is created; no effect on other elements.
+    pub fn web_init_script(mut self, js: impl Into<String>) -> Self {
+        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
+            options.scripts.push(js.into());
+        }
+        self
+    }
+
+    /// Only pages (and frames) from these origins get `window.ipc` (`"https://app.example"`;
+    /// a `data:` URL is `"null"`). Without any, every top-level page gets it and iframes never
+    /// do. Fixed when the view is created.
+    ///
+    /// This is enforced inside the page by the injected script, which protects the app from
+    /// third-party frames and navigations to other sites; Rust still treats every message
+    /// as untrusted input.
+    pub fn web_allow_origin(mut self, origin: impl Into<String>) -> Self {
+        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
+            options.allowed_origins.push(origin.into());
+        }
+        self
+    }
+
+    /// Hide the browser's right-click menu in this web view. Fixed at creation.
+    pub fn web_no_context_menu(mut self) -> Self {
+        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
+            options.no_context_menu = true;
+        }
         self
     }
 

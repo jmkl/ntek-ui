@@ -917,6 +917,15 @@ pub fn call_proc(prev: isize, hwnd: *mut c_void, msg: u32, wparam: usize, lparam
 /// Private message: "run the queued window commands".
 pub const WM_DRAIN: u32 = 0x8001;
 
+/// Private message: "a web view reported something" (see `web.rs`).
+pub const WM_WEB: u32 = 0x8002;
+
+pub fn post_web(hwnd: *mut c_void) {
+    unsafe {
+        PostMessageW(hwnd, WM_WEB, 0, 0);
+    }
+}
+
 pub fn post_drain(hwnd: *mut c_void) {
     unsafe {
         PostMessageW(hwnd, WM_DRAIN, 0, 0);

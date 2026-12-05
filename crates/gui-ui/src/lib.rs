@@ -8,7 +8,7 @@
 mod element;
 mod ui;
 
-pub use element::{Element, Overlay, Placement, div, image, text};
+pub use element::{Element, Overlay, Placement, div, icon, image, text};
 pub use ui::{Frame, NodeKey, Ui};
 
 /// Window metrics handed to `view()` so layouts can respond to the available space.
@@ -55,4 +55,10 @@ pub trait App {
     type Msg: 'static;
     fn update(&mut self, msg: Self::Msg);
     fn view(&self, cx: &ViewCx) -> Element<Self::Msg>;
+
+    /// Something a named web view reported (a message from the page, a script result, ...).
+    /// Turn it into a `Msg` for `update`, or `None` to ignore it.
+    fn web_event(&self, _name: &str, _event: gui_core::WebEvent) -> Option<Self::Msg> {
+        None
+    }
 }

@@ -16,13 +16,15 @@ enum Page {
     Data,
     Overlays,
     Styling,
+    Themes,
+    Icons,
     Window,
     Web,
     Responsive,
 }
 
 impl Page {
-    const ALL: [Page; 11] = [
+    const ALL: [Page; 13] = [
         Page::Layout,
         Page::Controls,
         Page::Inputs,
@@ -31,6 +33,8 @@ impl Page {
         Page::Data,
         Page::Overlays,
         Page::Styling,
+        Page::Themes,
+        Page::Icons,
         Page::Window,
         Page::Web,
         Page::Responsive,
@@ -45,6 +49,8 @@ impl Page {
             Page::Data => "Data",
             Page::Overlays => "Overlays",
             Page::Styling => "Styling",
+            Page::Icons => "Icons",
+            Page::Themes => "Themes",
             Page::Window => "Window",
             Page::Web => "Web",
             Page::Responsive => "Responsive",
@@ -76,6 +82,7 @@ enum Msg {
     Submit,
     Site(usize),
     Theme,
+    UseTheme(String),
     Fade(f32),
     Win(WinAct),
 }
@@ -226,6 +233,9 @@ impl App for Gallery {
             Msg::Bio(f) => self.bio = f,
             Msg::Site(i) => self.site = i,
             Msg::Theme => t::toggle(),
+            Msg::UseTheme(name) => {
+                t::apply(&name);
+            }
             Msg::Win(a) => {
                 let win = gui::core::window();
                 match a {
@@ -272,6 +282,8 @@ impl App for Gallery {
                 Page::Controls => self.controls_page(),
                 Page::Inputs => self.inputs_page(cx),
                 Page::Styling => self.styling_page(),
+                Page::Icons => self.icons_page(),
+                Page::Themes => self.themes_page(),
                 Page::Window => self.window_page(),
                 Page::Web => self.web_page(),
                 Page::Display => self.display_page(),
@@ -867,6 +879,213 @@ impl Gallery {
             .child(section("Images", "RGBA textures with fit modes, tint and rounded corners. PNG files: Image::from_png(bytes).", images))
     }
 
+    fn themes_page(&self) -> Element<Msg> {
+        use t::{ColorName, color};
+        let current = t::current_name();
+        let picker = div()
+            .flex_row()
+            .flex_wrap()
+            .gap(2.0)
+            .children(t::names().into_iter().map(|n| {
+                let kind = if n == current {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                };
+                w::button_kind(kind, n.clone(), Msg::UseTheme(n), false)
+            }));
+        // every DaisyUI color on its own swatch, labeled in its -content color
+        let swatch = |n: ColorName| {
+            let bg = n.color();
+            // `-content` colors sit on their base color; show them on that base
+            let (fill, fg) = match n {
+                ColorName::PrimaryContent
+                | ColorName::SecondaryContent
+                | ColorName::AccentContent
+                | ColorName::NeutralContent
+                | ColorName::InfoContent
+                | ColorName::SuccessContent
+                | ColorName::WarningContent
+                | ColorName::ErrorContent => (
+                    ColorName::ALL[ColorName::ALL.iter().position(|&c| c == n).unwrap() - 1]
+                        .color(),
+                    bg,
+                ),
+                ColorName::BaseContent => (color::base_100(), bg),
+                _ => (bg, n.content().color()),
+            };
+            div()
+                .w(30.0)
+                .h(14.0)
+                .rounded(t::radius_box())
+                .bg(fill)
+                .border(1.0)
+                .border_color(t::border())
+                .items_center()
+                .justify_center()
+                .child(text(n.name()).nowrap().text_size(12.0).text_color(fg))
+        };
+        let tonal = |label: &str, n: ColorName| {
+            w::button_kind(
+                ButtonKind::Tonal(n),
+                label.to_string(),
+                Msg::Go(Page::Themes),
+                false,
+            )
+        };
+        let m = t::current_def().metrics;
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Themes"))
+            .child(w::muted(
+                "A theme is the 20 DaisyUI colors plus corner radii and control size. Switch with \
+                 theme::apply(name); define your own with theme::define(ThemeDef { .. }).",
+            ))
+            .child(section(
+                "Themes",
+                "dark, light, ocean, sand are built in; \"brand\" is defined in main()",
+                picker,
+            ))
+            .child(section(
+                "Color names",
+                "theme::color::primary(), ColorName::parse(\"base-100\"), color_named(\"error-content\")",
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(2.0)
+                    .children(ColorName::ALL.into_iter().map(swatch)),
+            ))
+            .child(section(
+                "Buttons by color name",
+                "ButtonKind::Tonal(ColorName::Accent) picks the fill and its -content text color",
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(2.0)
+                    .child(tonal("secondary", ColorName::Secondary))
+                    .child(tonal("accent", ColorName::Accent))
+                    .child(tonal("neutral", ColorName::Neutral))
+                    .child(tonal("info", ColorName::Info))
+                    .child(tonal("success", ColorName::Success))
+                    .child(tonal("warning", ColorName::Warning))
+                    .child(w::button_kind(ButtonKind::Danger, "error", Msg::Go(Page::Themes), false)),
+            ))
+            .child(section(
+                "Metrics and classes",
+                "radius_box / radius_field / radius_selector, field_h; theme::define_class + .apply(&class)",
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(3.0)
+                    .child(w::muted(format!(
+                        "box {:.1}  field {:.1}  selector {:.1}  field_h {:.1}",
+                        m.radius_box, m.radius_field, m.radius_selector, m.field_h
+                    )))
+                    .child(
+                        div()
+                            .apply(&t::class("chip"))
+                            .child(text("class \"chip\"").nowrap().text_color(color::accent_content())),
+                    ),
+            ))
+    }
+
+    fn icons_page(&self) -> Element<Msg> {
+        use gui::Icon;
+        macro_rules! ico {
+            ($n:literal) => {
+                gui::icon_svg(include_str!(concat!("../assets/icons/", $n, ".svg")))
+            };
+        }
+        let names: [(&str, Icon); 12] = [
+            ("house", ico!("house")),
+            ("ellipsis", ico!("ellipsis")),
+            ("folder-plus", ico!("folder-plus")),
+            ("image-plus", ico!("image-plus")),
+            ("link-2", ico!("link-2")),
+            ("pipette", ico!("pipette")),
+            ("redo-2", ico!("redo-2")),
+            ("triangle-alert", ico!("triangle-alert")),
+            ("type", ico!("type")),
+            ("arrow-left-right", ico!("arrow-left-right")),
+            ("circle-dashed", ico!("circle-dashed")),
+            ("history-brush", ico!("history-brush")),
+        ];
+        let cell = |(name, ic): &(&str, Icon)| {
+            div()
+                .w(24.0)
+                .flex_col()
+                .items_center()
+                .gap(2.0)
+                .child(gui::ui::icon(ic.clone()).size(8.0).text_color(t::text()))
+                .child(w::muted(name.to_string()))
+        };
+        let [home, _, folder, image, _, pipette, redo, alert, ..] = names.clone();
+        let row = || div().flex_row().flex_wrap().items_center().gap(3.0);
+        let palette = [t::accent(), t::danger(), rgb(0x22c55e), rgb(0xf59e0b)];
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Icons"))
+            .child(w::muted(
+                "SVG icons are parsed once, rasterized as an alpha mask and tinted by the text \
+                 color, so they follow themes, hover states and animations. Lucide set, ISC license.",
+            ))
+            .child(section(
+                "Icon set",
+                "gui::icon_svg(include_str!(\"house.svg\")) -> Icon; gui::ui::icon(icon).size(8.0)",
+                div().flex_row().flex_wrap().gap(4.0).children(names.iter().map(cell)),
+            ))
+            .child(section(
+                "Colors and sizes",
+                ".text_color(..) / .icon_color(..); .size(n) resizes (rasterized crisp at any size)",
+                row()
+                    .children(palette.iter().map(|&c| {
+                        gui::ui::icon(home.1.clone()).size(8.0).icon_color(c)
+                    }))
+                    .child(gui::ui::icon(home.1.clone()).size(4.0).text_color(t::text()))
+                    .child(gui::ui::icon(home.1.clone()).size(6.0).text_color(t::text()))
+                    .child(gui::ui::icon(home.1.clone()).size(12.0).text_color(t::text()))
+                    .child(gui::ui::icon(redo.1.clone()).size(8.0).icon_rotate(90.0).text_color(t::text())),
+            ))
+            .child(section(
+                "Buttons",
+                "icon_button / icon_label_button: the icon recolors with hover, press and disabled",
+                row()
+                    .child(w::icon_button(ButtonKind::Primary, home.1.clone(), Msg::Go(Page::Icons), false))
+                    .child(w::icon_button(ButtonKind::Secondary, pipette.1.clone(), Msg::Go(Page::Icons), false))
+                    .child(w::icon_button(ButtonKind::Ghost, alert.1.clone(), Msg::Go(Page::Icons), false))
+                    .child(w::icon_button(ButtonKind::Danger, alert.1.clone(), Msg::Go(Page::Icons), false))
+                    .child(w::icon_button(ButtonKind::Secondary, home.1.clone(), Msg::Go(Page::Icons), true))
+                    .child(w::icon_label_button(ButtonKind::Primary, folder.1.clone(), "New folder", Msg::Go(Page::Icons), false))
+                    .child(w::icon_label_button(ButtonKind::Secondary, image.1.clone(), "Add image", Msg::Go(Page::Icons), false)),
+            ))
+            .child(section(
+                "Animation",
+                ".animate(Animation::spin(ms) | pulse | blink | fade_in | custom keyframes)",
+                row()
+                    .child(w::spinner().size(8.0))
+                    .child(gui::ui::icon(names[10].1.clone()).size(8.0).text_color(t::text()).animate(Animation::spin(3000.0)))
+                    .child(gui::ui::icon(alert.1.clone()).size(8.0).text_color(t::danger()).animate(Animation::pulse(900.0)))
+                    .child(
+                        div()
+                            .size(10.0)
+                            .rounded(2.0)
+                            .animate(
+                                Animation::new(1600.0)
+                                    .repeat(Repeat::PingPong)
+                                    .from(|k| k.bg(t::accent()))
+                                    .to(|k| k.bg(rgb(0xf43f5e))),
+                            ),
+                    )
+                    .child(
+                        w::muted("fade in once".to_string())
+                            .animate(Animation::fade_in(1200.0)),
+                    ),
+            ))
+    }
+
     fn window_page(&self) -> Element<Msg> {
         use gui::core::Backdrop as B;
         let win = gui::core::window();
@@ -1396,6 +1615,33 @@ fn button(kind: ButtonKind, label: &str, disabled: bool) -> Element<Msg> {
 }
 
 fn main() {
+    // an app-defined theme: change a few tokens of a built-in, switch to it by name
+    t::define(t::ThemeDef {
+        name: "brand".into(),
+        colors: t::Tokens {
+            primary: rgb(0xf43f5e),
+            secondary: rgb(0xfb923c),
+            accent: rgb(0xfacc15),
+            accent_content: rgb(0x1c1917),
+            ..t::Tokens::dark()
+        },
+        metrics: t::Metrics {
+            radius_field: 4.0,
+            radius_box: 3.0,
+            ..t::Metrics::default()
+        },
+        ..t::ThemeDef::dark()
+    });
+    // a reusable style that reads the active theme each time it is applied
+    t::define_class("chip", || {
+        StyleRefinement::default()
+            .px(3.0)
+            .py(1.0)
+            .rounded_full()
+            .bg(t::color::accent())
+            .hover(|s| s.bg(t::lighten(t::color::accent(), 0.2)))
+            .transition(120.0)
+    });
     // frameless: the titlebar above is ours (drag, min/max/close, snap layouts come from the OS)
     run_with(
         "gui gallery",

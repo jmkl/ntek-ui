@@ -2,7 +2,14 @@
 //! No dependencies, no platform code.
 
 pub mod png;
+mod svg;
+pub use svg::{Icon, icon_named, icon_svg, register_icon};
+mod web;
 mod window;
+pub use web::{
+    BRIDGE_JS, WebCmd, WebControl, WebController, WebEvent, WebOptions, WebState, decode_incoming,
+    init_script_source, json_string, set_web_control, web,
+};
 pub use window::{
     Backdrop, Window, WindowControl, set_translucent, set_window_control, translucent, window,
 };
@@ -136,8 +143,15 @@ impl TextLayout {
 /// What a native view shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NativeContent {
-    /// An embedded browser (WebView2) showing `url`.
-    Web { url: String },
+    /// An embedded browser (WebView2) showing `url`. With a `name`, application code can
+    /// control it (`gui_core::web(name)`) and hears from it (`App::web_event`).
+    Web {
+        url: String,
+        name: Option<String>,
+        /// init scripts, origin allowlist, context menu (named views only; fixed when the
+        /// view is created)
+        options: WebOptions,
+    },
 }
 
 /// A native (OS-drawn) view that sits over the rectangle of a placeholder element. Native

@@ -10,10 +10,10 @@ pub use text_field::{TextField, TextInput, text_area, text_input};
 
 use std::rc::Rc;
 
-use gui_core::{Color, NativeContent, WindowRole};
-use gui_style::{SCALE, Styled};
-use gui_ui::{Element, Overlay, Placement, ViewCx, div, text};
-use theme as t;
+use gui_core::{Color, Icon, NativeContent, WindowRole};
+use gui_style::{Animation, SCALE, Styled};
+use gui_ui::{Element, Overlay, Placement, ViewCx, div, icon, text};
+use theme::{self as t, ColorName};
 
 // ------------------------------------------------------------------- web view
 
@@ -24,9 +24,22 @@ use theme as t;
 /// that overlap it are hidden behind it; a modal dialog hides it while open), takes its own
 /// mouse and keyboard input, and has square corners. Changing `url` between views navigates.
 pub fn webview<M>(url: impl Into<String>) -> Element<M> {
-    div()
-        .bg(t::surface_deep())
-        .native_view(NativeContent::Web { url: url.into() })
+    div().bg(t::surface_deep()).native_view(NativeContent::Web {
+        url: url.into(),
+        name: None,
+        options: Default::default(),
+    })
+}
+
+/// A web view application code can control and talk to: `gui::web(name)` is its controller
+/// (zoom, scripts, messages, navigation) and `App::web_event` receives what it reports.
+/// Names must be unique among the views on screen.
+pub fn webview_named<M>(name: impl Into<String>, url: impl Into<String>) -> Element<M> {
+    div().bg(t::surface_deep()).native_view(NativeContent::Web {
+        url: url.into(),
+        name: Some(name.into()),
+        options: Default::default(),
+    })
 }
 
 // ---------------------------------------------------------------- typography
@@ -51,14 +64,58 @@ pub fn muted<M>(s: impl Into<String>) -> Element<M> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
+    /// the theme's `primary` / `primary-content`
     Primary,
+    /// a quiet raised button (`base-300`)
     Secondary,
+    /// no fill until hovered
     Ghost,
+    /// `error` / `error-content`
     Danger,
+    /// the DaisyUI colors by name: `secondary`, `accent`, `neutral`, `info`, `success`, `warning`
+    Tonal(ColorName),
 }
 
 pub fn button<M: Clone + 'static>(label: impl Into<String>, msg: M) -> Element<M> {
     button_kind(ButtonKind::Primary, label, msg, false)
+}
+
+/// (rest, hover, pressed, foreground) of a button kind. Solid fills carry the theme's
+/// matching `-content` color.
+fn kind_colors(kind: ButtonKind) -> (Color, Color, Color, Color) {
+    let solid = |n: ColorName| {
+        let c = n.color();
+        (
+            c,
+            t::lighten(c, 0.2),
+            t::darken(c, 0.15),
+            n.content().color(),
+        )
+    };
+    match kind {
+        ButtonKind::Primary => solid(ColorName::Primary),
+        ButtonKind::Danger => solid(ColorName::Error),
+        ButtonKind::Tonal(n) => solid(n),
+        ButtonKind::Secondary => (t::surface_hi(), t::surface_hover(), t::surface(), t::text()),
+        ButtonKind::Ghost => (Color::TRANSPARENT, t::surface(), t::surface_hi(), t::text()),
+    }
+}
+
+/// The shared button box: colors, hover/press/focus states, the transition.
+fn button_box<M: Clone + 'static>(kind: ButtonKind, disabled: bool) -> Element<M> {
+    let (base, hover, press, _) = kind_colors(kind);
+    div()
+        .h(t::field_h())
+        .items_center()
+        .justify_center()
+        .rounded(t::radius_field())
+        .bg(base)
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(press))
+        .focus(|s| s.border(2.0).border_color(t::focus()))
+        .when_disabled(|s| s.bg(t::surface()))
+        .transition(120.0)
+        .disabled(disabled)
 }
 
 pub fn button_kind<M: Clone + 'static>(
@@ -67,31 +124,9 @@ pub fn button_kind<M: Clone + 'static>(
     msg: M,
     disabled: bool,
 ) -> Element<M> {
-    // (rest, hover, pressed)
-    let (base, hover, press) = match kind {
-        ButtonKind::Primary => (t::accent(), t::accent_hi(), t::accent_lo()),
-        ButtonKind::Secondary => (t::surface_hi(), t::surface_hover(), t::surface()),
-        ButtonKind::Ghost => (Color::TRANSPARENT, t::surface(), t::surface_hi()),
-        ButtonKind::Danger => (t::danger(), t::danger_hi(), t::danger_lo()),
-    };
-    // solid accent/danger fills carry white text in both themes
-    let fg = match kind {
-        ButtonKind::Primary | ButtonKind::Danger => Color::WHITE,
-        _ => t::text(),
-    };
-    div()
-        .h(9.0)
+    let fg = kind_colors(kind).3;
+    button_box(kind, disabled)
         .px(4.0)
-        .items_center()
-        .justify_center()
-        .rounded(1.5)
-        .bg(base)
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(press))
-        .focus(|s| s.border(2.0).border_color(t::focus()))
-        .when_disabled(|s| s.bg(t::surface()))
-        .transition(120.0)
-        .disabled(disabled)
         .child(
             text(label)
                 .nowrap()
@@ -99,6 +134,80 @@ pub fn button_kind<M: Clone + 'static>(
                 .when_disabled(|s| s.text_color(t::disabled_text())),
         )
         .on_click(msg)
+}
+
+// ------------------------------------------------------------------- icons
+
+/// An icon from SVG text, 24px by default (`.size(5.0)` etc. resize it), colored like text:
+/// `icon_svg(include_str!("house.svg")).text_color(..)`. Parsed once per `&'static str`.
+pub fn svg_icon<M>(svg: &'static str) -> Element<M> {
+    icon(gui_core::icon_svg(svg)).text_color(t::text())
+}
+
+/// An icon registered with `gui::core::register_icon(name, svg)` (an empty box if the name is
+/// unknown).
+pub fn named_icon<M>(name: &str) -> Element<M> {
+    match gui_core::icon_named(name) {
+        Some(i) => icon(i).text_color(t::text()),
+        None => div().size(6.0),
+    }
+}
+
+/// A square button showing only an icon; it recolors with the button state.
+pub fn icon_button<M: Clone + 'static>(
+    kind: ButtonKind,
+    glyph: Icon,
+    msg: M,
+    disabled: bool,
+) -> Element<M> {
+    let fg = kind_colors(kind).3;
+    button_box(kind, disabled)
+        .w(9.0)
+        .child(
+            icon(glyph)
+                .size(4.5)
+                .text_color(fg)
+                .when_disabled(|s| s.text_color(t::disabled_text())),
+        )
+        .on_click(msg)
+}
+
+/// A button with an icon before its label.
+pub fn icon_label_button<M: Clone + 'static>(
+    kind: ButtonKind,
+    glyph: Icon,
+    label: impl Into<String>,
+    msg: M,
+    disabled: bool,
+) -> Element<M> {
+    let fg = kind_colors(kind).3;
+    button_box(kind, disabled)
+        .flex_row()
+        .gap(2.0)
+        .px(3.0)
+        .child(
+            icon(glyph)
+                .size(4.5)
+                .text_color(fg)
+                .when_disabled(|s| s.text_color(t::disabled_text())),
+        )
+        .child(
+            text(label)
+                .nowrap()
+                .text_color(fg)
+                .when_disabled(|s| s.text_color(t::disabled_text())),
+        )
+        .on_click(msg)
+}
+
+const SPINNER_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="2.5" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.55"/></svg>"#;
+
+/// A rotating arc (24px; `.size(..)` resizes, `.text_color(..)` recolors).
+pub fn spinner<M>() -> Element<M> {
+    icon(gui_core::icon_svg(SPINNER_SVG))
+        .text_color(t::accent())
+        .animate(Animation::spin(900.0))
 }
 
 // ------------------------------------------------------------- form controls
@@ -109,7 +218,7 @@ pub fn checkbox<M: Clone + 'static>(
     on_change: impl Fn(bool) -> M + 'static,
 ) -> Element<M> {
     let (fill, edge, mark) = if checked {
-        (t::accent(), t::accent(), Color::WHITE)
+        (t::accent(), t::accent(), t::color::primary_content())
     } else {
         (Color::TRANSPARENT, t::border_hi(), Color::TRANSPARENT)
     };
@@ -124,7 +233,7 @@ pub fn checkbox<M: Clone + 'static>(
         .child(
             div()
                 .size(5.0)
-                .rounded(1.0)
+                .rounded(t::radius_selector())
                 .items_center()
                 .justify_center()
                 .border(2.0)
@@ -303,7 +412,7 @@ pub fn select<M: Clone + 'static>(
                 .flex_col()
                 .gap(0.5)
                 .p(1.0)
-                .rounded(2.0)
+                .rounded(t::radius_box())
                 .bg(t::surface())
                 .border(1.0)
                 .border_color(t::border_hi())
@@ -334,12 +443,12 @@ pub fn select<M: Clone + 'static>(
     let dismiss = on_toggle.clone();
     div()
         .w(width)
-        .h(9.0)
+        .h(t::field_h())
         .flex_row()
         .items_center()
         .justify_between()
         .px(3.0)
-        .rounded(1.5)
+        .rounded(t::radius_field())
         .bg(t::surface_hi())
         .border(1.0)
         .border_color(t::border())
@@ -380,7 +489,7 @@ pub fn menu<M>(width: f32, items: Vec<Element<M>>) -> Element<M> {
         .flex_col()
         .gap(0.5)
         .p(1.0)
-        .rounded(2.0)
+        .rounded(t::radius_box())
         .bg(t::surface())
         .border(1.0)
         .border_color(t::border_hi())
@@ -401,7 +510,7 @@ pub fn dialog<M: Clone + 'static>(
         .flex_col()
         .gap(4.0)
         .p(5.0)
-        .rounded(3.0)
+        .rounded(t::radius_box() * 1.5)
         .bg(t::surface())
         .border(1.0)
         .border_color(t::border_hi())
@@ -527,7 +636,7 @@ pub fn panel<M>() -> Element<M> {
         .flex_col()
         .gap(3.0)
         .p(4.0)
-        .rounded(2.0)
+        .rounded(t::radius_box())
         .bg(t::surface())
         .border(1.0)
         .border_color(t::border())
@@ -549,7 +658,7 @@ pub fn tabs<M: Clone + 'static>(
         .flex_row()
         .gap(1.0)
         .p(1.0)
-        .rounded(2.0)
+        .rounded(t::radius_box())
         .bg(t::surface_deep())
         .children(labels.iter().enumerate().map(|(i, l)| {
             let f = on_select.clone();
@@ -560,7 +669,7 @@ pub fn tabs<M: Clone + 'static>(
                 .px(4.0)
                 .items_center()
                 .justify_center()
-                .rounded(1.5)
+                .rounded(t::radius_field())
                 .bg(if sel {
                     t::surface_hi()
                 } else {
@@ -591,7 +700,7 @@ pub fn list_view<M: Clone + 'static>(
         .flex_col()
         .p(1.0)
         .gap(0.5)
-        .rounded(2.0)
+        .rounded(t::radius_box())
         .bg(t::surface_deep())
         .border(1.0)
         .border_color(t::border())
@@ -668,9 +777,9 @@ pub fn accordion<M: Clone + 'static>(
         .flex_row()
         .items_center()
         .justify_between()
-        .h(9.0)
+        .h(t::field_h())
         .px(3.0)
-        .rounded(1.5)
+        .rounded(t::radius_field())
         .hover(|s| s.bg(t::surface_hi()))
         .focus(|s| s.border(2.0).border_color(t::focus()))
         .transition(100.0)
@@ -683,7 +792,7 @@ pub fn accordion<M: Clone + 'static>(
         .on_click(on_toggle);
     div()
         .flex_col()
-        .rounded(2.0)
+        .rounded(t::radius_box())
         .bg(t::surface())
         .border(1.0)
         .border_color(t::border())
@@ -715,7 +824,7 @@ pub fn table<M>(headers: &[&str], rows: &[Vec<String>], weights: &[f32]) -> Elem
         );
     div()
         .flex_col()
-        .rounded(2.0)
+        .rounded(t::radius_box())
         .overflow_hidden()
         .border(1.0)
         .border_color(t::border())

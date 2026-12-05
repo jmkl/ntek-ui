@@ -686,7 +686,7 @@ impl<M: 'static> TextInput<M> {
             .px(PAD_X / SCALE)
             .py(PAD_Y / SCALE)
             .h_px(view_h + 2.0 * PAD_Y)
-            .rounded(1.5)
+            .rounded(t::radius_field())
             .bg(t::surface_deep())
             .border(1.0)
             .border_color(t::border())

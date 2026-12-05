@@ -5,6 +5,9 @@
 
 use gui_core::Color;
 
+mod anim;
+pub use anim::{Animation, Easing, Keyframe, Repeat, Sample};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
     Px(f32),
@@ -182,6 +185,27 @@ impl StyleRefinement {
 }
 
 impl StyleRefinement {
+    /// Like `refine`, and the hover / active / focus / disabled layers merge too (a layer in
+    /// `o` is laid over the same layer here).
+    pub fn overlay(&mut self, o: &StyleRefinement) {
+        self.refine(o);
+        fn layer(mine: &mut Option<Box<StyleRefinement>>, theirs: &Option<Box<StyleRefinement>>) {
+            if let Some(t) = theirs {
+                match mine {
+                    Some(m) => m.overlay(t),
+                    None => *mine = Some(t.clone()),
+                }
+            }
+        }
+        layer(&mut self.hover, &o.hover);
+        layer(&mut self.active, &o.active);
+        layer(&mut self.focus, &o.focus);
+        layer(&mut self.focus_inside, &o.focus_inside);
+        layer(&mut self.disabled, &o.disabled);
+    }
+}
+
+impl StyleRefinement {
     /// Base style with the state layers that apply folded in. Order: hover, focus, active;
     /// a disabled node ignores those and takes only the `disabled` layer. The result has no
     /// variants of its own, and building it does not allocate.
@@ -228,6 +252,13 @@ impl StyleRefinement {
 /// Implement `style_mut` and you get the whole Tailwind-like API.
 pub trait Styled: Sized {
     fn style_mut(&mut self) -> &mut StyleRefinement;
+
+    /// Lay a prepared style over this element's: reusable "classes" built with
+    /// `StyleRefinement::default().p(2.0).rounded(1.0).hover(..)`. Later calls win.
+    fn apply(mut self, style: &StyleRefinement) -> Self {
+        self.style_mut().overlay(style);
+        self
+    }
 
     // ---- layout ----
     fn flex_row(mut self) -> Self {
@@ -645,6 +676,27 @@ mod tests {
 
     fn bg(s: &StyleRefinement, st: StyleState) -> Color {
         s.resolve(&st).bg.unwrap()
+    }
+
+    #[test]
+    fn apply_overlays_a_prepared_style_including_state_layers() {
+        let base = StyleRefinement::default()
+            .px(2.0)
+            .bg(Color::WHITE)
+            .hover(|s| s.bg(Color::BLACK));
+        let tweak = StyleRefinement::default().px(4.0).hover(|s| s.opacity(0.5));
+        let merged = StyleRefinement::default().apply(&base).apply(&tweak);
+        let hov = merged.resolve(&StyleState {
+            hover: true,
+            ..Default::default()
+        });
+        assert_eq!(merged.padding[1], Some(4.0 * SCALE), "later wins");
+        assert_eq!(
+            hov.bg,
+            Some(Color::BLACK),
+            "hover layers merged, not replaced"
+        );
+        assert_eq!(hov.opacity, Some(0.5));
     }
 
     #[test]

@@ -27,6 +27,12 @@ impl App for Probe {
     fn view(&self, _: &ViewCx) -> Element<String> {
         (self.build)(self)
     }
+    fn web_event(&self, name: &str, event: gui_core::WebEvent) -> Option<String> {
+        match event {
+            gui_core::WebEvent::Message(t) => Some(format!("{name}:{t}")),
+            _ => None, // everything else is ignored
+        }
+    }
 }
 
 struct H {
@@ -770,7 +776,11 @@ fn view_sees_the_maximized_state() {
 // ---------------------------------------------------------------- native views
 
 fn web(url: &str) -> NativeContent {
-    NativeContent::Web { url: url.into() }
+    NativeContent::Web {
+        url: url.into(),
+        name: None,
+        options: Default::default(),
+    }
 }
 
 fn rect_of(h: &H, i: usize) -> (f32, f32, f32, f32) {
@@ -1030,4 +1040,102 @@ fn images_size_to_the_picture_and_crop_for_cover() {
         other => panic!("{other:?}"),
     }
     assert!(matches!(cmds[2], DrawCmd::PopClip));
+}
+
+#[test]
+fn web_events_reach_the_app_and_none_is_ignored() {
+    let mut h = H::new(overlap_view);
+    assert!(h.ui.web_event("docs", gui_core::WebEvent::Message("hi".into())));
+    assert_eq!(h.log(), ["docs:hi"]);
+    assert!(
+        !h.ui.web_event("docs", gui_core::WebEvent::Ready),
+        "no msg, no redraw"
+    );
+    assert_eq!(h.log(), ["docs:hi"]);
+}
+
+// ---------------------------------------------------------------- icons and animation
+
+const BAR_SVG: &str = r#"<svg viewBox="0 0 10 10"><rect x="0" y="4" width="10" height="2"/></svg>"#;
+
+fn icon_view(_: &Probe) -> Element<String> {
+    div()
+        .w_px(100.0)
+        .h_px(100.0)
+        .text_color(Color {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        })
+        .child(crate::icon(gui_core::icon_svg(BAR_SVG)).size(5.0))
+}
+
+#[test]
+fn an_icon_draws_a_mask_tinted_by_the_nearest_text_color() {
+    let mut h = H::new(icon_view);
+    let cmds = cmds_of(&mut h);
+    let imgs: Vec<_> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Image {
+                rect, image, tint, ..
+            } => Some((*rect, image.clone(), *tint)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(imgs.len(), 1);
+    let (rect, image, tint) = &imgs[0];
+    assert_eq!((rect.w, rect.h), (20.0, 20.0));
+    assert_eq!((image.width, image.height), (40, 40), "2x the logical size");
+    assert_eq!((tint.r, tint.g, tint.b), (1.0, 0.0, 0.0), "parent's color");
+}
+
+fn spin_view(_: &Probe) -> Element<String> {
+    crate::icon(gui_core::icon_svg(BAR_SVG))
+        .size(5.0)
+        .animate(gui_style::Animation::spin(1000.0))
+}
+
+fn first_image_id(h: &mut H) -> u64 {
+    cmds_of(h)
+        .iter()
+        .find_map(|c| match c {
+            DrawCmd::Image { image, .. } => Some(image.id),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn an_animation_runs_frame_by_frame_and_keeps_the_frame_loop_going() {
+    let mut h = H::new(spin_view);
+    let before = first_image_id(&mut h);
+    h.ms += 250;
+    let now = h.now();
+    let frame = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    assert!(frame.animating, "a looping animation never settles");
+    let after = first_image_id(&mut h);
+    assert_ne!(before, after, "a quarter turn is a different raster");
+}
+
+fn fade_view(_: &Probe) -> Element<String> {
+    div()
+        .w_px(50.0)
+        .h_px(50.0)
+        .bg(red())
+        .animate(gui_style::Animation::fade_out(100.0))
+}
+
+#[test]
+fn a_one_shot_animation_ends_and_holds_its_last_frame() {
+    let mut h = H::new(fade_view);
+    h.ms += 500;
+    let now = h.now();
+    let frame = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    assert!(!frame.animating);
+    assert!(
+        !frame.cmds.iter().any(|c| matches!(c, DrawCmd::Rect { .. })),
+        "faded to nothing"
+    );
 }

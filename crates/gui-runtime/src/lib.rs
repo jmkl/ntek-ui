@@ -107,6 +107,13 @@ impl<A: App, H: Host> Runtime<A, H> {
         self.host.request_redraw();
     }
 
+    /// A named web view reported something (see `App::web_event`).
+    pub fn web_event(&mut self, name: &str, event: gui_core::WebEvent) {
+        if self.ui.web_event(name, event) {
+            self.host.request_redraw();
+        }
+    }
+
     /// The user started / finished dragging a window edge (see `Gpu::set_live_resize`).
     /// (resize, ui, render) ms of the latest frame.
     pub fn timing(&self) -> (f64, f64, f64) {

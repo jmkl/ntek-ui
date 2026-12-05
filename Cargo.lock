@@ -740,6 +740,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "webipc"
+version = "0.1.0"
+dependencies = [
+ "gui",
+]
+
+[[package]]
 name = "wgpu"
 version = "30.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

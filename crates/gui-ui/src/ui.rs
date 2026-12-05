@@ -5,18 +5,18 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gui_core::{
-    Color, CursorIcon, DrawCmd, Event, Key, KeyEvent, Modifiers, MouseButton, NativeContent,
-    NativeView, Point, PointerEvent, Rect, TextMeasure, WindowRole,
+    Color, CursorIcon, DrawCmd, Event, ImageFit, Key, KeyEvent, Modifiers, MouseButton,
+    NativeContent, NativeView, Point, PointerEvent, Rect, TextMeasure, WindowRole,
 };
 use gui_style::{
-    Align, Direction, Gradient, Justify, Length, Overflow, Overscroll, Shadow, StyleRefinement,
-    StyleState,
+    Align, Animation, Direction, Gradient, Justify, Length, Overflow, Overscroll, Shadow,
+    StyleRefinement, StyleState,
 };
 use taffy::{
     AvailableSpace, Dimension, LengthPercentage, LengthPercentageAuto, NodeId, Size, TaffyTree,
 };
 
-use crate::element::{Element, Handlers, ImageSpec, Kind, Overlay, Placement, PointerFn};
+use crate::element::{Element, Handlers, IconSpec, ImageSpec, Kind, Overlay, Placement, PointerFn};
 use crate::{App, ViewCx};
 
 const DEFAULT_TEXT_SIZE: f32 = 14.0;
@@ -82,6 +82,8 @@ struct Node<M> {
     role: Option<WindowRole>,
     native: Option<NativeContent>,
     image: Option<ImageSpec>,
+    icon: Option<IconSpec>,
+    anim: Option<Animation>,
     /// extent of the children relative to `rect`'s origin (incl. far padding); the scrollable size
     content: (f32, f32),
     /// text nodes: the lines chosen at the final width, and the line height
@@ -351,6 +353,8 @@ fn build<M>(
         role,
         native,
         image,
+        icon,
+        anim,
         ..
     } = el;
     for overlay in overlays {
@@ -416,6 +420,8 @@ fn build<M>(
         role,
         native,
         image,
+        icon,
+        anim,
         content: (0.0, 0.0),
         lines: Vec::new(),
         line_h: 0.0,
@@ -872,6 +878,7 @@ struct PaintCx<'a> {
     /// inside the focused node (or it): set while painting its subtree
     in_focus: bool,
     anims: &'a mut HashMap<NodeKey, NodeAnim>,
+    keyframes: &'a mut HashMap<NodeKey, (Animation, Instant)>,
     seen: &'a mut HashSet<NodeKey>,
     scroll: &'a HashMap<NodeKey, ScrollState>,
     /// sum of ancestors' scroll offsets
@@ -879,6 +886,8 @@ struct PaintCx<'a> {
     animating: bool,
     /// product of the opacity of all ancestors
     alpha: f32,
+    /// the nearest ancestor's (or own) explicit text color: what icons are drawn in
+    text_color: Option<Color>,
     out: &'a mut Vec<DrawCmd>,
 }
 
@@ -931,12 +940,38 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     };
     let resolved = node.style.resolve(&st);
     let target = Visual::of(&resolved);
-    let v = match resolved.transition_ms {
+    let mut v = match resolved.transition_ms {
         Some(ms) if ms > 0.0 => cx.animate(node.key, target, ms),
         _ => target,
     };
+    // keyframe animation on top: animated properties replace the style's
+    let mut spin = 0.0;
+    if let Some(a) = &node.anim {
+        let now = cx.now;
+        cx.seen.insert(node.key);
+        let slot = cx
+            .keyframes
+            .entry(node.key)
+            .or_insert_with(|| (a.clone(), now));
+        if slot.0 != *a {
+            *slot = (a.clone(), now);
+        }
+        let (s, done) = a.sample((now - slot.1).as_secs_f32() * 1000.0);
+        if !done {
+            cx.animating = true;
+        }
+        v.opacity = s.opacity.unwrap_or(v.opacity);
+        v.bg = s.bg.unwrap_or(v.bg);
+        v.border_color = s.border_color.unwrap_or(v.border_color);
+        v.text_color = s.text_color.unwrap_or(v.text_color);
+        spin = s.rotate.unwrap_or(0.0);
+    }
 
     let prev_alpha = cx.alpha;
+    let prev_text = cx.text_color;
+    if resolved.text_color.is_some() || node.anim.is_some() && v.text_color != target.text_color {
+        cx.text_color = Some(v.text_color); // icons below pick it up
+    }
     let alpha = prev_alpha * v.opacity;
     if alpha <= 0.0 {
         // invisible: skip painting the whole subtree (hit-testing is unaffected)
@@ -977,6 +1012,29 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
                 radius: v.radius,
                 border_width: v.border_width,
                 border_color: v.border_color.mul_alpha(alpha),
+            });
+        }
+    }
+
+    if let Some(ic) = &node.icon {
+        // fit inside the box, keeping the aspect ratio; rasterized at 2x the logical size
+        // (sharp on HiDPI, filtered down at 1x)
+        let (iw, ih) = ic.icon.size();
+        let dest = ImageFit::Contain.dest(rect, iw, ih);
+        let (pw, ph) = (
+            ((dest.w * 2.0).ceil() as u32).max(1),
+            ((dest.h * 2.0).ceil() as u32).max(1),
+        );
+        if pw > 1 && ph > 1 {
+            cx.out.push(DrawCmd::Image {
+                rect: dest,
+                image: ic.icon.raster(pw, ph, ic.rotate + spin),
+                tint: ic
+                    .tint
+                    .or(cx.text_color)
+                    .unwrap_or(v.text_color)
+                    .mul_alpha(alpha),
+                radius: 0.0,
             });
         }
     }
@@ -1043,6 +1101,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         cx.out.push(DrawCmd::PopClip);
     }
     cx.alpha = prev_alpha;
+    cx.text_color = prev_text;
 }
 
 /// Thin overlay indicators (not draggable yet). `rect` is the node's on-screen rect.
@@ -1113,6 +1172,7 @@ pub struct Ui<A: App> {
     focus_return: Option<NodeKey>,
     last_click: Option<LastClick>,
     anims: HashMap<NodeKey, NodeAnim>,
+    keyframes: HashMap<NodeKey, (Animation, Instant)>,
     scroll: HashMap<NodeKey, ScrollState>,
     last_paint: Option<Instant>,
 }
@@ -1153,6 +1213,7 @@ impl<A: App> Ui<A> {
             focus_return: None,
             last_click: None,
             anims: HashMap::new(),
+            keyframes: HashMap::new(),
             scroll: HashMap::new(),
             last_paint: None,
         }
@@ -1173,6 +1234,12 @@ impl<A: App> Ui<A> {
             }
             None => false,
         }
+    }
+
+    /// A web view called `name` reported `event`; returns true if the app wants a redraw.
+    pub fn web_event(&mut self, name: &str, event: gui_core::WebEvent) -> bool {
+        let msg = self.app.web_event(name, event);
+        self.dispatch(msg)
     }
 
     /// What is under `p`: overlays first (top-most first), then the main tree unless a modal
@@ -1807,11 +1874,13 @@ impl<A: App> Ui<A> {
             focused: self.focused,
             in_focus: false,
             anims: &mut self.anims,
+            keyframes: &mut self.keyframes,
             seen: &mut seen,
             scroll: &self.scroll,
             offset: (0.0, 0.0),
             animating: false,
             alpha: 1.0,
+            text_color: None,
             out: &mut out,
         };
         let r = self.root.as_ref().unwrap();
@@ -1839,6 +1908,7 @@ impl<A: App> Ui<A> {
         cx.offset = (0.0, 0.0);
         let animating = cx.animating || scrolling;
         self.anims.retain(|k, _| seen.contains(k));
+        self.keyframes.retain(|k, _| seen.contains(k));
 
         Frame {
             cmds: out,
