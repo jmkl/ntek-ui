@@ -2,6 +2,7 @@
 
 pub use gui_core as core;
 pub use gui_core::{
+  CursorIcon,
     Icon, WebEvent, WebOptions, icon_named, icon_svg, json_string, register_icon, web,
 };
 pub use gui_platform::{Error, WindowOptions, run, run_with};

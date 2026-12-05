@@ -373,45 +373,76 @@ pub fn is_zoomed(hwnd: *mut c_void) -> bool {
     unsafe { IsZoomed(hwnd) != 0 }
 }
 
-/// `WM_NCCALCSIZE` with wParam TRUE: make the client area the whole window, i.e. no system
-/// caption and borders. A maximized window is positioned by Windows `frame` px outside the
-/// screen on every side, so it is pulled back in; otherwise its edges would be cut off.
-pub fn nccalcsize_frameless(hwnd: *mut c_void, lparam: isize) {
+/// Frame strip sizes for the shadow (see `nccalcsize_frameless`): `(side, bottom, top)` insets
+/// in device px - a frame thickness on the sides / bottom, and one scaled px on top (Windows 11
+/// obscures the top 1-2 rows otherwise; the same empirical formula tao/GPUI use).
+fn frame_strip(hwnd: *mut c_void) -> (i32, i32, i32) {
     unsafe {
-        if IsZoomed(hwnd) == 0 {
-            return;
-        }
-        let dpi = GetDpiForWindow(hwnd);
+        let dpi = GetDpiForWindowSafe(hwnd);
         let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
         let fx = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad;
         let fy = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad;
+        let top = ((dpi as f32 / 96.0).round() as i32).max(1);
+        (fx, fy, top)
+    }
+}
+
+/// Extra outer size a shadowed frameless window needs so its *client* area keeps the size the
+/// app asked for: the non-client strip below is part of the window rect, not of the client.
+pub fn shadow_insets(hwnd: *mut c_void) -> (i32, i32) {
+    let (fx, fy, top) = frame_strip(hwnd);
+    (2 * fx, top + fy)
+}
+
+/// `WM_NCCALCSIZE` with wParam TRUE: normally make the client area the whole window, i.e. no
+/// system caption and borders. With `leave_frame` (the shadow is on) a frame-thickness strip
+/// stays non-client on the sides / bottom and a scaled px on top instead: that strip is the
+/// frame DWM hangs the drop shadow (and the 1px border) on. If the client area covers the
+/// whole window there is no frame, and DWM draws no shadow however its attributes are set -
+/// which is why tao/GPUI/winit all keep the strip in `WM_NCCALCSIZE` rather than relying on
+/// `DwmExtendFrameIntoClientArea`. A maximized window is positioned by Windows `frame` px
+/// outside the screen on every side, so it is pulled back in either way; otherwise its edges
+/// would be cut off.
+pub fn nccalcsize_frameless(hwnd: *mut c_void, lparam: isize, leave_frame: bool) {
+    unsafe {
+        let zoomed = IsZoomed(hwnd) != 0;
+        if !zoomed && !leave_frame {
+            return;
+        }
+        let (fx, fy, top) = frame_strip(hwnd);
         let p = &mut *(lparam as *mut NcCalcSizeParams);
         p.rgrc[0].left += fx;
         p.rgrc[0].right -= fx;
-        p.rgrc[0].top += fy;
+        p.rgrc[0].top += if zoomed { fy } else { top };
         p.rgrc[0].bottom -= fy;
     }
 }
 
-/// Switch an existing window to the custom frame: keep the native window styles (so snapping,
-/// the shadow and the animations keep working), give the shadow a 1px frame to hang on, size
-/// the window to exactly `w` x `h` device px (client == window now) and re-run NCCALCSIZE.
-pub fn apply_frameless(hwnd: *mut c_void, w: i32, h: i32) {
+/// Switch an existing window to the custom frame: keep the native window styles (so snapping
+/// and the animations keep working), size the window to `w` x `h` device px of *client* area -
+/// plus the frame strip when `leave_frame` keeps one for the shadow - and re-run NCCALCSIZE.
+pub fn apply_frameless(hwnd: *mut c_void, w: i32, h: i32, leave_frame: bool) {
     unsafe {
         let m = Margins {
             left: 0,
             right: 0,
-            top: 1,
+            top: 0,
             bottom: 0,
         };
         DwmExtendFrameIntoClientArea(hwnd, &m);
+        let (ow, oh) = if leave_frame {
+            let (dx, dy) = shadow_insets(hwnd);
+            (w + dx, h + dy)
+        } else {
+            (w, h)
+        };
         SetWindowPos(
             hwnd,
             std::ptr::null_mut(),
             0,
             0,
-            w,
-            h,
+            ow,
+            oh,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
     }
@@ -591,18 +622,25 @@ const HWND_TOPMOST: isize = -1;
 const HWND_NOTOPMOST: isize = -2;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
 
-/// Set the client area to `w` x `h` device px. A frameless window's client area is the whole
-/// window, so it is sized directly.
-pub fn resize_client(hwnd: *mut c_void, w: i32, h: i32, frameless: bool) {
+/// Set the client area to `w` x `h` device px. A shadowed frameless window keeps a
+/// frame-thickness non-client strip (see `nccalcsize_frameless`), so its outer rect grows by
+/// the strip; without the shadow the client area is the whole window and it is sized directly.
+pub fn resize_client(hwnd: *mut c_void, w: i32, h: i32, frameless: bool, leave_frame: bool) {
     if frameless {
+        let (ow, oh) = if leave_frame {
+            let (dx, dy) = shadow_insets(hwnd);
+            (w + dx, h + dy)
+        } else {
+            (w, h)
+        };
         unsafe {
             SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),
                 0,
                 0,
-                w,
-                h,
+                ow,
+                oh,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
@@ -826,27 +864,34 @@ pub fn nudge_size(hwnd: *mut c_void) {
 /// Select the DWM system backdrop behind the window (Windows 11 22H2+). Non-opaque materials
 /// extend the frame over the whole client area so they show wherever the window's own bitmap
 /// is black / transparent. Returns false when the system rejects it.
-/// How far DWM's frame reaches into the client area. A frameless window's shadow hangs on a
-/// 1px frame (like tao's `set_undecorated_shadow`); a material needs the whole window.
-fn frame_margins(frameless: bool, shadow: bool, b: gui_core::Backdrop) -> Margins {
-    let m = |v: i32| Margins {
-        left: v,
-        right: v,
-        top: v,
-        bottom: v,
-    };
+/// How far DWM's frame reaches into the client area. Only a system backdrop needs that (the
+/// whole client area, so the material shows wherever our bitmap is transparent); with an
+/// opaque backdrop the frame stays in the non-client strip `WM_NCCALCSIZE` leaves for the
+/// shadow, and extending it 1px into the client (as this used to) neither creates that strip
+/// nor a shadow - DWM derives the frame from the window rect minus the client rect.
+fn frame_margins(b: gui_core::Backdrop) -> Margins {
     if b != gui_core::Backdrop::Opaque {
-        m(-1)
-    } else if frameless && shadow {
-        m(1)
+        Margins {
+            left: -1,
+            right: -1,
+            top: -1,
+            bottom: -1,
+        }
     } else {
-        m(0)
+        Margins {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+        }
     }
 }
 
-/// (Re)assert what gives a frameless window its shadow: DWM draws the non-client frame and
-/// the frame reaches 1px into the client area. Cheap enough to repeat whenever Windows may
-/// have reset it (activation, restore from maximized, composition changes).
+/// (Re)assert the DWM side of the shadow: non-client rendering follows `shadow`. The frame
+/// itself comes from the non-client strip `nccalcsize_frameless` leaves when the shadow is on
+/// (toggled through `SWP_FRAMECHANGED` here), not from the margins. Cheap enough to repeat
+/// whenever Windows may have reset it (activation, restore from maximized, composition
+/// changes).
 pub fn apply_shadow(
     hwnd: *mut c_void,
     frameless: bool,
@@ -857,7 +902,7 @@ pub fn apply_shadow(
     if !frameless {
         return;
     }
-    let margins = frame_margins(frameless, shadow, b);
+    let margins = frame_margins(b);
     let policy: i32 = if shadow { 2 } else { 1 }; // DWMNCRP_ENABLED / DWMNCRP_DISABLED
     unsafe {
         DwmSetWindowAttribute(
@@ -894,7 +939,7 @@ pub fn set_backdrop(
         B::Acrylic => 3,
         B::Tabbed => 4,
     };
-    let margins = frame_margins(frameless, shadow, b);
+    let margins = frame_margins(b);
     let ok;
     unsafe {
         DwmExtendFrameIntoClientArea(hwnd, &margins);

@@ -36,8 +36,10 @@ struct WinHost {
     tracking_leave: Cell<bool>,
     /// First half of a UTF-16 surrogate pair from WM_CHAR.
     high_surrogate: Cell<u16>,
-    /// custom titlebar: the client area is the whole window (see `WindowOptions`)
+    /// custom titlebar: no system caption/borders (see `WindowOptions`); with the shadow on,
+    /// `ctl` also tells `WM_NCCALCSIZE` to leave a frame strip for DWM to hang it on
     frameless: bool,
+    ctl: Rc<CtlShared>,
     /// WM_NCMOUSELEAVE tracking is one-shot, like the client one
     nc_tracking: Cell<bool>,
     /// caption button (HT* code) the left button went down on
@@ -75,7 +77,13 @@ struct CtlShared {
 impl CtlShared {
     fn apply(&self, hwnd: *mut c_void, cmd: Cmd) {
         match cmd {
-            Cmd::Size(w, h) => sys::resize_client(hwnd, w, h, self.frameless),
+            Cmd::Size(w, h) => sys::resize_client(
+                hwnd,
+                w,
+                h,
+                self.frameless,
+                self.shadow.get() && self.backdrop.get() == Backdrop::Opaque,
+            ),
             Cmd::Move(x, y) => sys::move_to(hwnd, x, y),
             Cmd::Center => sys::center(hwnd),
             Cmd::Topmost(on) => sys::set_topmost(hwnd, on),
@@ -105,6 +113,10 @@ impl CtlShared {
                 sys::set_dark_mode(hwnd, self.dark.get());
                 let shown = if ok { b } else { Backdrop::Opaque };
                 self.backdrop.set(shown);
+                // `set_backdrop`'s frame change ran WM_NCCALCSIZE with the *previous* backdrop
+                // still cached, which decides whether the shadow's frame strip exists; re-run
+                // it now that the cached value is the one actually shown
+                sys::apply_shadow(hwnd, self.frameless, self.shadow.get(), shown, true);
                 // translucent = clear to transparent so the material shows through
                 gui_core::set_translucent(shown != Backdrop::Opaque);
                 if shown != Backdrop::Opaque && !sys::is_zoomed(hwnd) {
@@ -261,7 +273,8 @@ impl gui_core::WindowControl for WinCtl {
 /// Window creation options.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowOptions {
-    /// Draw the titlebar yourself. The client area becomes the whole window; mark the drag
+    /// Draw the titlebar yourself. There are no system caption/borders (with the shadow on, a
+    /// frame-thickness strip stays non-client for DWM); mark the drag
     /// area and the caption buttons with `Element::window_role` (or use `widgets::titlebar`).
     /// Resizing, dragging, snapping, double-click-to-maximize, the shadow and the Windows 11
     /// snap-layout flyout still come from the OS.
@@ -317,24 +330,31 @@ fn decode_char(host: &WinHost, unit: u16) -> Option<char> {
 /// Non-client messages of a frameless window. `Some` = handled, skip the default procedure.
 fn handle_frame<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
     let hwnd = rt.host().hwnd;
+    // with the shadow on (and no system backdrop covering the frame) a frame-thickness strip
+    // stays non-client for DWM to hang the shadow on (see `sys::nccalcsize_frameless`)
+    let leave_frame = {
+        let ctl = &rt.host().ctl;
+        ctl.shadow.get() && ctl.backdrop.get() == Backdrop::Opaque
+    };
     let client_pos = |lp: isize| {
         let (x, y) = sys::screen_to_client(hwnd, lp);
         Point { x, y }
     };
     match msg {
-        // no system caption or borders: the whole window is client area
+        // no system caption or borders; only the frame strip for the shadow (if any) is kept
         sys::WM_NCCALCSIZE => {
             if wparam != 0 {
-                sys::nccalcsize_frameless(hwnd, lparam);
+                sys::nccalcsize_frameless(hwnd, lparam, leave_frame);
                 if diag::flags().nc_redraw {
                     return Some(0x0300); // WVR_REDRAW: no bit copy, repaint everything
                 }
             }
             Some(0)
         }
-        // never let the system paint a caption over our client area (it would show up after
-        // size / title changes)
-        sys::WM_NCPAINT => Some(0),
+        // Without a frame strip, never let the system paint a caption over our client area
+        // (it would show up after size / title changes). With the strip, DefWindowProc must
+        // paint it: swallowing WM_NCPAINT leaves the strip unpainted white in DWM's bitmap.
+        sys::WM_NCPAINT if !leave_frame => Some(0),
         // Everything is drawn by us, so there is nothing for DefWindowProc to paint. Calling it
         // makes DWM redraw its classic inactive frame (a light edge on the right / bottom under
         // Mica / Acrylic). TRUE = proceed with the activation change.
@@ -629,7 +649,8 @@ pub fn run<A: App + 'static>(title: &str, size: (i32, i32), app: A) -> Result<()
     run_with(title, size, WindowOptions::default(), app)
 }
 
-/// `run` with options (custom titlebar). With `frameless`, `size` is the whole window.
+/// `run` with options (custom titlebar). With `frameless`, `size` is the client area (the outer
+/// window grows by the frame strip when the shadow is on).
 pub fn run_with<A: App + 'static>(
     title: &str,
     size: (i32, i32),
@@ -708,6 +729,7 @@ pub fn run_with<A: App + 'static>(
             tracking_leave: Cell::new(false),
             high_surrogate: Cell::new(0),
             frameless: options.frameless,
+            ctl: ctl.clone(),
             nc_tracking: Cell::new(false),
             nc_pressed: Cell::new(None),
         },
@@ -720,8 +742,10 @@ pub fn run_with<A: App + 'static>(
     .map_err(fail)?;
     *runtime.borrow_mut() = Some(created);
     if options.frameless {
-        // from here on the client area is the whole window; WM_NCCALCSIZE / WM_SIZE follow
-        sys::apply_frameless(hwnd, want.0, want.1);
+        // from here on there is no system caption/borders; WM_NCCALCSIZE / WM_SIZE follow.
+        // With the shadow on the outer window grows by the frame strip so the client area
+        // stays exactly `want`.
+        sys::apply_frameless(hwnd, want.0, want.1, ctl.shadow.get());
         sys::apply_shadow(hwnd, true, ctl.shadow.get(), Backdrop::Opaque, true);
     }
     ctl.apply(hwnd, Cmd::Dark(options.dark_mode));
