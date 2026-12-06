@@ -3,6 +3,7 @@
 
 mod diag;
 mod sys;
+mod tray;
 #[cfg(feature = "webview")]
 mod web;
 
@@ -36,6 +37,8 @@ struct WinHost {
     tracking_leave: Cell<bool>,
     /// First half of a UTF-16 surrogate pair from WM_CHAR.
     high_surrogate: Cell<u16>,
+    /// the last Alt+key press was taken by the UI (its WM_SYSCHAR is swallowed)
+    sys_consumed: Cell<bool>,
     /// custom titlebar: no system caption/borders (see `WindowOptions`); with the shadow on,
     /// `ctl` also tells `WM_NCCALCSIZE` to leave a frame strip for DWM to hang it on
     frameless: bool,
@@ -57,6 +60,9 @@ enum Cmd {
     Backdrop(Backdrop),
     Dark(bool),
     Shadow(bool),
+    Visible(bool),
+    Tray(Option<gui_core::TraySpec>),
+    TrayNotify(String, String),
     /// Windows may have reset the frame (activation, restore, composition): put it back
     ReassertFrame,
 }
@@ -70,6 +76,10 @@ struct CtlShared {
     dark: Cell<bool>,
     /// the system shadow of a frameless window
     shadow: Cell<bool>,
+    /// the X button hides the window instead of closing it (tray apps)
+    close_hides: Cell<bool>,
+    tray: RefCell<tray::TrayState>,
+    taskbar_created: Cell<u32>,
     #[cfg(feature = "webview")]
     web: web::WebManager,
 }
@@ -92,6 +102,12 @@ impl CtlShared {
                 self.dark.set(on);
                 sys::set_dark_mode(hwnd, on);
             }
+            Cmd::Visible(on) => tray::set_visible(hwnd, on),
+            Cmd::Tray(spec) => {
+                let px = sys::small_icon_px(hwnd);
+                self.tray.borrow_mut().set(hwnd, spec, px);
+            }
+            Cmd::TrayNotify(title, text) => self.tray.borrow().notify(hwnd, &title, &text),
             Cmd::Shadow(on) => {
                 self.shadow.set(on);
                 sys::apply_shadow(hwnd, self.frameless, on, self.backdrop.get(), true);
@@ -166,6 +182,22 @@ unsafe extern "system" fn sub_proc(
         shared.drain(hwnd);
         return 0;
     }
+    // right click on the tray icon: the popup menu runs here, outside the app's message
+    // callback (it is a modal loop); the pick comes back as WM_COMMAND
+    if msg == tray::WM_TRAY && (lparam as u32 & 0xFFFF) == tray::WM_RBUTTONUP {
+        let items = shared.tray.borrow().menu.clone();
+        if !items.is_empty() {
+            tray::show_menu(hwnd, &items);
+        }
+    }
+    let tb = shared.taskbar_created.get();
+    if tb != 0 && msg == tb {
+        let px = sys::small_icon_px(hwnd);
+        shared.tray.borrow_mut().readd(hwnd, px);
+    }
+    if msg == tray::WM_NCDESTROY {
+        shared.tray.borrow_mut().remove(hwnd);
+    }
     let r = sys::call_proc(prev, hwnd, msg, wparam, lparam);
     // Windows can drop a frameless window's shadow when it is activated, restored from
     // maximized, or when composition changes: put it back once the message is done
@@ -197,6 +229,28 @@ impl WinCtl {
     }
     fn scale(&self) -> f32 {
         sys::window_scale(self.hwnd)
+    }
+}
+
+struct WinTray {
+    hwnd: *mut c_void,
+    shared: Rc<CtlShared>,
+}
+
+impl gui_core::TrayControl for WinTray {
+    fn set(&self, spec: Option<&gui_core::TraySpec>) {
+        self.shared
+            .queue
+            .borrow_mut()
+            .push_back(Cmd::Tray(spec.cloned()));
+        sys::post_drain(self.hwnd);
+    }
+    fn notify(&self, title: &str, text: &str) {
+        self.shared
+            .queue
+            .borrow_mut()
+            .push_back(Cmd::TrayNotify(title.to_string(), text.to_string()));
+        sys::post_drain(self.hwnd);
     }
 }
 
@@ -251,6 +305,19 @@ impl gui_core::WindowControl for WinCtl {
     }
     fn close(&self) {
         sys::post_command(self.hwnd, sys::WindowCmd::Close);
+    }
+    fn quit(&self) {
+        self.shared.close_hides.set(false);
+        sys::post_command(self.hwnd, sys::WindowCmd::Close);
+    }
+    fn set_visible(&self, on: bool) {
+        self.push(Cmd::Visible(on));
+    }
+    fn is_visible(&self) -> bool {
+        tray::is_visible(self.hwnd)
+    }
+    fn set_close_hides(&self, on: bool) {
+        self.shared.close_hides.set(on);
     }
     fn is_maximized(&self) -> bool {
         sys::is_zoomed(self.hwnd)
@@ -457,6 +524,35 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
             }
             return Some(0);
         }
+        sys::WM_CLOSE if rt.host().ctl.close_hides.get() => {
+            // tray app: the X hides the window, `window().quit()` ends it
+            rt.host()
+                .ctl
+                .queue
+                .borrow_mut()
+                .push_back(Cmd::Visible(false));
+            sys::post_drain(hwnd);
+            return Some(0);
+        }
+        tray::WM_TRAY => {
+            use gui_core::TrayEvent as T;
+            let ev = match lparam as u32 & 0xFFFF {
+                tray::WM_LBUTTONUP => Some(T::Click),
+                tray::WM_LBUTTONDBLCLK => Some(T::DoubleClick),
+                tray::WM_RBUTTONUP => Some(T::RightClick),
+                tray::WM_MBUTTONUP => Some(T::MiddleClick),
+                _ => None,
+            };
+            if let Some(ev) = ev {
+                rt.tray_event(ev);
+            }
+            return Some(0);
+        }
+        // a native menu pick (the tray menu is the only menu)
+        tray::WM_COMMAND if lparam == 0 && (wparam >> 16) == 0 && (wparam & 0xFFFF) != 0 => {
+            rt.tray_event(gui_core::TrayEvent::Menu((wparam & 0xFFFF) as u16));
+            return Some(0);
+        }
         #[cfg(feature = "webview")]
         sys::WM_CLOSE => {
             rt.host().web.close_all();
@@ -596,7 +692,31 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
         }
 
         // ---- keyboard ----
-        // (WM_SYSKEYDOWN is left to the default handler so Alt+F4 etc. keep working.)
+        // Alt+key arrives as WM_SYSKEYDOWN. The UI gets it first (Alt+arrows are shortcuts);
+        // whatever it doesn't take (Alt+F4, Alt+Space, a bare Alt) goes to Windows.
+        sys::WM_SYSKEYDOWN | sys::WM_SYSKEYUP => {
+            let ke = KeyEvent {
+                key: sys::map_vk(wparam as u32),
+                mods: sys::modifiers(),
+                repeat: sys::is_repeat(lparam),
+            };
+            if msg == sys::WM_SYSKEYDOWN {
+                let taken = rt.event(Event::KeyDown(ke));
+                rt.host().sys_consumed.set(taken);
+                if !taken {
+                    return None;
+                }
+            } else {
+                rt.event(Event::KeyUp(ke));
+                return None;
+            }
+        }
+        // the character that goes with a shortcut the UI took must not beep
+        sys::WM_SYSCHAR => {
+            if !rt.host().sys_consumed.replace(false) {
+                return None;
+            }
+        }
         sys::WM_KEYDOWN | sys::WM_KEYUP => {
             let ke = KeyEvent {
                 key: sys::map_vk(wparam as u32),
@@ -674,6 +794,9 @@ pub fn run_with<A: App + 'static>(
         backdrop: Cell::new(Backdrop::Opaque),
         dark: Cell::new(false),
         shadow: Cell::new(!options.no_shadow),
+        close_hides: Cell::new(false),
+        tray: RefCell::new(tray::TrayState::default()),
+        taskbar_created: Cell::new(tray::taskbar_created_message()),
         #[cfg(feature = "webview")]
         web: web::WebManager::default(),
     });
@@ -709,6 +832,10 @@ pub fn run_with<A: App + 'static>(
     gui_core::set_clipboard(Box::new(WinClipboard(hwnd)));
     #[cfg(feature = "webview")]
     gui_core::set_web_control(Box::new(web::WebCtl::new(ctl.web.clone(), hwnd)));
+    gui_core::set_tray_control(Box::new(WinTray {
+        hwnd,
+        shared: ctl.clone(),
+    }));
     gui_core::set_window_control(Box::new(WinCtl {
         hwnd,
         shared: ctl.clone(),
@@ -728,6 +855,7 @@ pub fn run_with<A: App + 'static>(
             hwnd,
             tracking_leave: Cell::new(false),
             high_surrogate: Cell::new(0),
+            sys_consumed: Cell::new(false),
             frameless: options.frameless,
             ctl: ctl.clone(),
             nc_tracking: Cell::new(false),

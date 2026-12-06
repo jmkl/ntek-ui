@@ -60,8 +60,10 @@ impl<A: App, H: Host> Runtime<A, H> {
         text.set_scale(scale);
         let size = (size.0.max(1), size.1.max(1));
         let gpu = Gpu::new(display, window, size.0, size.1, transparent)?;
+        let mut ui = Ui::new(app);
+        ui.set_scale(scale);
         Ok(Self {
-            ui: Ui::new(app),
+            ui,
             gpu,
             text,
             host,
@@ -107,6 +109,13 @@ impl<A: App, H: Host> Runtime<A, H> {
         self.host.request_redraw();
     }
 
+    /// The tray icon was clicked or one of its menu items chosen (see `App::tray_event`).
+    pub fn tray_event(&mut self, event: gui_core::TrayEvent) {
+        if self.ui.tray_event(event) {
+            self.host.request_redraw();
+        }
+    }
+
     /// A named web view reported something (see `App::web_event`).
     pub fn web_event(&mut self, name: &str, event: gui_core::WebEvent) {
         if self.ui.web_event(name, event) {
@@ -139,12 +148,14 @@ impl<A: App, H: Host> Runtime<A, H> {
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
         self.text.set_scale(scale);
+        self.ui.set_scale(scale);
         self.ui.invalidate(); // text metrics changed
         self.host.request_redraw();
     }
 
-    /// Input in *device* pixels; positions are converted to logical here.
-    pub fn event(&mut self, e: Event) {
+    /// Input in *device* pixels; positions are converted to logical here. True when the UI
+    /// did something with it (a redraw was requested).
+    pub fn event(&mut self, e: Event) -> bool {
         let s = self.scale;
         let l = |p: Point| Point {
             x: p.x / s,
@@ -171,9 +182,11 @@ impl<A: App, H: Host> Runtime<A, H> {
         };
         let ui = &mut self.ui;
         // handlers (text fields) measure text through this while they run
-        if gui_core::scope_text_measure(&mut self.text, || ui.event(e)) {
+        let taken = gui_core::scope_text_measure(&mut self.text, || ui.event(e));
+        if taken {
             self.host.request_redraw();
         }
+        taken
     }
 
     /// Run (view ->) layout -> paint -> render. Call from the backend's paint handler.

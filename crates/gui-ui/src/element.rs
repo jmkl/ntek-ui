@@ -121,6 +121,7 @@ pub struct Element<M> {
     pub(crate) focus_flag: bool,
     pub(crate) autofocus: bool,
     pub(crate) focus_name: Option<String>,
+    pub(crate) hotkeys: Vec<gui_core::Hotkey>,
     pub(crate) disabled: bool,
     pub(crate) overlays: Vec<Overlay<M>>,
     pub(crate) role: Option<WindowRole>,
@@ -129,7 +130,86 @@ pub struct Element<M> {
     pub(crate) icon: Option<IconSpec>,
     pub(crate) anim: Option<Animation>,
     pub(crate) exit: Option<Animation>,
+    pub(crate) exit_space: gui_style::ExitSpace,
+    pub(crate) virt: Option<VirtSpec<M>>,
     pub(crate) site: &'static Location<'static>,
+}
+
+/// What a virtualized list / grid needs: how many cells, their size, and how to make one.
+pub(crate) struct VirtSpec<M> {
+    pub count: usize,
+    /// `None`: one column as wide as the box (a list)
+    pub item_w: Option<f32>,
+    pub item_h: f32,
+    pub gap: (f32, f32),
+    /// rows built beyond the visible ones on each side
+    pub overscan: usize,
+    /// grid: widen the cells so each row fills the box exactly
+    pub stretch: bool,
+    pub build: Rc<dyn Fn(usize) -> Element<M>>,
+    /// the cell the keyboard cursor is on (app state; `None` = none yet)
+    pub active: Option<usize>,
+    pub on_active: Option<Rc<dyn Fn(usize) -> M>>,
+    pub on_activate: Option<Rc<dyn Fn(usize) -> M>>,
+}
+
+/// A scrolling list of `count` equally tall rows (`item_h` logical px) of which only the
+/// visible ones exist: `build(i)` is called for the rows on screen (and a couple beyond), as the
+/// scroll position changes, never for the other thousands. Size it like any element
+/// (`.h(..)` / `.flex_1()`); it scrolls vertically by itself (wheel, keys, touch pad).
+///
+/// Rows get a fixed height and the full width; don't set those yourself. `build` runs outside
+/// `view()`, so cache whatever is expensive to make (decoded images) in your app state and
+/// clone it in. Overlays inside rows aren't supported.
+#[track_caller]
+pub fn virtual_list<M>(
+    count: usize,
+    item_h: f32,
+    build: impl Fn(usize) -> Element<M> + 'static,
+) -> Element<M> {
+    virtual_cells(count, None, item_h, Rc::new(build), Location::caller())
+}
+
+/// Like `virtual_list`, laid out as a grid of `item_w` x `item_h` cells (logical px) with as
+/// many columns as fit the width; the last row may be partly empty. `.cell_gap(x, y)` spaces
+/// the cells, `.cell_stretch(true)` widens them so rows fill the width.
+#[track_caller]
+pub fn virtual_grid<M>(
+    count: usize,
+    item_w: f32,
+    item_h: f32,
+    build: impl Fn(usize) -> Element<M> + 'static,
+) -> Element<M> {
+    virtual_cells(
+        count,
+        Some(item_w.max(1.0)),
+        item_h,
+        Rc::new(build),
+        Location::caller(),
+    )
+}
+
+fn virtual_cells<M>(
+    count: usize,
+    item_w: Option<f32>,
+    item_h: f32,
+    build: Rc<dyn Fn(usize) -> Element<M>>,
+    site: &'static Location<'static>,
+) -> Element<M> {
+    let mut e = Element::new(Kind::Div, site).overflow_y_scroll();
+    e.virt = Some(VirtSpec {
+        count,
+        item_w,
+        item_h: item_h.max(1.0),
+        gap: (0.0, 0.0),
+        overscan: 2,
+        stretch: false,
+        build,
+        active: None,
+        on_active: None,
+        on_activate: None,
+    });
+    e
 }
 
 #[track_caller]
@@ -202,7 +282,8 @@ impl<M> Element<M> {
     }
 
     /// Rotate an `icon` by `deg` degrees clockwise around its center (a static angle; use
-    /// `animate(Animation::spin(..))` to move it).
+    /// `animate(Animation::spin(..))` to keep it turning, or the style `.rotate(deg)` with
+    /// `.transition(ms)` to turn it smoothly between two angles).
     pub fn icon_rotate(mut self, deg: f32) -> Self {
         if let Some(i) = &mut self.icon {
             i.rotate = deg;
@@ -233,6 +314,68 @@ impl<M> Element<M> {
         self
     }
 
+    /// What the removed element's place does while its `exit` plays. By default siblings
+    /// close the gap at once; `ExitSpace::Hold` keeps the space until the exit ends, and
+    /// `ExitSpace::Collapse` shrinks it away along the parent's direction so the neighbours
+    /// slide together (list items).
+    pub fn exit_space(mut self, s: gui_style::ExitSpace) -> Self {
+        self.exit_space = s;
+        self
+    }
+
+    /// `virtual_list` / `virtual_grid`: space between the cells, logical px.
+    pub fn cell_gap(mut self, x: f32, y: f32) -> Self {
+        if let Some(v) = &mut self.virt {
+            v.gap = (x.max(0.0), y.max(0.0));
+        }
+        self
+    }
+
+    /// Virtual list / grid: the cell the keyboard cursor is on. The app owns it: arrow keys
+    /// (when the list has focus or `Action::nav` targets it) ask for a new one through
+    /// `on_cell_active`. Changing it scrolls the cell into view.
+    pub fn active_cell(mut self, index: Option<usize>) -> Self {
+        if let Some(v) = &mut self.virt {
+            v.active = index;
+        }
+        self
+    }
+
+    /// Virtual list / grid: the keyboard wants the cursor on cell `i` (arrows, PageUp/Down,
+    /// Home/End). Store it and pass it back with `active_cell`. Give the list `.focusable()`
+    /// so clicking it focuses it.
+    pub fn on_cell_active(mut self, f: impl Fn(usize) -> M + 'static) -> Self {
+        if let Some(v) = &mut self.virt {
+            v.on_active = Some(Rc::new(f));
+        }
+        self
+    }
+
+    /// Virtual list / grid: Enter (or `Action::press` on the list) with the cursor on cell `i`.
+    pub fn on_cell_activate(mut self, f: impl Fn(usize) -> M + 'static) -> Self {
+        if let Some(v) = &mut self.virt {
+            v.on_activate = Some(Rc::new(f));
+        }
+        self
+    }
+
+    /// `virtual_grid`: widen the cells so every row fills the width.
+    pub fn cell_stretch(mut self, on: bool) -> Self {
+        if let Some(v) = &mut self.virt {
+            v.stretch = on;
+        }
+        self
+    }
+
+    /// `virtual_list` / `virtual_grid`: rows built above and below the visible ones (default
+    /// 2). More makes fast scrolling safer and rebuilds rarer, at a cost per rebuild.
+    pub fn overscan(mut self, rows: usize) -> Self {
+        if let Some(v) = &mut self.virt {
+            v.overscan = rows;
+        }
+        self
+    }
+
     /// Multiply the image by `c` (use alpha to fade it, a color to recolor white icons).
     pub fn image_tint(mut self, c: Color) -> Self {
         if let Some(i) = &mut self.image {
@@ -251,6 +394,7 @@ impl<M> Element<M> {
             focus_flag: false,
             autofocus: false,
             focus_name: None,
+            hotkeys: Vec::new(),
             disabled: false,
             overlays: Vec::new(),
             role: None,
@@ -259,6 +403,8 @@ impl<M> Element<M> {
             icon: None,
             anim: None,
             exit: None,
+            exit_space: gui_style::ExitSpace::Release,
+            virt: None,
             site,
         }
     }
@@ -384,6 +530,28 @@ impl<M> Element<M> {
     /// A name for `set_focus(name)`, which moves keyboard focus here from `update`.
     pub fn focus_name(mut self, name: impl Into<String>) -> Self {
         self.focus_name = Some(name.into());
+        self
+    }
+
+    /// Give the element a name that keyboard shortcuts can address: `Action::focus("search")`,
+    /// `Action::press("save")`, `Action::nav("grid", Nav::Down)` (see `App::keys`). Same as
+    /// `focus_name`; names should be unique in the view.
+    pub fn name(self, name: impl Into<String>) -> Self {
+        self.focus_name(name)
+    }
+
+    /// Pressing this key combination (`"ctrl+s"`, `"f2"`, `"/"`) activates the element as if
+    /// it was clicked (a focusable element without a click handler takes focus instead),
+    /// wherever the keyboard focus is. Plain keys without ctrl/alt are ignored while a text
+    /// field has focus. Can be given several times.
+    ///
+    /// # Panics
+    /// If `spec` isn't a valid key combination.
+    pub fn hotkey(mut self, spec: &str) -> Self {
+        let hk = gui_core::Hotkey::parse(spec).unwrap_or_else(|| {
+            panic!("invalid hotkey {spec:?} (examples: \"ctrl+k\", \"alt+right\", \"/\")")
+        });
+        self.hotkeys.push(hk);
         self
     }
 

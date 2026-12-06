@@ -7,8 +7,12 @@
 //! `polygon`; `fill`, `stroke`, `stroke-width`, `fill-rule`, `fill-opacity`, `stroke-opacity`,
 //! `opacity`, `stroke-dasharray`. Colors are ignored (an icon is a mask): `none` turns a paint
 //! off, anything else (`currentColor`, `#000`, `url(#g)`) paints solid.
-//! Not supported (skipped): transforms, `<use>`, gradients' alpha ramps, masks, clip paths,
-//! text, CSS `style`; stroke joins and caps are always round.
+//! Also: `transform` (matrix / translate / scale / rotate / skewX / skewY, on any element),
+//! `<use>` of any element or `<symbol>` with an id (x / y, nested transforms), and linear /
+//! radial gradients as *alpha ramps*: a gradient fill or stroke fades the mask by its
+//! `stop-opacity` (stop colors are ignored like every color).
+//! Not supported (skipped): masks, clip paths, text, CSS `style`; stroke joins and caps are
+//! always round.
 
 use crate::Image;
 use std::collections::HashMap;
@@ -25,6 +29,12 @@ enum Seg {
 #[derive(Clone, Debug)]
 struct Shape {
     path: Vec<Seg>,
+    /// gradient alpha ramps (`fill="url(#g)"`) and what they need to be placed
+    fill_grad: Option<Arc<Grad>>,
+    stroke_grad: Option<Arc<Grad>>,
+    /// the shape's transform and bounding box (user space), for gradient placement
+    xf: Affine,
+    bbox: [f32; 4],
     fill: bool,
     even_odd: bool,
     fill_opacity: f32,
@@ -40,6 +50,96 @@ struct Parsed {
     /// the size the file asks for (width/height, else the viewBox), in px
     size: (f32, f32),
     shapes: Vec<Shape>,
+}
+
+/// `[a, b, c, d, e, f]`: x' = a x + c y + e, y' = b x + d y + f (the SVG matrix order).
+type Affine = [f32; 6];
+const IDENTITY: Affine = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// `a` then `b` applied after it: the transform of a child inside a parent is `mul(parent, own)`.
+fn mul(a: &Affine, b: &Affine) -> Affine {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
+
+fn apply_xf(m: &Affine, x: f32, y: f32) -> (f32, f32) {
+    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+/// A `transform="..."` list, applied left to right as written.
+fn parse_transform(v: &str) -> Affine {
+    let mut out = IDENTITY;
+    let mut rest = v;
+    while let Some(open) = rest.find('(') {
+        let name = rest[..open].trim().trim_start_matches(',').trim();
+        let Some(close) = rest[open..].find(')') else {
+            break;
+        };
+        let args: Vec<f32> = rest[open + 1..open + close]
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        rest = &rest[open + close + 1..];
+        let a = |i: usize| args.get(i).copied();
+        let t: Affine = match (name, args.len()) {
+            ("matrix", 6) => [args[0], args[1], args[2], args[3], args[4], args[5]],
+            ("translate", 1 | 2) => [1.0, 0.0, 0.0, 1.0, args[0], a(1).unwrap_or(0.0)],
+            ("scale", 1 | 2) => [args[0], 0.0, 0.0, a(1).unwrap_or(args[0]), 0.0, 0.0],
+            ("rotate", 1 | 3) => {
+                let (s, c) = args[0].to_radians().sin_cos();
+                let (cx, cy) = (a(1).unwrap_or(0.0), a(2).unwrap_or(0.0));
+                // translate(c) rotate translate(-c)
+                [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy]
+            }
+            ("skewX", 1) => [1.0, 0.0, args[0].to_radians().tan(), 1.0, 0.0, 0.0],
+            ("skewY", 1) => [1.0, args[0].to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
+            _ => continue,
+        };
+        out = mul(&out, &t);
+    }
+    out
+}
+
+/// An alpha ramp: the opacity of a gradient's stops along its axis.
+#[derive(Debug)]
+struct Grad {
+    radial: bool,
+    /// linear: x1 y1 x2 y2; radial: cx cy r (unused)
+    geom: [f32; 4],
+    /// coordinates are fractions of the shape's bounding box (the default)
+    bbox_units: bool,
+    xf: Affine,
+    /// (offset, alpha), sorted
+    stops: Vec<(f32, f32)>,
+}
+
+impl Grad {
+    fn alpha(&self, t: f32) -> f32 {
+        let (first, last) = (self.stops.first(), self.stops.last());
+        let (Some(f), Some(l)) = (first, last) else {
+            return 1.0;
+        };
+        if t <= f.0 {
+            return f.1;
+        }
+        if t >= l.0 {
+            return l.1;
+        }
+        for w in self.stops.windows(2) {
+            if t <= w[1].0 {
+                let span = (w[1].0 - w[0].0).max(1e-6);
+                return w[0].1 + (w[1].1 - w[0].1) * (t - w[0].0) / span;
+            }
+        }
+        l.1
+    }
 }
 
 type RasterCache = Mutex<HashMap<(u32, u32, i32), Image>>;
@@ -94,7 +194,11 @@ impl Icon {
         }
         let rgba = render(&self.parsed, w, h, step as f32 * ROTATE_STEP);
         let img = Image::from_rgba(w, h, rgba).expect("sized buffer");
-        self.cache.lock().unwrap().insert(key, img.clone());
+        let mut cache = self.cache.lock().unwrap();
+        if cache.len() >= 192 {
+            cache.clear(); // sizes change with the window scale / animated sizes: stay bounded
+        }
+        cache.insert(key, img.clone());
         img
     }
 }
@@ -147,6 +251,10 @@ struct Style {
     stroke_opacity: f32,
     opacity: f32,
     dash: Vec<f32>,
+    xf: Affine,
+    /// `url(#id)` paints (the mask uses the gradient's alpha ramp)
+    fill_ref: Option<String>,
+    stroke_ref: Option<String>,
 }
 
 impl Default for Style {
@@ -160,8 +268,17 @@ impl Default for Style {
             stroke_opacity: 1.0,
             opacity: 1.0,
             dash: Vec::new(),
+            xf: IDENTITY,
+            fill_ref: None,
+            stroke_ref: None,
         }
     }
+}
+
+fn url_ref(v: &str) -> Option<String> {
+    let r = v.strip_prefix("url(")?;
+    let r = r[..r.find(')')?].trim().trim_matches(['"', '\'']);
+    Some(r.strip_prefix('#')?.to_string())
 }
 
 impl Style {
@@ -170,8 +287,15 @@ impl Style {
         let paint = |v: &str| !matches!(v, "none" | "transparent");
         let num = |v: &str| v.trim_end_matches("px").trim().parse::<f32>().ok();
         match k {
-            "fill" => self.fill = paint(v),
-            "stroke" => self.stroke = paint(v),
+            "fill" => {
+                self.fill = paint(v);
+                self.fill_ref = url_ref(v);
+            }
+            "stroke" => {
+                self.stroke = paint(v);
+                self.stroke_ref = url_ref(v);
+            }
+            "transform" => self.xf = mul(&self.xf, &parse_transform(v)),
             "stroke-width" => {
                 if let Some(n) = num(v) {
                     self.stroke_width = n.max(0.0)
@@ -249,178 +373,446 @@ fn parse_attrs(s: &str) -> Vec<(String, String)> {
     out
 }
 
-fn parse(svg: &str) -> Result<Parsed, String> {
-    let mut vb: Option<[f32; 4]> = None;
-    let mut size: Option<(f32, f32)> = None;
-    let mut shapes = Vec::new();
-    let mut stack: Vec<Style> = vec![Style::default()];
-    let mut saw_svg = false;
+/// The tag starting at `svg[i]` (a '<' that is not a comment / declaration): its inside (without
+/// the angle brackets) and the index after it. Quoted '>' do not end it.
+fn tag_at(svg: &str, i: usize) -> Result<(&str, usize), String> {
+    let rest = &svg[i..];
+    let tb = rest.as_bytes();
+    let mut j = 1;
+    let mut quote = 0u8;
+    while j < tb.len() {
+        let c = tb[j];
+        if quote != 0 {
+            if c == quote {
+                quote = 0;
+            }
+        } else if c == b'"' || c == b'\'' {
+            quote = c;
+        } else if c == b'>' {
+            break;
+        }
+        j += 1;
+    }
+    if j >= tb.len() {
+        return Err("unterminated tag".into());
+    }
+    Ok((&rest[1..j], i + j + 1))
+}
+
+/// Skip a comment / declaration / processing instruction at `svg[i]`; None if there is none.
+fn skip_misc(svg: &str, i: usize) -> Option<usize> {
+    let rest = &svg[i..];
+    if rest.starts_with("<!--") {
+        Some(i + rest.find("-->").map_or(rest.len(), |e| e + 3))
+    } else if rest.starts_with("<?") || rest.starts_with("<!") {
+        Some(i + rest.find('>').map_or(rest.len(), |e| e + 1))
+    } else {
+        None
+    }
+}
+
+fn split_tag(tag: &str) -> (&str, Vec<(String, String)>, bool) {
+    let name_end = tag
+        .find(|c: char| c.is_whitespace() || c == '/')
+        .unwrap_or(tag.len());
+    (
+        &tag[..name_end],
+        parse_attrs(&tag[name_end..]),
+        tag.ends_with('/'),
+    )
+}
+
+/// End index of the element opened by the tag that ended at `after` (including its close tag).
+fn element_end(svg: &str, name: &str, after: usize) -> usize {
+    let mut depth = 1;
+    let mut i = after;
+    while let Some(rel) = svg[i..].find('<') {
+        i += rel;
+        if let Some(n) = skip_misc(svg, i) {
+            i = n;
+            continue;
+        }
+        let Ok((tag, next)) = tag_at(svg, i) else {
+            break;
+        };
+        i = next;
+        if let Some(close) = tag.strip_prefix('/') {
+            if close.trim() == name {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+        } else {
+            let (n, _, self_closing) = split_tag(tag);
+            if n == name && !self_closing {
+                depth += 1;
+            }
+        }
+    }
+    svg.len()
+}
+
+/// Everything `<use>` and gradient paints refer to by id, found before drawing starts (a
+/// reference may come before its definition).
+#[derive(Default)]
+struct Defs {
+    /// element id -> its source range
+    elements: HashMap<String, (usize, usize)>,
+    grads: HashMap<String, Arc<Grad>>,
+}
+
+fn collect_defs(svg: &str) -> Defs {
+    let mut d = Defs::default();
+    let mut raw: HashMap<String, (bool, Vec<(String, String)>, Vec<(f32, f32)>)> = HashMap::new();
     let mut i = 0;
     while let Some(rel) = svg[i..].find('<') {
         i += rel;
-        let rest = &svg[i..];
-        if rest.starts_with("<!--") {
-            i += rest.find("-->").map_or(rest.len(), |e| e + 3);
+        if let Some(n) = skip_misc(svg, i) {
+            i = n;
             continue;
         }
-        if rest.starts_with("<?") || rest.starts_with("<!") {
-            i += rest.find('>').map_or(rest.len(), |e| e + 1);
+        let Ok((tag, next)) = tag_at(svg, i) else {
+            break;
+        };
+        let start = i;
+        i = next;
+        if tag.starts_with('/') {
             continue;
         }
-        // the end of this tag, skipping quoted '>'
-        let tb = rest.as_bytes();
-        let mut j = 1;
-        let mut quote = 0u8;
-        while j < tb.len() {
-            let c = tb[j];
-            if quote != 0 {
-                if c == quote {
-                    quote = 0;
-                }
-            } else if c == b'"' || c == b'\'' {
-                quote = c;
-            } else if c == b'>' {
-                break;
-            }
-            j += 1;
-        }
-        if j >= tb.len() {
-            return Err("unterminated tag".into());
-        }
-        let tag = &rest[1..j];
-        i += j + 1;
-        if let Some(name) = tag.strip_prefix('/') {
-            if matches!(name.trim(), "g" | "svg") && stack.len() > 1 {
-                stack.pop();
-            }
-            continue;
-        }
-        let self_closing = tag.ends_with('/');
-        let name_end = tag
-            .find(|c: char| c.is_whitespace() || c == '/')
-            .unwrap_or(tag.len());
-        let name = &tag[..name_end];
-        let attrs = parse_attrs(&tag[name_end..]);
-
-        if matches!(
-            name,
-            "defs"
-                | "clipPath"
-                | "mask"
-                | "linearGradient"
-                | "radialGradient"
-                | "pattern"
-                | "symbol"
-                | "style"
-                | "title"
-                | "desc"
-                | "metadata"
-        ) {
-            if !self_closing {
-                let close = format!("</{name}>");
-                i += svg[i..]
-                    .find(&close)
-                    .map_or(svg.len() - i, |e| e + close.len());
-            }
-            continue;
-        }
-
-        let mut st = stack.last().cloned().unwrap_or_default();
-        for (k, v) in &attrs {
-            st.apply(k, v);
-        }
-        match name {
-            "svg" | "g" => {
-                if name == "svg" && !saw_svg {
-                    saw_svg = true;
-                    if let Some(v) = attr(&attrs, "viewBox") {
-                        let n: Vec<f32> = v
-                            .split(|c: char| c == ',' || c.is_whitespace())
-                            .filter(|s| !s.is_empty())
-                            .filter_map(|s| s.parse().ok())
-                            .collect();
-                        if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 {
-                            vb = Some([n[0], n[1], n[2], n[3]]);
-                        }
-                    }
-                    let (w, h) = (fattr(&attrs, "width"), fattr(&attrs, "height"));
-                    if w > 0.0 && h > 0.0 {
-                        size = Some((w, h));
-                    }
-                }
-                if !self_closing {
-                    stack.push(st);
-                }
-            }
-            _ => {
-                let d = match name {
-                    "path" => attr(&attrs, "d").unwrap_or("").to_string(),
-                    "rect" => rect_path(&attrs),
-                    "circle" => {
-                        let r = fattr(&attrs, "r");
-                        ellipse_path(fattr(&attrs, "cx"), fattr(&attrs, "cy"), r, r)
-                    }
-                    "ellipse" => ellipse_path(
-                        fattr(&attrs, "cx"),
-                        fattr(&attrs, "cy"),
-                        fattr(&attrs, "rx"),
-                        fattr(&attrs, "ry"),
-                    ),
-                    "line" => format!(
-                        "M{} {}L{} {}",
-                        fattr(&attrs, "x1"),
-                        fattr(&attrs, "y1"),
-                        fattr(&attrs, "x2"),
-                        fattr(&attrs, "y2")
-                    ),
-                    "polyline" | "polygon" => {
-                        let pts = attr(&attrs, "points").unwrap_or("");
-                        let n: Vec<&str> = pts
-                            .split(|c: char| c == ',' || c.is_whitespace())
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        let mut s = String::new();
-                        for (k, p) in n.chunks_exact(2).enumerate() {
-                            s.push_str(if k == 0 { "M" } else { "L" });
-                            s.push_str(&format!("{} {}", p[0], p[1]));
-                        }
-                        if name == "polygon" {
-                            s.push('Z');
-                        }
-                        s
-                    }
-                    _ => continue,
+        let (name, attrs, self_closing) = split_tag(tag);
+        let id = attr(&attrs, "id").map(str::to_string);
+        if matches!(name, "linearGradient" | "radialGradient") {
+            let end = if self_closing {
+                i
+            } else {
+                element_end(svg, name, i)
+            };
+            let mut stops = Vec::new();
+            let mut k = i;
+            while k < end {
+                let Some(rel) = svg[k..end].find('<') else {
+                    break;
                 };
-                if d.is_empty() {
+                k += rel;
+                if let Some(n) = skip_misc(svg, k) {
+                    k = n;
                     continue;
                 }
-                let path = parse_path(&d)?;
-                if path.is_empty() || !(st.fill || st.stroke) || st.opacity <= 0.0 {
-                    continue;
+                let Ok((t, n)) = tag_at(svg, k) else { break };
+                k = n;
+                let (sn, sa, _) = split_tag(t);
+                if sn == "stop" {
+                    let mut off = attr(&sa, "offset").unwrap_or("0").trim().to_string();
+                    let pct = off.ends_with('%');
+                    if pct {
+                        off.pop();
+                    }
+                    let off: f32 = off.parse().unwrap_or(0.0);
+                    let off = if pct { off / 100.0 } else { off };
+                    let mut op = attr(&sa, "stop-opacity")
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(1.0f32);
+                    if let Some(st) = attr(&sa, "style") {
+                        for kv in st.split(';') {
+                            if let Some(("stop-opacity", v)) =
+                                kv.split_once(':').map(|(a, b)| (a.trim(), b.trim()))
+                            {
+                                op = v.parse().unwrap_or(op);
+                            }
+                        }
+                    }
+                    stops.push((off.clamp(0.0, 1.0), op.clamp(0.0, 1.0)));
                 }
-                shapes.push(Shape {
-                    path,
-                    fill: st.fill,
-                    even_odd: st.even_odd,
-                    fill_opacity: st.fill_opacity * st.opacity,
-                    stroke: st.stroke && st.stroke_width > 0.0,
-                    stroke_width: st.stroke_width,
-                    stroke_opacity: st.stroke_opacity * st.opacity,
-                    dash: st.dash.clone(),
-                });
             }
+            if let Some(id) = id {
+                raw.insert(id, (name == "radialGradient", attrs, stops));
+            }
+            i = end;
+            continue;
+        }
+        if let Some(id) = id {
+            let end = if self_closing {
+                i
+            } else {
+                element_end(svg, name, i)
+            };
+            d.elements.insert(id, (start, end));
         }
     }
-    if !saw_svg {
+    // resolve: stops inherited through href, attributes with their defaults
+    for (id, (radial, attrs, stops)) in &raw {
+        let mut stops = stops.clone();
+        let mut hops = 0;
+        let mut cur = attr(attrs, "href").or_else(|| attr(attrs, "xlink:href"));
+        while stops.is_empty() && hops < 8 {
+            let Some(r) = cur.and_then(|h| h.strip_prefix('#')) else {
+                break;
+            };
+            let Some((_, a2, s2)) = raw.get(r) else { break };
+            stops = s2.clone();
+            cur = attr(a2, "href").or_else(|| attr(a2, "xlink:href"));
+            hops += 1;
+        }
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let frac = |name: &str, default: f32| -> f32 {
+            attr(attrs, name).map_or(default, |v| {
+                let v = v.trim();
+                match v.strip_suffix('%') {
+                    Some(p) => p.parse::<f32>().unwrap_or(default * 100.0) / 100.0,
+                    None => v.parse().unwrap_or(default),
+                }
+            })
+        };
+        let bbox_units = attr(attrs, "gradientUnits") != Some("userSpaceOnUse");
+        let geom = if *radial {
+            [frac("cx", 0.5), frac("cy", 0.5), frac("r", 0.5), 0.0]
+        } else {
+            [
+                frac("x1", 0.0),
+                frac("y1", 0.0),
+                frac("x2", 1.0),
+                frac("y2", 0.0),
+            ]
+        };
+        d.grads.insert(
+            id.clone(),
+            Arc::new(Grad {
+                radial: *radial,
+                geom,
+                bbox_units,
+                xf: attr(attrs, "gradientTransform").map_or(IDENTITY, parse_transform),
+                stops,
+            }),
+        );
+    }
+    d
+}
+
+struct Walk<'a> {
+    full: &'a str,
+    defs: Defs,
+    vb: Option<[f32; 4]>,
+    size: Option<(f32, f32)>,
+    shapes: Vec<Shape>,
+    stack: Vec<Style>,
+    saw_svg: bool,
+    /// nesting of `<use>` being expanded (limits cycles)
+    use_depth: u32,
+}
+
+fn parse(svg: &str) -> Result<Parsed, String> {
+    let mut w = Walk {
+        full: svg,
+        defs: collect_defs(svg),
+        vb: None,
+        size: None,
+        shapes: Vec::new(),
+        stack: vec![Style::default()],
+        saw_svg: false,
+        use_depth: 0,
+    };
+    w.walk(0, svg.len())?;
+    if !w.saw_svg {
         return Err("no <svg> element".into());
     }
-    let (vb, size) = match (vb, size) {
+    let (vb, size) = match (w.vb, w.size) {
         (Some(v), Some(s)) => (v, s),
         (Some(v), None) => (v, (v[2], v[3])),
         (None, Some(s)) => ([0.0, 0.0, s.0, s.1], s),
         (None, None) => return Err("svg has neither viewBox nor width/height".into()),
     };
-    Ok(Parsed { vb, size, shapes })
+    Ok(Parsed {
+        vb,
+        size,
+        shapes: w.shapes,
+    })
+}
+
+fn bounds(path: &[Seg]) -> [f32; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut add = |x: f32, y: f32| {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    };
+    for s in path {
+        match *s {
+            Seg::M(x, y) | Seg::L(x, y) => add(x, y),
+            Seg::C(a, b, c, d, e, f) => {
+                add(a, b);
+                add(c, d);
+                add(e, f);
+            }
+            Seg::Z => {}
+        }
+    }
+    if x0 > x1 {
+        return [0.0; 4];
+    }
+    [x0, y0, x1 - x0, y1 - y0]
+}
+
+impl Walk<'_> {
+    /// Interpret the elements in `full[from..to]`.
+    fn walk(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let svg = &self.full[..to];
+        let mut i = from;
+        while let Some(rel) = svg[i..].find('<') {
+            i += rel;
+            if let Some(n) = skip_misc(svg, i) {
+                i = n;
+                continue;
+            }
+            let (tag, next) = tag_at(svg, i)?;
+            i = next;
+            if let Some(name) = tag.strip_prefix('/') {
+                if matches!(name.trim(), "g" | "svg" | "symbol") && self.stack.len() > 1 {
+                    self.stack.pop();
+                }
+                continue;
+            }
+            let (name, attrs, self_closing) = split_tag(tag);
+            let in_use = self.use_depth > 0;
+
+            // definitions: not drawn where they stand (only `<use>` draws them)
+            let hidden = matches!(
+                name,
+                "defs"
+                    | "clipPath"
+                    | "mask"
+                    | "linearGradient"
+                    | "radialGradient"
+                    | "pattern"
+                    | "style"
+                    | "title"
+                    | "desc"
+                    | "metadata"
+            ) || (name == "symbol" && !in_use);
+            if hidden {
+                if !self_closing {
+                    i = element_end(svg, name, i);
+                }
+                continue;
+            }
+
+            let mut st = self.stack.last().cloned().unwrap_or_default();
+            for (k, v) in &attrs {
+                st.apply(k, v);
+            }
+            match name {
+                "svg" | "g" | "symbol" => {
+                    if name == "svg" && !self.saw_svg {
+                        self.saw_svg = true;
+                        if let Some(v) = attr(&attrs, "viewBox") {
+                            let n: Vec<f32> = v
+                                .split(|c: char| c == ',' || c.is_whitespace())
+                                .filter(|s| !s.is_empty())
+                                .filter_map(|s| s.parse().ok())
+                                .collect();
+                            if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 {
+                                self.vb = Some([n[0], n[1], n[2], n[3]]);
+                            }
+                        }
+                        let (w, h) = (fattr(&attrs, "width"), fattr(&attrs, "height"));
+                        if w > 0.0 && h > 0.0 {
+                            self.size = Some((w, h));
+                        }
+                    }
+                    if !self_closing {
+                        self.stack.push(st);
+                    }
+                }
+                "use" => {
+                    let target = attr(&attrs, "href")
+                        .or_else(|| attr(&attrs, "xlink:href"))
+                        .and_then(|h| h.strip_prefix('#'));
+                    let range = target.and_then(|t| self.defs.elements.get(t).copied());
+                    if let (Some((a, b)), true) = (range, self.use_depth < 8) {
+                        let t = [1.0, 0.0, 0.0, 1.0, fattr(&attrs, "x"), fattr(&attrs, "y")];
+                        st.xf = mul(&st.xf, &t);
+                        let saved = std::mem::replace(&mut self.stack, vec![st]);
+                        self.use_depth += 1;
+                        let r = self.walk(a, b);
+                        self.use_depth -= 1;
+                        self.stack = saved;
+                        r?;
+                    }
+                }
+                _ => {
+                    let d = match name {
+                        "path" => attr(&attrs, "d").unwrap_or("").to_string(),
+                        "rect" => rect_path(&attrs),
+                        "circle" => {
+                            let r = fattr(&attrs, "r");
+                            ellipse_path(fattr(&attrs, "cx"), fattr(&attrs, "cy"), r, r)
+                        }
+                        "ellipse" => ellipse_path(
+                            fattr(&attrs, "cx"),
+                            fattr(&attrs, "cy"),
+                            fattr(&attrs, "rx"),
+                            fattr(&attrs, "ry"),
+                        ),
+                        "line" => format!(
+                            "M{} {}L{} {}",
+                            fattr(&attrs, "x1"),
+                            fattr(&attrs, "y1"),
+                            fattr(&attrs, "x2"),
+                            fattr(&attrs, "y2")
+                        ),
+                        "polyline" | "polygon" => {
+                            let pts = attr(&attrs, "points").unwrap_or("");
+                            let n: Vec<&str> = pts
+                                .split(|c: char| c == ',' || c.is_whitespace())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            let mut s = String::new();
+                            for (k, p) in n.chunks_exact(2).enumerate() {
+                                s.push_str(if k == 0 { "M" } else { "L" });
+                                s.push_str(&format!("{} {}", p[0], p[1]));
+                            }
+                            if name == "polygon" {
+                                s.push('Z');
+                            }
+                            s
+                        }
+                        _ => continue,
+                    };
+                    if d.is_empty() {
+                        continue;
+                    }
+                    let path = parse_path(&d)?;
+                    if path.is_empty() || !(st.fill || st.stroke) || st.opacity <= 0.0 {
+                        continue;
+                    }
+                    // the path stays in its own user space (gradients are placed there); the
+                    // transform is applied at render time, before the viewBox mapping
+                    let bbox = bounds(&path);
+                    let det = (st.xf[0] * st.xf[3] - st.xf[1] * st.xf[2]).abs().sqrt();
+                    let lin = if det > 0.0 { det } else { 1.0 };
+                    let grad = |r: &Option<String>| {
+                        r.as_ref().and_then(|id| self.defs.grads.get(id).cloned())
+                    };
+                    self.shapes.push(Shape {
+                        path,
+                        fill_grad: grad(&st.fill_ref),
+                        stroke_grad: grad(&st.stroke_ref),
+                        xf: st.xf,
+                        bbox,
+                        fill: st.fill,
+                        even_odd: st.even_odd,
+                        fill_opacity: st.fill_opacity * st.opacity,
+                        stroke: st.stroke && st.stroke_width > 0.0,
+                        stroke_width: st.stroke_width * lin,
+                        stroke_opacity: st.stroke_opacity * st.opacity,
+                        dash: st.dash.iter().map(|d| d * lin).collect(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn rect_path(a: &[(String, String)]) -> String {
@@ -874,10 +1266,18 @@ fn render(p: &Parsed, w: u32, h: u32, rotate_deg: f32) -> Vec<u8> {
     let (wu, hu) = (w as usize, h as usize);
     let mut total = vec![0.0f32; wu * hu];
     for shape in &p.shapes {
-        let polys = flatten(&shape.path, &map);
+        // user space -> (the shape's transform) -> viewBox / rotation -> device px
+        let sm = |x: f32, y: f32| {
+            let (a, b) = apply_xf(&shape.xf, x, y);
+            map(a, b)
+        };
+        let polys = flatten(&shape.path, &sm);
         if shape.fill {
             let mut cov = vec![0.0f32; wu * hu];
             fill(&polys, shape.even_odd, wu, hu, &mut cov);
+            if let Some(g) = &shape.fill_grad {
+                ramp(g, shape, &map, wu, &mut cov);
+            }
             union(&mut total, &cov, shape.fill_opacity);
         }
         if shape.stroke {
@@ -888,6 +1288,9 @@ fn render(p: &Parsed, w: u32, h: u32, rotate_deg: f32) -> Vec<u8> {
             };
             let mut cov = vec![0.0f32; wu * hu];
             stroke(&polys, shape.stroke_width * s * 0.5, wu, hu, &mut cov);
+            if let Some(g) = &shape.stroke_grad {
+                ramp(g, shape, &map, wu, &mut cov);
+            }
             union(&mut total, &cov, shape.stroke_opacity);
         }
     }
@@ -896,6 +1299,40 @@ fn render(p: &Parsed, w: u32, h: u32, rotate_deg: f32) -> Vec<u8> {
         rgba.extend_from_slice(&[255, 255, 255, (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8]);
     }
     rgba
+}
+
+/// Multiply `cov` (row width `w`) by the gradient's alpha at each pixel center.
+fn ramp(g: &Grad, shape: &Shape, map: &impl Fn(f32, f32) -> (f32, f32), w: usize, cov: &mut [f32]) {
+    // gradient coordinates -> gradientTransform -> bounding box -> shape transform -> pixels
+    let [bx, by, bw, bh] = shape.bbox;
+    let chain = |x: f32, y: f32| {
+        let (x, y) = apply_xf(&g.xf, x, y);
+        let (x, y) = if g.bbox_units {
+            (bx + x * bw, by + y * bh)
+        } else {
+            (x, y)
+        };
+        let (x, y) = apply_xf(&shape.xf, x, y);
+        map(x, y)
+    };
+    let t_at: Box<dyn Fn(f32, f32) -> f32> = if g.radial {
+        let c = chain(g.geom[0], g.geom[1]);
+        let e = chain(g.geom[0] + g.geom[2], g.geom[1]);
+        let r = ((e.0 - c.0).powi(2) + (e.1 - c.1).powi(2)).sqrt().max(1e-4);
+        Box::new(move |x, y| ((x - c.0).powi(2) + (y - c.1).powi(2)).sqrt() / r)
+    } else {
+        let p0 = chain(g.geom[0], g.geom[1]);
+        let p1 = chain(g.geom[2], g.geom[3]);
+        let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+        Box::new(move |x, y| ((x - p0.0) * dx + (y - p0.1) * dy) / len2)
+    };
+    for (i, c) in cov.iter_mut().enumerate() {
+        if *c > 0.0 {
+            let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+            *c *= g.alpha(t_at(x, y));
+        }
+    }
 }
 
 fn union(total: &mut [f32], cov: &[f32], opacity: f32) {
@@ -1081,6 +1518,73 @@ mod tests {
             "360 is the same frame as 0"
         );
         assert_eq!(icon.raster(40, 40, 90.0).id, up.id, "cached");
+    }
+
+    #[test]
+    fn transforms_move_scale_and_rotate() {
+        let svg = |t: &str| {
+            format!(
+                r#"<svg viewBox="0 0 20 20"><rect width="4" height="4" transform="{t}"/></svg>"#
+            )
+        };
+        let at = |t: &str, x: u32, y: u32| {
+            alpha(&Icon::from_svg(&svg(t)).unwrap().raster(20, 20, 0.0), x, y)
+        };
+        assert_eq!(at("", 2, 2), 255);
+        assert_eq!(at("translate(10 10)", 2, 2), 0);
+        assert_eq!(at("translate(10 10)", 12, 12), 255);
+        assert_eq!(at("scale(2)", 6, 6), 255);
+        assert_eq!(at("scale(2)", 9, 9), 0);
+        // a quarter turn about the origin sends (2,2) to (-2,2): off the canvas
+        assert_eq!(at("rotate(90)", 2, 2), 0);
+        assert_eq!(at("rotate(90 10 10)", 17, 2), 255);
+    }
+
+    #[test]
+    fn nested_transforms_compose() {
+        let svg = r#"<svg viewBox="0 0 20 20"><g transform="translate(10 0)"><g transform="translate(0 10)"><rect width="4" height="4"/></g></g></svg>"#;
+        let img = Icon::from_svg(svg).unwrap().raster(20, 20, 0.0);
+        assert_eq!(alpha(&img, 12, 12), 255);
+        assert_eq!(alpha(&img, 2, 2), 0);
+    }
+
+    #[test]
+    fn use_draws_a_defined_element_again() {
+        let svg = r##"<svg viewBox="0 0 20 20"><defs><rect id="b" width="4" height="4"/></defs><use href="#b"/><use href="#b" x="10" y="10"/></svg>"##;
+        let img = Icon::from_svg(svg).unwrap().raster(20, 20, 0.0);
+        assert_eq!(alpha(&img, 2, 2), 255);
+        assert_eq!(alpha(&img, 12, 12), 255);
+        assert_eq!(alpha(&img, 8, 8), 0);
+        // the definition itself is not drawn where it stands
+        let only_defs =
+            r#"<svg viewBox="0 0 20 20"><defs><rect id="b" width="4" height="4"/></defs></svg>"#;
+        let img = Icon::from_svg(only_defs).unwrap().raster(20, 20, 0.0);
+        assert_eq!(alpha(&img, 2, 2), 0);
+    }
+
+    #[test]
+    fn use_cycles_terminate() {
+        let svg = r##"<svg viewBox="0 0 20 20"><g id="a"><use href="#a"/><rect width="2" height="2"/></g><use href="#a"/></svg>"##;
+        assert!(Icon::from_svg(svg).is_ok());
+    }
+
+    #[test]
+    fn gradients_fade_the_mask() {
+        let svg = r##"<svg viewBox="0 0 20 20"><defs><linearGradient id="g"><stop offset="0" stop-opacity="1"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="20" height="20" fill="url(#g)"/></svg>"##;
+        let img = Icon::from_svg(svg).unwrap().raster(20, 20, 0.0);
+        let (l, m, r) = (alpha(&img, 0, 10), alpha(&img, 10, 10), alpha(&img, 19, 10));
+        assert!(l > 230, "{l}");
+        assert!((100..160).contains(&m), "{m}");
+        assert!(r < 25, "{r}");
+    }
+
+    #[test]
+    fn radial_gradients_fade_outward() {
+        let svg = r##"<svg viewBox="0 0 20 20"><defs><radialGradient id="g"><stop offset="0" stop-opacity="1"/><stop offset="1" stop-opacity="0"/></radialGradient></defs><rect width="20" height="20" fill="url(#g)"/></svg>"##;
+        let img = Icon::from_svg(svg).unwrap().raster(20, 20, 0.0);
+        assert!(alpha(&img, 10, 10) > 230);
+        assert!(alpha(&img, 10, 2) < alpha(&img, 10, 6));
+        assert_eq!(alpha(&img, 0, 0), 0);
     }
 
     #[test]

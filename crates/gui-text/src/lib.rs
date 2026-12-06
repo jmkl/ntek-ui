@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use gui_core::TextMeasure;
+use gui_core::{FontId, TextMeasure, font};
 
 type Handle = *mut c_void;
 
@@ -74,9 +74,14 @@ unsafe extern "system" {
     fn SetBkMode(hdc: Handle, mode: i32) -> i32;
     fn TextOutW(hdc: Handle, x: i32, y: i32, s: *const u16, count: i32) -> i32;
     fn GdiFlush() -> i32;
+    fn AddFontMemResourceEx(
+        data: *const c_void,
+        len: u32,
+        reserved: *mut c_void,
+        count: *mut u32,
+    ) -> Handle;
 }
 
-const FW_NORMAL: i32 = 400;
 const DEFAULT_CHARSET: u32 = 1;
 const ANTIALIASED_QUALITY: u32 = 4;
 const TRANSPARENT: i32 = 1;
@@ -92,10 +97,16 @@ pub struct Bitmap {
 
 pub struct TextSystem {
     dc: Handle,
-    fonts: HashMap<u32, Handle>,
+    fonts: HashMap<(u32, FontId), Handle>,
+    /// the face `measure` / `layout` use (`set_font`)
+    cur: FontId,
+    /// `font::epoch()` the caches below were built for
+    epoch: u32,
+    /// font files registered with GDI; they must stay alive as long as the process uses them
+    loaded: Vec<Vec<u8>>,
     scale: f32,
     /// px -> text -> size; relayout measures the same words over and over
-    measured: HashMap<u32, HashMap<String, (f32, f32)>>,
+    measured: HashMap<(u32, FontId), HashMap<String, (f32, f32)>>,
     measured_len: usize,
 }
 
@@ -115,6 +126,9 @@ impl TextSystem {
         Self {
             dc,
             fonts: HashMap::new(),
+            cur: FontId::DEFAULT,
+            epoch: u32::MAX,
+            loaded: Vec::new(),
             scale: 1.0,
             measured: HashMap::new(),
             measured_len: 0,
@@ -126,20 +140,55 @@ impl TextSystem {
         self.scale = scale.max(0.1);
     }
 
-    /// Select the font for `px` logical-pixel text: really `px * SS` device pixels.
+    /// Register fonts loaded since last time and drop what was cached before them (a family
+    /// measured before its file arrived was measured in a substitute).
+    fn sync_fonts(&mut self) {
+        let e = font::epoch();
+        if e == self.epoch {
+            return;
+        }
+        self.epoch = e;
+        for bytes in font::take_pending() {
+            let mut n = 0u32;
+            unsafe {
+                AddFontMemResourceEx(
+                    bytes.as_ptr() as *const c_void,
+                    bytes.len() as u32,
+                    std::ptr::null_mut(),
+                    &mut n,
+                );
+            }
+            self.loaded.push(bytes);
+        }
+        for (_, f) in self.fonts.drain() {
+            unsafe {
+                DeleteObject(f);
+            }
+        }
+        self.measured.clear();
+        self.measured_len = 0;
+    }
+
+    /// Select the current font for `px` logical-pixel text: really `px * SS` device pixels.
     fn select(&mut self, px: u32) {
+        self.sync_fonts();
         let px = px * SS;
         let dc = self.dc;
-        let font = *self.fonts.entry(px).or_insert_with(|| {
-            let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+        let id = self.cur;
+        let font = *self.fonts.entry((px, id)).or_insert_with(|| {
+            let k = font::key(id);
+            let face: Vec<u16> = font::family_of(k)
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             unsafe {
                 CreateFontW(
                     -(px as i32),
                     0,
                     0,
                     0,
-                    FW_NORMAL,
-                    0,
+                    k.weight as i32,
+                    k.italic as u32,
                     0,
                     0,
                     DEFAULT_CHARSET,
@@ -158,7 +207,8 @@ impl TextSystem {
 
     /// (width, height) in pixels, on a half-pixel grid.
     pub fn measure_px(&mut self, text: &str, px: u32) -> (f32, f32) {
-        if let Some(&r) = self.measured.get(&px).and_then(|m| m.get(text)) {
+        let mk = (px, self.cur);
+        if let Some(&r) = self.measured.get(&mk).and_then(|m| m.get(text)) {
             return r;
         }
         let r = self.measure_px_uncached(text, px);
@@ -167,7 +217,7 @@ impl TextSystem {
             self.measured_len = 0;
         }
         self.measured
-            .entry(px)
+            .entry(mk)
             .or_default()
             .insert(text.to_string(), r);
         self.measured_len += 1;
@@ -185,8 +235,15 @@ impl TextSystem {
         (cx as f32 / SS as f32, size.cy.max(1) as f32 / SS as f32)
     }
 
-    /// Draw `text` into an R8 coverage bitmap. None for empty text.
-    pub fn rasterize(&mut self, text: &str, px: u32) -> Option<Bitmap> {
+    /// Draw `text` in `font` into an R8 coverage bitmap. None for empty text.
+    pub fn rasterize(&mut self, text: &str, px: u32, font: FontId) -> Option<Bitmap> {
+        let prev = std::mem::replace(&mut self.cur, font);
+        let r = self.rasterize_current(text, px);
+        self.cur = prev;
+        r
+    }
+
+    fn rasterize_current(&mut self, text: &str, px: u32) -> Option<Bitmap> {
         if text.is_empty() {
             return None;
         }
@@ -265,6 +322,10 @@ impl Default for TextSystem {
 }
 
 impl TextMeasure for TextSystem {
+    fn set_font(&mut self, font: FontId) {
+        self.cur = font;
+    }
+
     fn measure(&mut self, text: &str, size: f32) -> (f32, f32) {
         let (w, h) = self.measure_px(text, quantize(size * self.scale));
         (w / self.scale, h / self.scale)

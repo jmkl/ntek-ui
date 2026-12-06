@@ -5,7 +5,9 @@
 
 pub mod theme;
 
+mod range_slider;
 mod text_field;
+pub use range_slider::{Float, Pips, RangeFill, RangeSlider, RangeValue, range_slider};
 pub use text_field::{TextField, TextInput, text_area, text_input};
 
 use std::rc::Rc;
@@ -14,6 +16,7 @@ use gui_core::{Color, Icon, NativeContent, WindowRole};
 use gui_style::{Animation, SCALE, Styled};
 use gui_ui::{Element, Overlay, Placement, ViewCx, div, icon, text};
 use theme::{self as t, ColorName};
+pub use theme::{Size, lg, md, sm, xl, xs};
 
 // ------------------------------------------------------------------- web view
 
@@ -105,7 +108,7 @@ fn kind_colors(kind: ButtonKind) -> (Color, Color, Color, Color) {
 fn button_box<M: Clone + 'static>(kind: ButtonKind, disabled: bool) -> Element<M> {
     let (base, hover, press, _) = kind_colors(kind);
     div()
-        .h(t::field_h())
+        .h(t::sz().field_h)
         .items_center()
         .justify_center()
         .rounded(t::radius_field())
@@ -125,10 +128,12 @@ pub fn button_kind<M: Clone + 'static>(
     disabled: bool,
 ) -> Element<M> {
     let fg = kind_colors(kind).3;
+    let sp = t::sz();
     button_box(kind, disabled)
-        .px(4.0)
+        .px(sp.pad_x)
         .child(
             text(label)
+                .text_size(sp.text)
                 .nowrap()
                 .text_color(fg)
                 .when_disabled(|s| s.text_color(t::disabled_text())),
@@ -161,11 +166,12 @@ pub fn icon_button<M: Clone + 'static>(
     disabled: bool,
 ) -> Element<M> {
     let fg = kind_colors(kind).3;
+    let sp = t::sz();
     button_box(kind, disabled)
-        .w(9.0)
+        .w(sp.field_h)
         .child(
             icon(glyph)
-                .size(4.5)
+                .size(sp.icon)
                 .text_color(fg)
                 .when_disabled(|s| s.text_color(t::disabled_text())),
         )
@@ -181,18 +187,20 @@ pub fn icon_label_button<M: Clone + 'static>(
     disabled: bool,
 ) -> Element<M> {
     let fg = kind_colors(kind).3;
+    let sp = t::sz();
     button_box(kind, disabled)
         .flex_row()
         .gap(2.0)
-        .px(3.0)
+        .px(sp.pad_x * 0.75)
         .child(
             icon(glyph)
-                .size(4.5)
+                .size(sp.icon)
                 .text_color(fg)
                 .when_disabled(|s| s.text_color(t::disabled_text())),
         )
         .child(
             text(label)
+                .text_size(sp.text)
                 .nowrap()
                 .text_color(fg)
                 .when_disabled(|s| s.text_color(t::disabled_text())),
@@ -210,6 +218,36 @@ pub fn spinner<M>() -> Element<M> {
         .animate(Animation::spin(900.0))
 }
 
+const CHECK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
+
+const CHEVRON_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+  stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
+
+/// A chevron pointing right that turns `deg` degrees (clockwise) with a short tween: disclosure
+/// markers (tree rows, accordions, selects). 90 = down, -90 = up.
+fn chevron<M>(deg: f32, size: f32) -> Element<M> {
+    icon(gui_core::icon_svg(CHEVRON_SVG))
+        .size(size)
+        .text_color(t::muted())
+        .rotate(deg)
+        .transition(160.0)
+}
+
+/// The row a checkbox / radio / toggle sits in: a soft hover and focus wash.
+fn control_row<M>() -> Element<M> {
+    div()
+        .flex_row()
+        .items_center()
+        .gap(2.0)
+        .h(t::sz().row_h)
+        .px(1.0)
+        .rounded(1.0)
+        .hover(|s| s.bg(t::surface().with_alpha(0.6)))
+        .focus(|s| s.bg(t::surface()))
+        .transition(110.0)
+}
+
 // ------------------------------------------------------------- form controls
 
 pub fn checkbox<M: Clone + 'static>(
@@ -217,61 +255,77 @@ pub fn checkbox<M: Clone + 'static>(
     checked: bool,
     on_change: impl Fn(bool) -> M + 'static,
 ) -> Element<M> {
-    let (fill, edge, mark) = if checked {
-        (t::accent(), t::accent(), t::color::primary_content())
+    let sp = t::sz();
+    let (fill, edge) = if checked {
+        (t::accent(), t::accent())
     } else {
-        (Color::TRANSPARENT, t::border_hi(), Color::TRANSPARENT)
+        (Color::TRANSPARENT, t::border_hi())
     };
-    div()
-        .flex_row()
-        .items_center()
-        .gap(2.0)
-        .h(8.0)
-        .px(1.0)
-        .rounded(1.0)
-        .focus(|s| s.bg(t::surface()))
+    // the mark pops in / out instead of switching
+    let mark = checked.then(|| {
+        icon(gui_core::icon_svg(CHECK_SVG))
+            .id(0)
+            .size(sp.mark)
+            .text_color(t::color::primary_content())
+            .enter(Animation::pop_in(0.4, 150.0))
+            .exit(Animation::pop_out(0.4, 110.0))
+    });
+    control_row()
         .child(
             div()
-                .size(5.0)
+                .size(sp.box_u)
                 .rounded(t::radius_selector())
                 .items_center()
                 .justify_center()
                 .border(2.0)
                 .border_color(edge)
                 .bg(fill)
-                .transition(120.0)
-                .child(div().size(2.0).rounded(0.5).bg(mark)),
+                .transition(130.0)
+                .children(mark),
         )
-        .child(text(label).nowrap().text_color(t::text()))
+        .child(
+            text(label)
+                .text_size(sp.text)
+                .nowrap()
+                .text_color(t::text()),
+        )
         .on_click_with(move || on_change(!checked))
 }
 
 pub fn radio<M: Clone + 'static>(label: impl Into<String>, selected: bool, msg: M) -> Element<M> {
-    let (edge, dot) = if selected {
-        (t::accent(), t::accent())
+    let sp = t::sz();
+    let edge = if selected {
+        t::accent()
     } else {
-        (t::border_hi(), Color::TRANSPARENT)
+        t::border_hi()
     };
-    div()
-        .flex_row()
-        .items_center()
-        .gap(2.0)
-        .h(8.0)
-        .px(1.0)
-        .rounded(1.0)
-        .focus(|s| s.bg(t::surface()))
+    let dot = selected.then(|| {
+        div()
+            .id(0)
+            .size(sp.mark * 0.72)
+            .rounded_full()
+            .bg(t::accent())
+            .enter(Animation::pop_in(0.2, 150.0))
+            .exit(Animation::pop_out(0.2, 110.0))
+    });
+    control_row()
         .child(
             div()
-                .size(5.0)
+                .size(sp.box_u)
                 .rounded_full()
                 .items_center()
                 .justify_center()
                 .border(2.0)
                 .border_color(edge)
-                .transition(120.0)
-                .child(div().size(2.5).rounded_full().bg(dot)),
+                .transition(130.0)
+                .children(dot),
         )
-        .child(text(label).nowrap().text_color(t::text()))
+        .child(
+            text(label)
+                .text_size(sp.text)
+                .nowrap()
+                .text_color(t::text()),
+        )
         .on_click(msg)
 }
 
@@ -280,27 +334,35 @@ pub fn toggle<M: Clone + 'static>(
     on: bool,
     on_change: impl Fn(bool) -> M + 'static,
 ) -> Element<M> {
+    // the thumb is at the end when on; its box glides there when the layout changes
+    let sp = t::sz();
     let track = div()
-        .w(9.0)
-        .h(5.0)
+        .w(sp.track_w)
+        .h(sp.track_h)
         .px(0.5)
         .flex_row()
         .items_center()
         .rounded_full()
         .bg(if on { t::accent() } else { t::surface_hi() })
         .transition(150.0)
-        .child(div().size(4.0).rounded_full().bg(Color::WHITE));
+        .child(
+            div()
+                .id(0)
+                .size(sp.thumb)
+                .rounded_full()
+                .bg(Color::WHITE)
+                .shadow(0.0, 1.0, 3.0, t::shadow())
+                .layout_transition(150.0),
+        );
     let track = if on { track.justify_end() } else { track };
-    div()
-        .flex_row()
-        .items_center()
-        .gap(2.0)
-        .h(8.0)
-        .px(1.0)
-        .rounded(1.0)
-        .focus(|s| s.bg(t::surface()))
+    control_row()
         .child(track)
-        .child(text(label).nowrap().text_color(t::text()))
+        .child(
+            text(label)
+                .text_size(sp.text)
+                .nowrap()
+                .text_color(t::text()),
+        )
         .on_click_with(move || on_change(!on))
 }
 
@@ -402,6 +464,7 @@ pub fn select<M: Clone + 'static>(
     on_pick: impl Fn(usize) -> M + 'static,
 ) -> Element<M> {
     let on_pick = Rc::new(on_pick);
+    let sp = t::sz();
     let current = options.get(selected).cloned().unwrap_or_default();
     let list = {
         let options = options.to_vec();
@@ -417,12 +480,14 @@ pub fn select<M: Clone + 'static>(
                 .border(1.0)
                 .border_color(t::border_hi())
                 .shadow(0.0, 6.0, 18.0, t::shadow())
+                .enter(Animation::pop_in(0.97, 120.0))
+                .exit(Animation::pop_out(0.98, 90.0))
                 .overflow_y_scroll()
                 .children(options.iter().enumerate().map(|(i, o)| {
                     let f = on_pick.clone();
                     div()
                         .id(i)
-                        .h(7.0)
+                        .h(sp.row_h * 0.875)
                         .px(2.0)
                         .items_center()
                         .rounded(1.0)
@@ -434,7 +499,12 @@ pub fn select<M: Clone + 'static>(
                         .hover(|s| s.bg(t::surface_hi()))
                         .focus(|s| s.border(1.0).border_color(t::focus()))
                         .transition(100.0)
-                        .child(text(o.clone()).nowrap().text_color(t::text()))
+                        .child(
+                            text(o.clone())
+                                .text_size(sp.text)
+                                .nowrap()
+                                .text_color(t::text()),
+                        )
                         .on_click_with(move || f(i))
                 }));
             popup
@@ -443,11 +513,11 @@ pub fn select<M: Clone + 'static>(
     let dismiss = on_toggle.clone();
     div()
         .w(width)
-        .h(t::field_h())
+        .h(sp.field_h)
         .flex_row()
         .items_center()
         .justify_between()
-        .px(3.0)
+        .px(sp.pad_x * 0.75)
         .rounded(t::radius_field())
         .bg(t::surface_hi())
         .border(1.0)
@@ -455,12 +525,13 @@ pub fn select<M: Clone + 'static>(
         .hover(|s| s.bg(t::surface_hover()))
         .focus(|s| s.border(2.0).border_color(t::focus()))
         .transition(120.0)
-        .child(text(current).nowrap().text_color(t::text()))
         .child(
-            text(if open { "^" } else { "v" })
+            text(current)
+                .text_size(sp.text)
                 .nowrap()
-                .text_color(t::muted()),
+                .text_color(t::text()),
         )
+        .child(chevron(if open { -90.0 } else { 90.0 }, sp.icon * 0.9))
         .on_click(on_toggle)
         .overlay_if(open, move || {
             Overlay::new(list(), Placement::Below).on_dismiss(dismiss)
@@ -469,8 +540,9 @@ pub fn select<M: Clone + 'static>(
 
 /// One row of a menu / popup list.
 pub fn menu_item<M: Clone + 'static>(label: impl Into<String>, msg: M) -> Element<M> {
+    let sp = t::sz();
     div()
-        .h(8.0)
+        .h(sp.row_h)
         .px(3.0)
         .items_center()
         .rounded(1.0)
@@ -478,7 +550,12 @@ pub fn menu_item<M: Clone + 'static>(label: impl Into<String>, msg: M) -> Elemen
         .active(|s| s.bg(t::surface_hover()))
         .focus(|s| s.border(1.0).border_color(t::focus()))
         .transition(100.0)
-        .child(text(label).nowrap().text_color(t::text()))
+        .child(
+            text(label)
+                .text_size(sp.text)
+                .nowrap()
+                .text_color(t::text()),
+        )
         .on_click(msg)
 }
 
@@ -494,8 +571,8 @@ pub fn menu<M>(width: f32, items: Vec<Element<M>>) -> Element<M> {
         .border(1.0)
         .border_color(t::border_hi())
         .shadow(0.0, 6.0, 18.0, t::shadow())
-        .enter(Animation::fade_in(110.0))
-        .exit(Animation::fade_out(90.0))
+        .enter(Animation::pop_in(0.96, 120.0))
+        .exit(Animation::pop_out(0.97, 90.0))
         .children(items)
 }
 
@@ -517,8 +594,18 @@ pub fn dialog<M: Clone + 'static>(
         .border(1.0)
         .border_color(t::border_hi())
         .shadow(0.0, 12.0, 32.0, t::shadow())
-        .enter(Animation::slide_in(0.0, 10.0, 160.0))
-        .exit(Animation::slide_out(0.0, 10.0, 120.0))
+        .enter(
+            Animation::new(170.0)
+                .easing(gui_style::Easing::EaseOut)
+                .from(|k| k.translate(0.0, 10.0).scale(0.97).opacity(0.0))
+                .to(|k| k.translate(0.0, 0.0).scale(1.0).opacity(1.0)),
+        )
+        .exit(
+            Animation::new(120.0)
+                .easing(gui_style::Easing::EaseIn)
+                .from(|k| k.translate(0.0, 0.0).scale(1.0).opacity(1.0))
+                .to(|k| k.translate(0.0, 8.0).scale(0.98).opacity(0.0)),
+        )
         .child(subheading(title))
         .child(body)
         .child(div().flex_row().justify_end().gap(2.0).children(actions));
@@ -533,8 +620,9 @@ pub fn dialog<M: Clone + 'static>(
 /// outside the widget), click to jump, Left/Right/Home/End from the keyboard, Esc while
 /// dragging aborts and the app's own value is simply never changed.
 pub fn slider<M: 'static>(value: f32, on_change: impl Fn(f32) -> M + 'static) -> Element<M> {
-    const THUMB: f32 = 4.0; // scale units
-    let thumb_px = THUMB * SCALE;
+    let sp = t::sz();
+    let thumb = sp.thumb; // scale units
+    let thumb_px = thumb * SCALE;
     let v = value.clamp(0.0, 1.0);
     let f = Rc::new(on_change);
     let (fd, fm, fk) = (f.clone(), f.clone(), f);
@@ -544,34 +632,41 @@ pub fn slider<M: 'static>(value: f32, on_change: impl Fn(f32) -> M + 'static) ->
     };
     div()
         .w_full()
-        .h(6.0)
+        .h(sp.thumb * 1.5)
         .flex_row()
         .items_center()
         .rounded(1.0)
         .focus(|s| s.bg(t::surface()))
         .child(
             div()
+                .id(0)
                 .flex_grow(v)
                 .basis(0.0)
-                .h(1.5)
+                .h(sp.rail)
                 .rounded_full()
-                .bg(t::accent()),
+                .bg(t::accent())
+                .layout_transition(70.0),
         )
         .child(
             div()
-                .size(THUMB)
+                .id(1)
+                .size(thumb)
                 .rounded_full()
                 .bg(Color::WHITE)
                 .border(2.0)
-                .border_color(t::accent()),
+                .border_color(t::accent())
+                .shadow(0.0, 1.0, 3.0, t::shadow())
+                .layout_transition(70.0),
         )
         .child(
             div()
+                .id(2)
                 .flex_grow(1.0 - v)
                 .basis(0.0)
-                .h(1.5)
+                .h(sp.rail)
                 .rounded_full()
-                .bg(t::surface_hi()),
+                .bg(t::surface_hi())
+                .layout_transition(70.0),
         )
         .on_pointer_down(move |e| Some(fd(at(e))))
         .on_pointer_drag(move |e| Some(fm(at(e))))
@@ -593,21 +688,29 @@ pub fn progress<M>(fraction: f32, color: Color) -> Element<M> {
     let f = fraction.clamp(0.0, 1.0);
     div()
         .w_full()
-        .h(2.0)
+        .h(t::sz().rail * 4.0 / 3.0)
         .rounded_full()
         .bg(t::surface_hi())
         .overflow_hidden()
-        .child(div().h_full().w_frac(f).rounded_full().bg(color))
+        .child(
+            div()
+                .h_full()
+                .w_frac(f)
+                .rounded_full()
+                .bg(color)
+                .layout_transition(280.0),
+        )
 }
 
 pub fn badge<M>(label: impl Into<String>, color: Color) -> Element<M> {
+    let sp = t::sz();
     div()
-        .h(5.0)
-        .px(2.0)
+        .h(sp.box_u)
+        .px(sp.pad_x / 2.0)
         .items_center()
         .rounded_full()
         .bg(color.with_alpha(0.18))
-        .child(text(label).nowrap().text_size(12.0).text_color(color))
+        .child(text(label).nowrap().text_size(sp.text_sm).text_color(color))
 }
 
 /// `size` in scale units (`8.0` = 32 px).
@@ -658,6 +761,7 @@ pub fn tabs<M: Clone + 'static>(
     on_select: impl Fn(usize) -> M + 'static,
 ) -> Element<M> {
     let on_select = Rc::new(on_select);
+    let sp = t::sz();
     div()
         .flex_row()
         .gap(1.0)
@@ -669,8 +773,8 @@ pub fn tabs<M: Clone + 'static>(
             let sel = i == selected;
             div()
                 .id(i)
-                .h(8.0)
-                .px(4.0)
+                .h(sp.row_h)
+                .px(sp.pad_x)
                 .items_center()
                 .justify_center()
                 .rounded(t::radius_field())
@@ -682,11 +786,11 @@ pub fn tabs<M: Clone + 'static>(
                 .hover(|s| s.bg(t::surface()))
                 .focus(|s| s.border(2.0).border_color(t::focus()))
                 .transition(120.0)
-                .child(
-                    text(*l)
-                        .nowrap()
-                        .text_color(if sel { t::text() } else { t::muted() }),
-                )
+                .child(text(*l).text_size(sp.text).nowrap().text_color(if sel {
+                    t::text()
+                } else {
+                    t::muted()
+                }))
                 .on_click_with(move || f(i))
         }))
 }
@@ -739,10 +843,12 @@ pub fn tree_row<M: Clone + 'static>(
     selected: bool,
     msg: M,
 ) -> Element<M> {
-    let marker = match expanded {
-        Some(true) => "-",
-        Some(false) => "+",
-        None => ".",
+    let marker: Element<M> = match expanded {
+        Some(open) => chevron(if open { 90.0 } else { 0.0 }, 3.0),
+        None => div()
+            .size(1.0)
+            .rounded_full()
+            .bg(t::muted().with_alpha(0.5)),
     };
     div()
         .h(7.0)
@@ -760,13 +866,7 @@ pub fn tree_row<M: Clone + 'static>(
         .hover(|s| s.bg(t::surface_hi()))
         .focus(|s| s.border(1.0).border_color(t::focus()))
         .transition(100.0)
-        .child(
-            div()
-                .w(3.0)
-                .items_center()
-                .justify_center()
-                .child(text(marker).nowrap().text_color(t::muted())),
-        )
+        .child(div().w(3.0).items_center().justify_center().child(marker))
         .child(text(label).nowrap().text_color(t::text()))
         .on_click(msg)
 }
@@ -788,11 +888,7 @@ pub fn accordion<M: Clone + 'static>(
         .focus(|s| s.border(2.0).border_color(t::focus()))
         .transition(100.0)
         .child(text(title).nowrap().text_color(t::text()))
-        .child(
-            text(if open { "-" } else { "+" })
-                .nowrap()
-                .text_color(t::muted()),
-        )
+        .child(chevron(if open { 90.0 } else { 0.0 }, 4.0))
         .on_click(on_toggle);
     div()
         .flex_col()
@@ -800,8 +896,18 @@ pub fn accordion<M: Clone + 'static>(
         .bg(t::surface())
         .border(1.0)
         .border_color(t::border())
+        .overflow_hidden()
+        .layout_transition(180.0)
         .child(head)
-        .children(open.then(|| div().p(3.0).child(body)))
+        .children(open.then(|| {
+            div()
+                .id("body")
+                .p(3.0)
+                .enter(Animation::slide_in(0.0, -6.0, 180.0))
+                .exit(Animation::fade_out(120.0))
+                .exit_space(gui_style::ExitSpace::Collapse)
+                .child(body)
+        }))
 }
 
 // ---------------------------------------------------------------------- data
@@ -1012,5 +1118,147 @@ mod tests {
         // the extras button is real, clickable UI inside the drag region
         let extra = role(600.0 - 138.0 - 20.0, 20.0);
         assert_eq!(extra, None);
+    }
+
+    // ---------------------------------------------------------- sizes & range slider
+
+    struct Range(RangeValue);
+    impl App for Range {
+        type Msg = RangeValue;
+        fn update(&mut self, v: RangeValue) {
+            self.0 = v;
+        }
+        fn view(&self, _: &ViewCx) -> Element<RangeValue> {
+            div().size_full().flex_col().child(
+                range_slider(&self.0, |v| v)
+                    .range(0.0, 100.0)
+                    .step(5.0)
+                    .pips(Pips::Labeled)
+                    .pip_step(25.0)
+                    .float(Float::Always)
+                    .build(),
+            )
+        }
+    }
+
+    fn rects(ui: &mut Ui<Range>, t: Instant) -> Vec<gui_core::Rect> {
+        let f = ui.paint(300.0, 120.0, &mut Fixed, t);
+        f.cmds
+            .iter()
+            .filter_map(|c| match c {
+                gui_core::DrawCmd::Rect { rect, color, .. } if *color == Color::WHITE => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn handles_line_up_with_the_pips() {
+        let t = Instant::now();
+        let mut ui = Ui::new(Range(RangeValue::pair(25.0, 75.0)));
+        let handles = rects(&mut ui, t);
+        assert_eq!(handles.len(), 2, "{handles:?}");
+        let f = ui.paint(300.0, 120.0, &mut Fixed, t);
+        // pip ticks are 1 x 4 px rects
+        let ticks: Vec<f32> = f
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                gui_core::DrawCmd::Rect { rect, .. } if rect.w == 1.0 && rect.h == 4.0 => {
+                    Some(rect.x + 0.5)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ticks.len(), 5, "{ticks:?}");
+        for (h, tick) in [(&handles[0], ticks[1]), (&handles[1], ticks[3])] {
+            let c = h.x + h.w / 2.0;
+            assert!((c - tick).abs() < 1.0, "handle at {c}, pip at {tick}");
+        }
+        // the first pip sits at the thumb's centre when the handle is at the minimum
+        assert!((ticks[0] - (8.0 + 8.0)).abs() < 1.0, "{ticks:?}");
+    }
+
+    #[test]
+    fn a_press_grabs_the_nearest_handle_and_the_drag_keeps_it() {
+        let t = Instant::now();
+        let m = Modifiers::default();
+        let mut ui = Ui::new(Range(RangeValue::pair(25.0, 75.0)));
+        ui.paint(300.0, 120.0, &mut Fixed, t);
+        let rail_y = {
+            let h = rects(&mut ui, t);
+            h[0].y + h[0].h / 2.0
+        };
+        let at = |x: f32| Point { x, y: rail_y };
+        // rail spans 8..292 (root padding 8); centres run 16..284: x=240 is about 83
+        ui.event_at(
+            Event::MouseDown {
+                pos: at(240.0),
+                button: MouseButton::Left,
+                mods: m,
+            },
+            t,
+        );
+        ui.paint(300.0, 120.0, &mut Fixed, t);
+        assert_eq!(ui.app.0.active(), Some(1));
+        assert!((ui.app.0.last() - 85.0).abs() < 0.1, "{:?}", ui.app.0);
+        assert_eq!(ui.app.0.first(), 25.0);
+        // dragging far left stops at the other handle instead of switching to it
+        ui.event_at(Event::MouseMove(at(0.0)), t);
+        assert_eq!(ui.app.0.values(), [25.0, 25.0]);
+        assert_eq!(ui.app.0.active(), Some(1));
+        ui.event_at(
+            Event::MouseUp {
+                pos: at(0.0),
+                button: MouseButton::Left,
+                mods: m,
+            },
+            t,
+        );
+        assert_eq!(ui.app.0.active(), None);
+    }
+
+    #[test]
+    fn sizes_scale_widgets_around_the_theme_size() {
+        let md = Size::Md.spec();
+        assert_eq!((md.field_h, md.box_u, md.track_w), (9.0, 5.0, 9.0));
+        let (sm, lg) = (Size::Sm.spec(), Size::Lg.spec());
+        assert!(sm.field_h < md.field_h && md.field_h < lg.field_h);
+        assert!(sm.text <= md.text && md.text < lg.text);
+        assert!(Size::Xs.spec().field_h < sm.field_h && lg.field_h < Size::Xl.spec().field_h);
+        // the ambient size reaches the widgets built inside the scope, then goes back
+        Size::Lg.of(|| assert_eq!(t::size(), Size::Lg));
+        assert_eq!(t::size(), Size::Md);
+    }
+
+    #[test]
+    fn handles_paint_after_every_bar_segment() {
+        let t = Instant::now();
+        let mut ui = Ui::new(Range(RangeValue::pair(25.0, 75.0)));
+        let f = ui.paint(300.0, 120.0, &mut Fixed, t);
+        let rects: Vec<(usize, gui_core::Rect, Color)> = f
+            .cmds
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| match c {
+                gui_core::DrawCmd::Rect { rect, color, .. } if rect.h >= 6.0 => {
+                    Some((i, *rect, *color))
+                }
+                _ => None,
+            })
+            .collect();
+        let last_bar = rects
+            .iter()
+            .filter(|r| r.2 != Color::WHITE)
+            .map(|r| r.0)
+            .max();
+        let first_handle = rects
+            .iter()
+            .filter(|r| r.2 == Color::WHITE)
+            .map(|r| r.0)
+            .min();
+        assert!(first_handle > last_bar, "{rects:?}");
     }
 }

@@ -1,11 +1,17 @@
 //! Shared primitives: geometry, color, input events and the draw list.
 //! No dependencies, no platform code.
 
+pub mod font;
 pub mod png;
+pub use font::{FamilyId, FontId, FontKey, LoadedFont};
 mod svg;
 pub use svg::{Icon, icon_named, icon_svg, register_icon};
+mod tray;
 mod web;
 mod window;
+pub use tray::{
+    Tray, TrayControl, TrayEvent, TrayIcon, TrayItem, TraySpec, set_tray_control, tray,
+};
 pub use web::{
     BRIDGE_JS, WebCmd, WebControl, WebController, WebEvent, WebGuard, WebOptions, WebState,
     decode_incoming, init_script_source, json_string, origin_of, set_web_control, web,
@@ -306,6 +312,17 @@ pub fn with_text_measure<R>(f: impl FnOnce(&mut dyn TextMeasure) -> R) -> Option
     Some(f(unsafe { &mut *p }))
 }
 
+/// `with_text_measure` with the measurer set to `font` for the duration (and back to the UI
+/// font after): for widgets that measure their own text, like text inputs.
+pub fn with_text_font<R>(font: FontId, f: impl FnOnce(&mut dyn TextMeasure) -> R) -> Option<R> {
+    with_text_measure(|m| {
+        m.set_font(font);
+        let r = f(&mut *m);
+        m.set_font(FontId::DEFAULT);
+        r
+    })
+}
+
 /// Size (w, h, logical px) of the element whose handler is running right now. Key and char
 /// handlers have no geometry of their own; a text area needs its width to move the caret
 /// between wrapped lines.
@@ -348,6 +365,11 @@ pub fn set_clipboard_text(text: &str) {
 }
 
 pub trait TextMeasure {
+    /// Which face later `measure` / `layout` calls use (`FontId::DEFAULT` = the UI font). A
+    /// stateful setting so the many measuring call sites stay `(text, size)`: whoever measures
+    /// text in a specific font sets it first.
+    fn set_font(&mut self, _font: FontId) {}
+
     /// (width, height) in px of `text` at font size `size` px (a single line).
     fn measure(&mut self, text: &str, size: f32) -> (f32, f32);
 
@@ -576,6 +598,8 @@ pub enum Key {
     PageUp,
     PageDown,
     Char(char),
+    /// Function key, `F(1)` ..= `F(12)`.
+    F(u8),
     /// Backend-specific code for keys without a name above.
     Other(u32),
 }
@@ -633,6 +657,7 @@ pub enum DrawCmd {
         text: String,
         size: f32,
         color: Color,
+        font: FontId,
     },
     /// Rect filled with a two-stop linear gradient. `dir` is a unit vector (CSS-style: `[0,1]`
     /// runs top to bottom); `from` is at the start corner/edge, `to` at the end.
@@ -922,5 +947,137 @@ mod frame_tests {
         assert_eq!(e(6.0, 150.0), None);
         assert_eq!(e(-1.0, 150.0), None);
         assert_eq!(e(400.0, 150.0), None);
+    }
+}
+
+/// A key plus modifiers, e.g. `"ctrl+k"`, `"alt+right"`, `"/"`, `"shift+f5"`.
+///
+/// Parsed from text (case-insensitive, `+`-separated): modifiers `ctrl`, `alt`, `shift`; keys
+/// `a`-`z`, `0`-`9`, punctuation (`/ . , ; ' [ ] - = \``), `enter`, `esc`, `space`, `tab`,
+/// `backspace`, `delete`, `left`/`right`/`up`/`down`, `home`, `end`, `pageup`, `pagedown`,
+/// `f1`-`f12`. Punctuation keys are named by their unshifted US-layout character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hotkey {
+    pub key: Key,
+    pub mods: Modifiers,
+}
+
+impl Hotkey {
+    pub fn parse(spec: &str) -> Option<Hotkey> {
+        let spec = spec.trim().to_ascii_lowercase();
+        // "ctrl++" / "+": the key itself is '+'
+        let (mods_part, key_part) = if spec == "+" {
+            ("", "+")
+        } else if let Some(head) = spec.strip_suffix("++") {
+            (head, "+")
+        } else {
+            match spec.rfind('+') {
+                Some(i) => (&spec[..i], &spec[i + 1..]),
+                None => ("", spec.as_str()),
+            }
+        };
+        let mut mods = Modifiers::default();
+        for m in mods_part
+            .split('+')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            match m {
+                "ctrl" | "control" => mods.ctrl = true,
+                "alt" | "option" => mods.alt = true,
+                "shift" => mods.shift = true,
+                _ => return None,
+            }
+        }
+        let k = key_part.trim();
+        let key = match k {
+            "enter" | "return" => Key::Enter,
+            "esc" | "escape" => Key::Escape,
+            "space" => Key::Space,
+            "tab" => Key::Tab,
+            "backspace" => Key::Backspace,
+            "delete" | "del" => Key::Delete,
+            "left" => Key::Left,
+            "right" => Key::Right,
+            "up" => Key::Up,
+            "down" => Key::Down,
+            "home" => Key::Home,
+            "end" => Key::End,
+            "pageup" | "pgup" => Key::PageUp,
+            "pagedown" | "pgdn" => Key::PageDown,
+            f if f.len() >= 2
+                && f.starts_with('f')
+                && f[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                let n: u8 = f[1..].parse().ok()?;
+                if !(1..=12).contains(&n) {
+                    return None;
+                }
+                Key::F(n)
+            }
+            c if c.chars().count() == 1 => Key::Char(c.chars().next()?),
+            _ => return None,
+        };
+        Some(Hotkey { key, mods })
+    }
+
+    /// Does this key press trigger the hotkey? Shift is ignored for punctuation (`"?"` is
+    /// shift+`/` on some layouts, plain on others), compared exactly for everything else.
+    pub fn matches(&self, ke: &KeyEvent) -> bool {
+        if self.key != ke.key || self.mods.ctrl != ke.mods.ctrl || self.mods.alt != ke.mods.alt {
+            return false;
+        }
+        match self.key {
+            Key::Char(c) if !c.is_alphanumeric() => true,
+            _ => self.mods.shift == ke.mods.shift,
+        }
+    }
+
+    /// No ctrl / alt: the key also types text, so it must not fire while a text field is
+    /// being typed into.
+    pub fn is_plain(&self) -> bool {
+        !self.mods.ctrl && !self.mods.alt
+    }
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+
+    fn ke(key: Key, ctrl: bool, alt: bool, shift: bool) -> KeyEvent {
+        KeyEvent {
+            key,
+            mods: Modifiers { shift, ctrl, alt },
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn parses_names_and_modifiers() {
+        let h = Hotkey::parse("Ctrl+Shift+K").unwrap();
+        assert_eq!(h.key, Key::Char('k'));
+        assert!(h.mods.ctrl && h.mods.shift && !h.mods.alt);
+        assert_eq!(Hotkey::parse("alt+right").unwrap().key, Key::Right);
+        assert_eq!(Hotkey::parse("/").unwrap().key, Key::Char('/'));
+        assert_eq!(Hotkey::parse("f5").unwrap().key, Key::F(5));
+        assert_eq!(Hotkey::parse("ctrl++").unwrap().key, Key::Char('+'));
+        assert_eq!(Hotkey::parse("pgdn").unwrap().key, Key::PageDown);
+        assert!(Hotkey::parse("f13").is_none());
+        assert!(Hotkey::parse("cmd+k").is_none());
+        assert!(Hotkey::parse("ctrl+nope").is_none());
+        assert!(Hotkey::parse("").is_none());
+    }
+
+    #[test]
+    fn matching_rules() {
+        let slash = Hotkey::parse("/").unwrap();
+        assert!(slash.matches(&ke(Key::Char('/'), false, false, false)));
+        assert!(slash.matches(&ke(Key::Char('/'), false, false, true))); // shift ignored
+        assert!(!slash.matches(&ke(Key::Char('/'), true, false, false)));
+        let k = Hotkey::parse("ctrl+k").unwrap();
+        assert!(k.matches(&ke(Key::Char('k'), true, false, false)));
+        assert!(!k.matches(&ke(Key::Char('k'), true, false, true))); // shift exact for letters
+        assert!(!k.matches(&ke(Key::Char('k'), false, false, false)));
+        assert!(slash.is_plain() && !k.is_plain());
     }
 }

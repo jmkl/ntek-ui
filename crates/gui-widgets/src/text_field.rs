@@ -21,7 +21,7 @@ use std::rc::Rc;
 
 use gui_core::{
     Color, CursorIcon, Key, KeyEvent, PointerEvent, TextLayout, TextMeasure, clipboard_text,
-    handler_size, set_clipboard_text, with_text_measure,
+    handler_size, set_clipboard_text, with_text_font,
 };
 use gui_style::{SCALE, Styled};
 use gui_ui::{Element, div, text};
@@ -29,10 +29,11 @@ use gui_ui::{Element, div, text};
 use crate::theme as t;
 
 /// Space between the field's edge and its text.
+#[cfg(test)]
 const PAD_X: f32 = 8.0;
+#[cfg(test)]
 const PAD_Y: f32 = 6.0;
 const CARET_W: f32 = 1.5;
-const DEFAULT_SIZE: f32 = 14.0;
 const DEFAULT_AREA_WIDTH: f32 = 320.0;
 
 // ------------------------------------------------------------------------ model
@@ -316,15 +317,17 @@ struct Env {
     size: f32,
     /// outer size of the field, logical px (0 when unknown)
     boxed: (f32, f32),
+    /// padding (x, y), px
+    pad: (f32, f32),
 }
 
 impl Env {
     fn inner_w(&self) -> f32 {
-        (self.boxed.0 - 2.0 * PAD_X).max(1.0)
+        (self.boxed.0 - 2.0 * self.pad.0).max(1.0)
     }
 
     fn inner_h(&self) -> f32 {
-        (self.boxed.1 - 2.0 * PAD_Y).max(1.0)
+        (self.boxed.1 - 2.0 * self.pad.1).max(1.0)
     }
 
     /// Wrap width for areas; inputs never wrap.
@@ -476,8 +479,8 @@ fn ensure_visible(f: &mut TextField, env: &Env, m: &mut dyn TextMeasure) {
 
 /// Byte offset under a pointer position (local to the field).
 fn index_at_point(f: &TextField, env: &Env, e: &PointerEvent, m: &mut dyn TextMeasure) -> usize {
-    let x = e.local.x - PAD_X + f.scroll.0;
-    let y = e.local.y - PAD_Y + f.scroll.1;
+    let x = e.local.x - env.pad.0 + f.scroll.0;
+    let y = e.local.y - env.pad.1 + f.scroll.1;
     let lay = env.lay(f, m);
     let line = ((y / lay.line_height.max(1.0)).floor().max(0.0) as usize)
         .min(lay.lines.len().saturating_sub(1));
@@ -496,10 +499,12 @@ pub struct TextInput<M> {
     rows: usize,
     width: Option<f32>,
     size: f32,
+    pad: (f32, f32),
     disabled: bool,
     on_submit: Option<Rc<dyn Fn() -> M>>,
     autofocus: bool,
     focus_name: Option<String>,
+    font: gui_core::FontKey,
 }
 
 /// One-line input. Enter does nothing unless you set `.on_submit(..)`.
@@ -525,6 +530,7 @@ impl<M: 'static> TextInput<M> {
         on_change: impl Fn(TextField) -> M + 'static,
         multiline: bool,
     ) -> Self {
+        let sp = t::sz();
         TextInput {
             field: field.clone(),
             on_change: Rc::new(on_change),
@@ -532,11 +538,13 @@ impl<M: 'static> TextInput<M> {
             placeholder: String::new(),
             rows: 4,
             width: None,
-            size: DEFAULT_SIZE,
+            size: sp.text,
+            pad: sp.input_pad,
             disabled: false,
             on_submit: None,
             autofocus: false,
             focus_name: None,
+            font: gui_core::FontKey::DEFAULT,
         }
     }
 
@@ -560,6 +568,32 @@ impl<M: 'static> TextInput<M> {
 
     pub fn text_size(mut self, px: f32) -> Self {
         self.size = px;
+        self
+    }
+
+    /// `Xs` .. `Xl`: text size and padding of the theme's scale (default: the ambient size,
+    /// see `theme::Size::of`). Call before `text_size` to override the text.
+    pub fn size(mut self, size: t::Size) -> Self {
+        let sp = size.spec();
+        self.size = sp.text;
+        self.pad = sp.input_pad;
+        self
+    }
+
+    /// Font family (a loaded or installed one). Inputs don't inherit their parent's font: they
+    /// measure their own text for the caret, so they carry their own.
+    pub fn font_family(mut self, name: &str) -> Self {
+        self.font.family = Some(gui_core::font::family(name));
+        self
+    }
+
+    pub fn font_weight(mut self, w: u16) -> Self {
+        self.font.weight = w;
+        self
+    }
+
+    pub fn italic(mut self) -> Self {
+        self.font.italic = true;
         self
     }
 
@@ -599,11 +633,14 @@ impl<M: 'static> TextInput<M> {
             rows,
             width,
             size,
+            pad,
             disabled,
             on_submit,
             autofocus,
             focus_name,
+            font: font_key,
         } = self;
+        let font = gui_core::font::resolve(font_key);
 
         // geometry at view time: line height and where the lines break
         let outer_w = if multiline {
@@ -615,8 +652,9 @@ impl<M: 'static> TextInput<M> {
             multiline,
             size,
             boxed,
+            pad,
         };
-        let measured = with_text_measure(|m| {
+        let measured = with_text_font(font, |m| {
             let e = env_at((outer_w.unwrap_or(0.0), 0.0));
             let lay = e.lay(&field, m);
             let sel: Vec<Option<(f32, f32)>> = selection_spans(&field, &lay, size, m);
@@ -701,15 +739,19 @@ impl<M: 'static> TextInput<M> {
         }
 
         let mut outer = div()
+            .font_family(&gui_core::font::family_of(font_key))
+            .font_weight(font_key.weight)
             .flex_row()
-            .px(PAD_X / SCALE)
-            .py(PAD_Y / SCALE)
-            .h_px(view_h + 2.0 * PAD_Y)
+            .px(pad.0 / SCALE)
+            .py(pad.1 / SCALE)
+            .h_px(view_h + 2.0 * pad.1)
             .rounded(t::radius_field())
             .bg(t::surface_deep())
             .border(1.0)
             .border_color(t::border())
+            .hover(|s| s.border_color(t::border_hi()))
             .focus(|s| s.border_color(t::accent()))
+            .transition(130.0)
             .when_disabled(|s| s.bg(t::surface_lo()))
             .cursor(CursorIcon::Text)
             .focusable()
@@ -719,6 +761,11 @@ impl<M: 'static> TextInput<M> {
         if let Some(n) = focus_name {
             outer = outer.focus_name(n);
         }
+        outer = if font_key.italic {
+            outer.italic()
+        } else {
+            outer.not_italic()
+        };
         outer = match outer_w {
             Some(w) => outer.w_px(w),
             None => outer.w_full(),
@@ -742,7 +789,7 @@ impl<M: 'static> TextInput<M> {
                 }
                 let mut nf = f_key.clone();
                 let env = env_at(handler_size());
-                let handled = with_text_measure(|m| {
+                let handled = with_text_font(font, |m| {
                     let h = apply_key(&mut nf, k, &env, m);
                     if h {
                         ensure_visible(&mut nf, &env, m);
@@ -759,13 +806,13 @@ impl<M: 'static> TextInput<M> {
                 let mut nf = f_char.clone();
                 nf.insert(c.encode_utf8(&mut [0; 4]));
                 let env = env_at(handler_size());
-                with_text_measure(|m| ensure_visible(&mut nf, &env, m));
+                with_text_font(font, |m| ensure_visible(&mut nf, &env, m));
                 Some(oc_char(nf))
             })
             .on_pointer_down(move |e| {
                 let mut nf = f_down.clone();
                 let env = env_at(e.size);
-                with_text_measure(|m| {
+                with_text_font(font, |m| {
                     let idx = index_at_point(&nf, &env, e, m);
                     match e.click_count {
                         0 | 1 => nf.set_caret(idx, e.mods.shift),
@@ -779,7 +826,7 @@ impl<M: 'static> TextInput<M> {
             .on_pointer_drag(move |e| {
                 let mut nf = f_drag.clone();
                 let env = env_at(e.size);
-                with_text_measure(|m| {
+                with_text_font(font, |m| {
                     let idx = index_at_point(&nf, &env, e, m);
                     nf.set_caret(idx, true);
                     ensure_visible(&mut nf, &env, m);
@@ -869,6 +916,7 @@ mod tests {
             multiline,
             size: 14.0,
             boxed: (w, h),
+            pad: (PAD_X, PAD_Y),
         }
     }
 

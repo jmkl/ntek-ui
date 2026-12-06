@@ -9,15 +9,18 @@ use gui_core::{
     NativeContent, NativeView, Point, PointerEvent, Rect, TextMeasure, WindowRole,
 };
 use gui_style::{
-    Align, Animation, Direction, Gradient, Justify, Length, Overflow, Overscroll, Shadow,
-    StyleRefinement, StyleState,
+    Align, Animation, Direction, ExitSpace, Gradient, Justify, Length, Overflow, Overscroll,
+    Shadow, StyleRefinement, StyleState,
 };
 use taffy::{
     AvailableSpace, Dimension, LengthPercentage, LengthPercentageAuto, NodeId, Size, TaffyTree,
 };
 
-use crate::element::{Element, Handlers, IconSpec, ImageSpec, Kind, Overlay, Placement, PointerFn};
-use crate::{App, ViewCx};
+use crate::element::{
+    Element, Handlers, IconSpec, ImageSpec, Kind, Overlay, Placement, PointerFn, VirtSpec,
+};
+use crate::keys::nav_target;
+use crate::{Action, App, Nav, ViewCx};
 
 const DEFAULT_TEXT_SIZE: f32 = 14.0;
 const DEFAULT_TEXT_COLOR: Color = Color::WHITE;
@@ -63,6 +66,7 @@ struct TextCtx {
     text: String,
     size: f32,
     nowrap: bool,
+    font: gui_core::FontId,
 }
 
 /// One retained node: element data + taffy node + last computed (absolute) rect.
@@ -74,6 +78,7 @@ struct Node<M> {
     focus_flag: bool,
     autofocus: bool,
     focus_name: Option<String>,
+    hotkeys: Vec<gui_core::Hotkey>,
     /// effective: own flag or any ancestor's
     disabled: bool,
     taffy: NodeId,
@@ -87,11 +92,16 @@ struct Node<M> {
     icon: Option<IconSpec>,
     anim: Option<Animation>,
     exit: Option<Animation>,
+    exit_space: ExitSpace,
+    /// virtualized list / grid: how to make cells, and which ones exist right now
+    virt: Option<VirtNode<M>>,
     /// extent of the children relative to `rect`'s origin (incl. far padding); the scrollable size
     content: (f32, f32),
     /// text nodes: the lines chosen at the final width, and the line height
     lines: Vec<String>,
     line_h: f32,
+    /// resolved face of this node's text (own style over the parent's)
+    font: gui_core::FontId,
     /// wheel stays here at the scroll end instead of chaining to ancestors
     contain_wheel: bool,
     children: Vec<Node<M>>,
@@ -165,6 +175,8 @@ struct Layer<M> {
 
 struct Retained<M> {
     tree: TaffyTree<TextCtx>,
+    /// some node is a virtual list / grid (its cells are built after layout)
+    has_virtual: bool,
     root: NodeId,
     node: Node<M>,
     /// Popups, bottom-most first (parents before the overlays they spawn).
@@ -189,7 +201,16 @@ fn build_tree<M>(
     pending: &mut PendingQueue<M>,
 ) -> (TaffyTree<TextCtx>, NodeId, Node<M>) {
     let mut tree: TaffyTree<TextCtx> = TaffyTree::new();
-    let node = build(&mut tree, el, parent, false, seen, text, pending);
+    let node = build(
+        &mut tree,
+        el,
+        parent,
+        false,
+        gui_core::FontId::DEFAULT,
+        seen,
+        text,
+        pending,
+    );
     let root = tree
         .new_with_children(taffy::Style::default(), &[node.taffy])
         .unwrap();
@@ -230,23 +251,52 @@ impl<M> Retained<M> {
                 on_dismiss,
             });
         }
-        let mut focus_order = Vec::new();
-        match overlays.iter().rposition(|l| l.modal) {
-            Some(i) => collect_focus(&overlays[i].node, &mut focus_order),
+        let mut r = Retained {
+            tree,
+            root,
+            has_virtual: false,
+            node,
+            overlays,
+            focus_order: Vec::new(),
+        };
+        r.has_virtual = has_virtual(&r.node) || r.overlays.iter().any(|l| has_virtual(&l.node));
+        r.update_focus_order();
+        r
+    }
+
+    /// Tab stops: the top modal overlay traps focus, else everything on screen.
+    fn update_focus_order(&mut self) {
+        let mut order = Vec::new();
+        match self.overlays.iter().rposition(|l| l.modal) {
+            Some(i) => collect_focus(&self.overlays[i].node, &mut order),
             None => {
-                collect_focus(&node, &mut focus_order);
-                for l in &overlays {
-                    collect_focus(&l.node, &mut focus_order);
+                collect_focus(&self.node, &mut order);
+                for l in &self.overlays {
+                    collect_focus(&l.node, &mut order);
                 }
             }
         }
-        Retained {
-            tree,
-            root,
-            node,
-            overlays,
-            focus_order,
+        self.focus_order = order;
+    }
+
+    /// Build the cells of virtual lists that scrolled into view; true if the tree changed
+    /// (lay it out again).
+    fn realize_virtuals(
+        &mut self,
+        scroll: &HashMap<NodeKey, ScrollState>,
+        text: &mut dyn TextMeasure,
+    ) -> bool {
+        if !self.has_virtual {
+            return false;
         }
+        let mut any = realize_virtual(&mut self.node, &mut self.tree, scroll, text);
+        for l in &mut self.overlays {
+            any |= realize_virtual(&mut l.node, &mut l.tree, scroll, text);
+        }
+        if any {
+            self.update_focus_order();
+        }
+        any
     }
 
     fn layout(&mut self, w: f32, h: f32, text: &mut dyn TextMeasure) {
@@ -296,6 +346,7 @@ fn layout_tree<M>(
                 |_, _| 0.0,
                 |known, avail| match ctx {
                     Some(t) => {
+                        text.set_font(t.font);
                         // width the text may use: forced by the parent, else what is offered
                         let max = if t.nowrap {
                             None
@@ -334,17 +385,37 @@ fn layout_tree<M>(
     assign_rects(node, tree, (0.0, 0.0), text);
 }
 
+/// The parent's face with this element's own font properties laid over it.
+fn resolve_font(parent: gui_core::FontId, s: &StyleRefinement) -> gui_core::FontId {
+    if s.font_family.is_none() && s.font_weight.is_none() && s.font_italic.is_none() {
+        return parent;
+    }
+    let mut k = gui_core::font::key(parent);
+    if s.font_family.is_some() {
+        k.family = s.font_family;
+    }
+    if let Some(w) = s.font_weight {
+        k.weight = w;
+    }
+    if let Some(i) = s.font_italic {
+        k.italic = i;
+    }
+    gui_core::font::resolve(k)
+}
+
 fn build<M>(
     tree: &mut TaffyTree<TextCtx>,
     el: Element<M>,
     parent: NodeKey,
     parent_disabled: bool,
+    parent_font: gui_core::FontId,
     seen: &mut Seen,
     text: &mut dyn TextMeasure,
     pending: &mut PendingQueue<M>,
 ) -> Node<M> {
     let key = child_key(parent, &el, seen);
     let tstyle = to_taffy(&el.style);
+    let font = resolve_font(parent_font, &el.style);
     let disabled = parent_disabled || el.disabled;
     let Element {
         kind,
@@ -354,6 +425,7 @@ fn build<M>(
         focus_flag,
         autofocus,
         focus_name,
+        hotkeys,
         overlays,
         role,
         native,
@@ -361,6 +433,8 @@ fn build<M>(
         icon,
         anim,
         exit,
+        exit_space,
+        virt,
         ..
     } = el;
     for overlay in overlays {
@@ -382,6 +456,7 @@ fn build<M>(
                 text: s.clone(),
                 size: style.text_size.unwrap_or(DEFAULT_TEXT_SIZE),
                 nowrap,
+                font,
             };
             // wrapping text must be able to shrink below its one-line width (CSS default);
             // single-line text keeps its size
@@ -402,6 +477,7 @@ fn build<M>(
                         c,
                         key,
                         disabled,
+                        font,
                         &mut seen_children,
                         &mut *text,
                         pending,
@@ -421,6 +497,7 @@ fn build<M>(
         focus_flag,
         autofocus,
         focus_name,
+        hotkeys,
         disabled,
         taffy,
         rect: Rect::default(),
@@ -431,9 +508,15 @@ fn build<M>(
         icon,
         anim,
         exit,
+        exit_space,
+        virt: virt.map(|spec| VirtNode {
+            spec,
+            realized: None,
+        }),
         content: (0.0, 0.0),
         lines: Vec::new(),
         line_h: 0.0,
+        font,
         contain_wheel,
         children,
     }
@@ -490,6 +573,7 @@ fn assign_rects<M>(
         } else {
             Some(node.rect.w + 0.5)
         };
+        text.set_font(node.font);
         let l = text.layout(s, size, max);
         node.line_h = l.line_height;
         node.lines = l.lines;
@@ -507,6 +591,165 @@ fn assign_rects<M>(
         cw + node.style.padding[1].unwrap_or(0.0),
         ch + node.style.padding[2].unwrap_or(0.0),
     );
+    // a virtual list is as tall as all of its rows, built or not
+    if let Some(v) = &node.virt {
+        node.content = (
+            node.rect.w,
+            virt_geo(&v.spec, node.rect.w, &node.style).total_h,
+        );
+    }
+}
+
+// ------------------------------------------------------------ virtual lists / grids
+
+struct VirtNode<M> {
+    spec: VirtSpec<M>,
+    realized: Option<Realized>,
+}
+
+/// The cells that exist now: indices `first..last`, laid out for these column / width values.
+struct Realized {
+    first: usize,
+    last: usize,
+    cols: usize,
+    cell_w: f32,
+}
+
+struct VirtGeo {
+    cols: usize,
+    cell_w: f32,
+    stride_x: f32,
+    stride_y: f32,
+    rows: usize,
+    /// the whole content height, padding included
+    total_h: f32,
+    pad_l: f32,
+    pad_t: f32,
+}
+
+fn virt_geo<M>(spec: &VirtSpec<M>, width: f32, style: &StyleRefinement) -> VirtGeo {
+    let p = |i: usize| style.padding[i].unwrap_or(0.0);
+    let (pad_t, pad_r, pad_b, pad_l) = (p(0), p(1), p(2), p(3));
+    let avail = (width - pad_l - pad_r).max(1.0);
+    let (gx, gy) = spec.gap;
+    let (cols, cell_w) = match spec.item_w {
+        None => (1, avail),
+        Some(w) => {
+            let cols = (((avail + gx) / (w + gx)).floor() as usize).max(1);
+            let cell = if spec.stretch {
+                ((avail - gx * (cols - 1) as f32) / cols as f32).max(1.0)
+            } else {
+                w
+            };
+            (cols, cell)
+        }
+    };
+    let rows = spec.count.div_ceil(cols);
+    let stride_y = spec.item_h + gy;
+    let body = if rows == 0 {
+        0.0
+    } else {
+        rows as f32 * stride_y - gy
+    };
+    VirtGeo {
+        cols,
+        cell_w,
+        stride_x: cell_w + gx,
+        stride_y,
+        rows,
+        total_h: pad_t + body + pad_b,
+        pad_l,
+        pad_t,
+    }
+}
+
+fn has_virtual<M>(n: &Node<M>) -> bool {
+    n.virt.is_some() || n.children.iter().any(has_virtual)
+}
+
+fn free_subtree<M>(tree: &mut TaffyTree<TextCtx>, n: &Node<M>) {
+    for c in &n.children {
+        free_subtree(tree, c);
+    }
+    let _ = tree.remove(n.taffy);
+}
+
+/// Make the cells in view (and a little beyond) exist. Returns true when it built any, which
+/// means the tree has to be laid out again.
+fn realize_virtual<M>(
+    node: &mut Node<M>,
+    tree: &mut TaffyTree<TextCtx>,
+    scroll: &HashMap<NodeKey, ScrollState>,
+    text: &mut dyn TextMeasure,
+) -> bool {
+    let Some(v) = &node.virt else {
+        let mut any = false;
+        for c in &mut node.children {
+            any |= realize_virtual(c, tree, scroll, text);
+        }
+        return any;
+    };
+    let geo = virt_geo(&v.spec, node.rect.w, &node.style);
+    let (view_h, sy) = (node.rect.h, scroll_of(scroll, node.key).1);
+    // rows on screen
+    let top = (sy - geo.pad_t).max(0.0);
+    let first_row = ((top / geo.stride_y).floor() as usize).min(geo.rows);
+    let last_row = (((top + view_h) / geo.stride_y).ceil() as usize).min(geo.rows);
+    let (vis_a, vis_b) = (
+        first_row * geo.cols,
+        (last_row * geo.cols).min(v.spec.count),
+    );
+    if let Some(r) = &v.realized {
+        if r.cols == geo.cols
+            && r.cell_w.to_bits() == geo.cell_w.to_bits()
+            && r.first <= vis_a
+            && r.last >= vis_b
+        {
+            return false;
+        }
+    }
+    let o = v.spec.overscan;
+    let lo = first_row.saturating_sub(o) * geo.cols;
+    let hi = ((last_row + o) * geo.cols).min(v.spec.count);
+    // the old cells go (taffy nodes included), the new ones are built
+    let old = std::mem::take(&mut node.children);
+    let _ = tree.set_children(node.taffy, &[]);
+    for c in &old {
+        free_subtree(tree, c);
+    }
+    let (key, disabled, font) = (node.key, node.disabled, node.font);
+    let mut built = Vec::with_capacity(hi.saturating_sub(lo));
+    for i in lo..hi {
+        let (row, col) = (i / geo.cols, i % geo.cols);
+        let mut el = (v.spec.build)(i).id(i);
+        el.style.absolute = Some(true);
+        el.style.width = Some(Length::Px(geo.cell_w));
+        el.style.height = Some(Length::Px(v.spec.item_h));
+        el.style.inset[3] = Some(geo.pad_l + col as f32 * geo.stride_x);
+        el.style.inset[0] = Some(geo.pad_t + row as f32 * geo.stride_y);
+        built.push(build(
+            tree,
+            el,
+            key,
+            disabled,
+            font,
+            &mut Seen::new(),
+            text,
+            &mut PendingQueue::new(),
+        ));
+    }
+    let ids: Vec<NodeId> = built.iter().map(|n| n.taffy).collect();
+    let _ = tree.set_children(node.taffy, &ids);
+    node.children = built;
+    if let Some(v) = &mut node.virt {
+        v.realized = Some(Realized {
+            first: lo,
+            last: hi,
+            cols: geo.cols,
+            cell_w: geo.cell_w,
+        });
+    }
+    true
 }
 
 /// Smooth-scroll state, retained per scroll container (keyed like everything else).
@@ -811,6 +1054,45 @@ fn bubble<M, R>(path: &[&Node<M>], f: impl Fn(&Node<M>) -> Option<R>) -> Option<
         .find_map(|n| if n.disabled { None } else { f(n) })
 }
 
+/// First node (this one included) the predicate accepts, depth first.
+fn find_where<'a, M>(n: &'a Node<M>, f: &dyn Fn(&Node<M>) -> bool) -> Option<&'a Node<M>> {
+    if f(n) {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_where(c, f))
+}
+
+/// (key, cursor cell, cell top, cell bottom, view height, margin, in the first row) for every
+/// virtual list under `n`.
+type ActiveSpan = (NodeKey, Option<usize>, f32, f32, f32, f32, bool);
+
+fn collect_active_spans<M>(n: &Node<M>, out: &mut Vec<ActiveSpan>) {
+    if let Some(v) = &n.virt {
+        let geo = virt_geo(&v.spec, n.rect.w, &n.style);
+        let (top, bottom, first_row) = match v.spec.active {
+            Some(i) => {
+                let row = i.min(v.spec.count.saturating_sub(1)) / geo.cols;
+                let top = geo.pad_t + row as f32 * geo.stride_y;
+                (top, top + v.spec.item_h, row == 0)
+            }
+            None => (0.0, 0.0, false),
+        };
+        out.push((
+            n.key,
+            v.spec.active,
+            top,
+            bottom,
+            n.rect.h,
+            v.spec.gap.1.max(geo.pad_t),
+            first_row,
+        ));
+        return; // cells aren't lists
+    }
+    for c in &n.children {
+        collect_active_spans(c, out);
+    }
+}
+
 // ---------- paint-side: resolved visuals + transitions ----------
 
 #[derive(Clone, Copy, PartialEq)]
@@ -823,6 +1105,8 @@ struct Visual {
     opacity: f32,
     shadow: Shadow,
     gradient: Option<Gradient>,
+    /// icon rotation, degrees
+    rotate: f32,
 }
 
 const NO_SHADOW: Shadow = Shadow {
@@ -844,6 +1128,7 @@ impl Visual {
             opacity: s.opacity.unwrap_or(1.0),
             shadow: s.shadow.unwrap_or(NO_SHADOW),
             gradient: s.gradient,
+            rotate: s.rotate.unwrap_or(0.0),
         }
     }
 
@@ -856,6 +1141,7 @@ impl Visual {
             radius: a.radius.lerp(b.radius, t),
             border_width: f(a.border_width, b.border_width),
             opacity: f(a.opacity, b.opacity),
+            rotate: f(a.rotate, b.rotate),
             shadow: Shadow {
                 dx: f(a.shadow.dx, b.shadow.dx),
                 dy: f(a.shadow.dy, b.shadow.dy),
@@ -908,6 +1194,10 @@ struct PaintCx<'a> {
     in_focus: bool,
     anims: &'a mut HashMap<NodeKey, NodeAnim>,
     keyframes: &'a mut HashMap<NodeKey, (Animation, Instant)>,
+    /// boxes gliding to a new place (`layout_transition`)
+    layout: &'a mut HashMap<NodeKey, LayoutAnim>,
+    /// final layout origin of the parent of the node being painted
+    parent_origin: (f32, f32),
     /// nodes with an `exit` animation painted this frame, with what they drew
     exit_now: &'a mut HashMap<NodeKey, ExitCapture>,
     /// parents of last frame's exit nodes; those painted this frame go into `alive`
@@ -926,6 +1216,12 @@ struct PaintCx<'a> {
     alpha: f32,
     /// the nearest ancestor's (or own) explicit text color: what icons are drawn in
     text_color: Option<Color>,
+    /// device pixels per logical pixel (icons are rasterized at the real size)
+    scale: f32,
+    /// the node being painted is child `index` of a parent laid out as a column / with this gap
+    index: usize,
+    parent_col: bool,
+    parent_gap: f32,
     out: &'a mut Vec<DrawCmd>,
 }
 
@@ -962,6 +1258,8 @@ impl PaintCx<'_> {
 }
 
 fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
+    let (my_index, parent_col, parent_gap) = (cx.index, cx.parent_col, cx.parent_gap);
+    let parent_origin = cx.parent_origin;
     let rect = Rect {
         x: node.rect.x - cx.offset.0,
         y: node.rect.y - cx.offset.1,
@@ -985,6 +1283,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     // keyframe animation on top: animated properties replace the style's
     let mut spin = 0.0;
     let mut shift = (0.0f32, 0.0f32);
+    let mut scale = 1.0f32;
     if let Some(a) = &node.anim {
         let now = cx.now;
         cx.seen.insert(node.key);
@@ -1005,6 +1304,39 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         v.text_color = s.text_color.unwrap_or(v.text_color);
         spin = s.rotate.unwrap_or(0.0);
         shift = (s.dx.unwrap_or(0.0), s.dy.unwrap_or(0.0));
+        scale = s.scale.unwrap_or(1.0);
+    }
+
+    // a box that moved / resized inside its parent glides from where it was shown
+    let mut size_override = None;
+    if let Some(ms) = node.style.layout_transition_ms.filter(|m| *m > 0.0) {
+        cx.seen.insert(node.key);
+        let now = cx.now;
+        let target = Rect {
+            x: node.rect.x - parent_origin.0,
+            y: node.rect.y - parent_origin.1,
+            w: node.rect.w,
+            h: node.rect.h,
+        };
+        let a = cx.layout.entry(node.key).or_insert(LayoutAnim {
+            from: target,
+            to: target,
+            start: now,
+            ms,
+        });
+        if a.to != target {
+            a.from = a.shown(now);
+            a.to = target;
+            a.start = now;
+            a.ms = ms;
+        }
+        let shown = a.shown(now);
+        if !a.done(now) {
+            cx.animating = true;
+        }
+        shift.0 += shown.x - target.x;
+        shift.1 += shown.y - target.y;
+        size_override = Some((shown.w, shown.h));
     }
 
     let prev_alpha = cx.alpha;
@@ -1032,6 +1364,10 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         }
     } else {
         rect
+    };
+    let rect = match size_override {
+        Some((w, h)) => Rect { w, h, ..rect },
+        None => rect,
     };
     let captured_from = cx.out.len();
 
@@ -1073,18 +1409,18 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     }
 
     if let Some(ic) = &node.icon {
-        // fit inside the box, keeping the aspect ratio; rasterized at 2x the logical size
-        // (sharp on HiDPI, filtered down at 1x)
+        // fit inside the box, keeping the aspect ratio; rasterized at the real device size
+        // (the rasterizer antialiases itself, so 1x needs no supersampling)
         let (iw, ih) = ic.icon.size();
         let dest = ImageFit::Contain.dest(rect, iw, ih);
         let (pw, ph) = (
-            ((dest.w * 2.0).ceil() as u32).max(1),
-            ((dest.h * 2.0).ceil() as u32).max(1),
+            ((dest.w * cx.scale).ceil() as u32).max(1),
+            ((dest.h * cx.scale).ceil() as u32).max(1),
         );
         if pw > 1 && ph > 1 {
             cx.out.push(DrawCmd::Image {
                 rect: dest,
-                image: ic.icon.raster(pw, ph, ic.rotate + spin),
+                image: ic.icon.raster(pw, ph, ic.rotate + v.rotate + spin),
                 tint: ic
                     .tint
                     .or(cx.text_color)
@@ -1127,6 +1463,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
                     text: t.to_string(),
                     size,
                     color: v.text_color.mul_alpha(alpha),
+                    font: node.font,
                 });
             }
         };
@@ -1153,7 +1490,13 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     let s = scroll_of(cx.scroll, node.key);
     cx.offset = (prev.0 + s.0, prev.1 + s.1);
     let prev_focus = std::mem::replace(&mut cx.in_focus, in_focus);
+    let child_ctx = (
+        node.style.direction == Some(Direction::Column),
+        node.style.gap.unwrap_or(0.0),
+    );
     for i in z_order(&node.children) {
+        (cx.index, cx.parent_col, cx.parent_gap) = (i, child_ctx.0, child_ctx.1);
+        cx.parent_origin = (node.rect.x, node.rect.y);
         paint_node(&node.children[i], cx);
     }
     cx.in_focus = prev_focus;
@@ -1164,6 +1507,18 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         cx.out.push(DrawCmd::PopClip);
     }
     cx.clip = prev_clip;
+    // an animated scale resizes everything this node drew, about its center
+    let center = Point {
+        x: rect.x + rect.w / 2.0,
+        y: rect.y + rect.h / 2.0,
+    };
+    if scale != 1.0 {
+        if scale <= 0.001 {
+            cx.out.truncate(captured_from);
+        } else {
+            scale_cmds(&mut cx.out[captured_from..], center, scale);
+        }
+    }
     if let Some(exit) = &node.exit {
         // remember the picture: if the node leaves the view, this is what fades out
         cx.exit_now.insert(
@@ -1173,6 +1528,17 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
                 exit: exit.clone(),
                 parent: cx.parent,
                 clip: prev_clip,
+                center,
+                space: if node.style.absolute == Some(true) {
+                    ExitSpace::Release
+                } else {
+                    node.exit_space
+                },
+                size: (node.rect.w, node.rect.h),
+                index: my_index,
+                col: parent_col,
+                gap: parent_gap,
+                margin: node.style.margin,
             },
         );
     }
@@ -1181,7 +1547,38 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     cx.text_color = prev_text;
 }
 
+/// A box on its way to a new place inside its parent (relative coordinates).
+struct LayoutAnim {
+    from: Rect,
+    to: Rect,
+    start: Instant,
+    ms: f32,
+}
+
+impl LayoutAnim {
+    fn progress(&self, now: Instant) -> f32 {
+        ((now - self.start).as_secs_f32() * 1000.0 / self.ms.max(1.0)).clamp(0.0, 1.0)
+    }
+
+    fn done(&self, now: Instant) -> bool {
+        self.progress(now) >= 1.0
+    }
+
+    /// Where the box is drawn at `now`.
+    fn shown(&self, now: Instant) -> Rect {
+        let k = gui_style::Easing::EaseOut.apply(self.progress(now));
+        let f = |a: f32, b: f32| a + (b - a) * k;
+        Rect {
+            x: f(self.from.x, self.to.x),
+            y: f(self.from.y, self.to.y),
+            w: f(self.from.w, self.to.w),
+            h: f(self.from.h, self.to.h),
+        }
+    }
+}
+
 /// What a node with an exit animation drew last frame.
+#[derive(Clone)]
 struct ExitCapture {
     cmds: Vec<DrawCmd>,
     exit: Animation,
@@ -1189,12 +1586,117 @@ struct ExitCapture {
     parent: NodeKey,
     /// the enclosing clip
     clip: Option<Rect>,
+    /// where the picture scales about
+    center: Point,
+    /// what its place in the layout does while it plays
+    space: ExitSpace,
+    /// its size, its index among the parent's children, whether the parent is a column and
+    /// its gap, its margins (top, right, bottom, left): what the placeholder needs
+    size: (f32, f32),
+    index: usize,
+    col: bool,
+    gap: f32,
+    margin: [Option<f32>; 4],
 }
 
 /// A removed node still on its way out.
 struct Ghost {
     cap: ExitCapture,
     start: Instant,
+    /// the placeholder keeping (or shrinking) its space in the layout
+    spacer: Option<Spacer>,
+}
+
+/// A taffy leaf standing in for a removed node: which tree (0 = main, `i` = overlay `i - 1`),
+/// its parent and itself.
+struct Spacer {
+    layer: usize,
+    parent: NodeId,
+    leaf: NodeId,
+}
+
+/// The placeholder's style `p` (0..1) of the way through the exit.
+fn spacer_style(cap: &ExitCapture, p: f32) -> taffy::Style {
+    let mut r = StyleRefinement::default();
+    let k = if cap.space == ExitSpace::Collapse {
+        1.0 - p.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let (mut w, mut h) = cap.size;
+    let mut m = cap.margin;
+    let (start, end) = if cap.col { (0, 2) } else { (3, 1) };
+    if cap.col {
+        h *= k;
+    } else {
+        w *= k;
+    }
+    if cap.space == ExitSpace::Collapse {
+        // the flex gap next to it goes too: a negative margin takes it back
+        m[start] = Some(m[start].unwrap_or(0.0) * k);
+        m[end] = Some(m[end].unwrap_or(0.0) * k - cap.gap * (1.0 - k));
+    }
+    r.width = Some(Length::Px(w));
+    r.height = Some(Length::Px(h));
+    r.flex_shrink = Some(0.0);
+    r.flex_grow = Some(0.0);
+    r.margin = m;
+    to_taffy(&r)
+}
+
+fn taffy_of<M>(n: &Node<M>, key: NodeKey) -> Option<NodeId> {
+    if n.key == key {
+        return Some(n.taffy);
+    }
+    n.children.iter().find_map(|c| taffy_of(c, key))
+}
+
+/// Scale a picture about `c`: geometry, radii, borders, blur and text size.
+fn scale_cmds(cmds: &mut [DrawCmd], c: Point, k: f32) {
+    let sr = |r: &mut Rect| {
+        r.x = c.x + (r.x - c.x) * k;
+        r.y = c.y + (r.y - c.y) * k;
+        r.w *= k;
+        r.h *= k;
+    };
+    for cmd in cmds {
+        match cmd {
+            DrawCmd::Rect {
+                rect,
+                radius,
+                border_width,
+                ..
+            }
+            | DrawCmd::Gradient {
+                rect,
+                radius,
+                border_width,
+                ..
+            } => {
+                sr(rect);
+                *radius = radius.scale(k);
+                *border_width *= k;
+            }
+            DrawCmd::Shadow {
+                rect, radius, blur, ..
+            } => {
+                sr(rect);
+                *radius *= k;
+                *blur *= k;
+            }
+            DrawCmd::Image { rect, radius, .. } => {
+                sr(rect);
+                *radius = radius.scale(k);
+            }
+            DrawCmd::Text { pos, size, .. } => {
+                pos.x = c.x + (pos.x - c.x) * k;
+                pos.y = c.y + (pos.y - c.y) * k;
+                *size *= k;
+            }
+            DrawCmd::PushClip(r) => sr(r),
+            DrawCmd::PopClip => {}
+        }
+    }
 }
 
 /// Apply an exit animation's opacity (`k`) and shift to a captured picture.
@@ -1298,6 +1800,7 @@ pub struct Frame {
 /// * paint  (display list + transitions): every frame; cheap, never calls `view()`
 pub struct Ui<A: App> {
     pub app: A,
+    scale: f32,
     root: Option<Retained<A::Msg>>,
     needs_rebuild: bool,
     layout_size: (f32, f32),
@@ -1323,6 +1826,16 @@ pub struct Ui<A: App> {
     ghosts: HashMap<NodeKey, Ghost>,
     scroll: HashMap<NodeKey, ScrollState>,
     last_paint: Option<Instant>,
+    layout_anims: HashMap<NodeKey, LayoutAnim>,
+    /// layout again at the next paint (a placeholder was removed)
+    relayout_next: bool,
+    /// a shortcut took a key that also types: drop the character that follows
+    swallow_char: bool,
+    /// cursor cell of virtual lists moved by keys since the last build (the app hasn't
+    /// handed the new value back yet; quick repeats must not read a stale one)
+    virt_cursor: HashMap<NodeKey, usize>,
+    /// cursor cell each virtual list had when it was last scrolled into view
+    virt_seen: HashMap<NodeKey, Option<usize>>,
 }
 
 struct Capture {
@@ -1344,9 +1857,16 @@ const MULTI_CLICK: Duration = Duration::from_millis(500);
 const MULTI_CLICK_DIST: f32 = 4.0;
 
 impl<A: App> Ui<A> {
+    /// Device pixels per logical pixel; icons are rasterized at that size (paint only: no
+    /// rebuild needed).
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = scale.max(0.5);
+    }
+
     pub fn new(app: A) -> Self {
         Self {
             app,
+            scale: 1.0,
             root: None,
             needs_rebuild: true,
             layout_size: (-1.0, -1.0),
@@ -1368,6 +1888,11 @@ impl<A: App> Ui<A> {
             ghosts: HashMap::new(),
             scroll: HashMap::new(),
             last_paint: None,
+            layout_anims: HashMap::new(),
+            relayout_next: false,
+            swallow_char: false,
+            virt_cursor: HashMap::new(),
+            virt_seen: HashMap::new(),
         }
     }
 
@@ -1391,6 +1916,12 @@ impl<A: App> Ui<A> {
     /// A web view called `name` reported `event`; returns true if the app wants a redraw.
     pub fn web_event(&mut self, name: &str, event: gui_core::WebEvent) -> bool {
         let msg = self.app.web_event(name, event);
+        self.dispatch(msg)
+    }
+
+    /// The tray icon was used; true if the app wants a redraw.
+    pub fn tray_event(&mut self, event: gui_core::TrayEvent) -> bool {
+        let msg = self.app.tray_event(event);
         self.dispatch(msg)
     }
 
@@ -1600,7 +2131,10 @@ impl<A: App> Ui<A> {
             Event::MouseDown { .. } | Event::MouseUp { .. } => false,
             Event::Wheel { pos, dx, dy } => self.wheel(pos, dx, dy),
             Event::KeyDown(k) => self.key_down(k),
-            Event::KeyUp(_) => false,
+            Event::KeyUp(_) => {
+                self.swallow_char = false;
+                false
+            }
             Event::Char(c) => self.char_input(c),
             Event::WindowFocus(focused) => {
                 if !focused {
@@ -1803,6 +2337,16 @@ impl<A: App> Ui<A> {
         if ke.key == Key::Escape && self.capture.is_some() {
             return self.cancel_capture();
         }
+        self.swallow_char = false;
+        // shortcuts first: element hotkeys, then the app's keymap. (Plain keys stay out of
+        // text fields, so typing is never stolen; everything else was bound on purpose.)
+        if self.run_hotkeys(&ke) {
+            // a key that also types a character must not type it into whatever now has focus
+            if !ke.mods.ctrl && !ke.mods.alt && matches!(ke.key, Key::Char(_) | Key::Space) {
+                self.swallow_char = true;
+            }
+            return true;
+        }
         let msg = {
             let path = self.key_path();
             bubble(&path, |n| {
@@ -1813,6 +2357,10 @@ impl<A: App> Ui<A> {
         if msg.is_some() {
             return self.dispatch(msg);
         }
+        // arrows / Enter on a focused virtual list or grid move its cursor
+        if self.virtual_key(&ke) {
+            return true;
+        }
 
         // defaults when no handler took the key
         match ke.key {
@@ -1821,6 +2369,9 @@ impl<A: App> Ui<A> {
                 true
             }
             Key::Enter | Key::Space => {
+                if ke.mods.alt {
+                    return false; // Alt+Space is the system menu
+                }
                 let msg = self.focused.and_then(|fk| {
                     let (_, path) = self.find(fk)?;
                     let n = path.last()?;
@@ -1844,6 +2395,235 @@ impl<A: App> Ui<A> {
                 self.dispatch(msg)
             }
             _ => false,
+        }
+    }
+
+    /// The focused element takes typed text (a text field): plain-key shortcuts stay out.
+    fn typing(&self) -> bool {
+        self.focused
+            .and_then(|k| self.find(k))
+            .and_then(|(_, p)| p.last().map(|n| n.handlers.chr.is_some()))
+            .unwrap_or(false)
+    }
+
+    /// Layer roots, top-most overlay first, the main tree last.
+    fn roots(&self) -> Vec<&Node<A::Msg>> {
+        let Some(r) = &self.root else {
+            return Vec::new();
+        };
+        let mut v: Vec<_> = r.overlays.iter().rev().map(|l| &l.node).collect();
+        v.push(&r.node);
+        v
+    }
+
+    fn named(&self, name: &str) -> Option<&Node<A::Msg>> {
+        self.roots().into_iter().find_map(|root| {
+            find_where(root, &|n| {
+                !n.disabled && n.focus_name.as_deref() == Some(name)
+            })
+        })
+    }
+
+    /// Element hotkeys, then the app's keymap. True when a shortcut took the key.
+    fn run_hotkeys(&mut self, ke: &KeyEvent) -> bool {
+        let typing = self.typing();
+        let hit = self.roots().into_iter().find_map(|root| {
+            find_where(root, &|n| {
+                !n.disabled
+                    && n.hotkeys
+                        .iter()
+                        .any(|h| h.matches(ke) && !(typing && h.is_plain()))
+            })
+            .map(|n| n.key)
+        });
+        if let Some(k) = hit {
+            if !ke.repeat {
+                let msg = self.press_node(k);
+                self.dispatch(msg);
+            }
+            return true;
+        }
+        let map = self.app.keys();
+        for b in &map.binds {
+            if !b.hotkey.matches(ke) || (typing && b.hotkey.is_plain() && !b.typing) {
+                continue;
+            }
+            if !ke.repeat || b.repeat {
+                self.run_action(&b.action);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn run_action(&mut self, action: &Action<A::Msg>) {
+        match action {
+            Action::Focus(name) => self.focus_named(name),
+            Action::Blur => self.focused = None,
+            Action::Press(name) => {
+                let key = self.named(name).map(|n| n.key);
+                let msg = key.and_then(|k| self.press_node(k));
+                self.dispatch(msg);
+            }
+            Action::Nav(name, nav) => {
+                let key = self.named(name).map(|n| n.key);
+                let msg = key.and_then(|k| self.virtual_nav(k, *nav));
+                self.dispatch(msg);
+            }
+            Action::Msg(f) => {
+                let m = f();
+                self.dispatch(Some(m));
+            }
+        }
+    }
+
+    /// Focus the element called `name`; one that isn't in the tree yet gets it on the next build.
+    fn focus_named(&mut self, name: &str) {
+        let key = self.named(name).map(|n| n.key);
+        let focusable = key.is_some_and(|k| {
+            self.root
+                .as_ref()
+                .is_some_and(|r| r.focus_order.contains(&k))
+        });
+        match key {
+            Some(k) if focusable => self.focused = Some(k),
+            _ => {
+                set_focus(name);
+                self.needs_rebuild = true;
+            }
+        }
+    }
+
+    /// "Click" a node from the keyboard: its click handler, a virtual list's activate, or, for
+    /// a focusable element that does neither, focus.
+    fn press_node(&mut self, key: NodeKey) -> Option<A::Msg> {
+        let (click, activates, focusable) = {
+            let (_, path) = self.find(key)?;
+            let n = path.last()?;
+            if n.disabled {
+                return None;
+            }
+            (
+                n.handlers.click.as_ref().map(|h| h()),
+                n.virt
+                    .as_ref()
+                    .is_some_and(|v| v.spec.on_activate.is_some()),
+                n.focusable(),
+            )
+        };
+        if click.is_some() {
+            return click;
+        }
+        if activates {
+            return self.virtual_nav(key, Nav::Activate);
+        }
+        if focusable {
+            self.focused = Some(key);
+        }
+        None
+    }
+
+    /// Arrow keys / Enter while the focus is on (or inside) a virtual list that wants them.
+    fn virtual_key(&mut self, ke: &KeyEvent) -> bool {
+        if ke.mods.alt {
+            return false;
+        }
+        let nav = match ke.key {
+            Key::Left => Nav::Left,
+            Key::Right => Nav::Right,
+            Key::Up => Nav::Up,
+            Key::Down => Nav::Down,
+            Key::PageUp => Nav::PageUp,
+            Key::PageDown => Nav::PageDown,
+            Key::Home => Nav::Home,
+            Key::End => Nav::End,
+            Key::Enter => Nav::Activate,
+            _ => return false,
+        };
+        let target = {
+            let path = self.key_path();
+            path.iter()
+                .rev()
+                .find(|n| {
+                    !n.disabled
+                        && n.virt.as_ref().is_some_and(|v| {
+                            if nav == Nav::Activate {
+                                v.spec.on_activate.is_some()
+                            } else {
+                                v.spec.on_active.is_some()
+                            }
+                        })
+                })
+                .map(|n| n.key)
+        };
+        let Some(key) = target else { return false };
+        let msg = self.virtual_nav(key, nav);
+        self.dispatch(msg);
+        true
+    }
+
+    /// Move the cursor of the virtual list `key` (or activate its cursor cell): the message
+    /// to send, if any.
+    fn virtual_nav(&mut self, key: NodeKey, nav: Nav) -> Option<A::Msg> {
+        let (msg, new) = {
+            let (_, path) = self.find(key)?;
+            let n = path.last()?;
+            let v = &n.virt.as_ref()?.spec;
+            let cur = self.virt_cursor.get(&key).copied().or(v.active);
+            if nav == Nav::Activate {
+                let i = cur?.min(v.count.checked_sub(1)?);
+                return v.on_activate.as_ref().map(|f| f(i));
+            }
+            let geo = virt_geo(v, n.rect.w, &n.style);
+            let page = ((n.rect.h / geo.stride_y).floor() as usize).max(1);
+            let new = nav_target(nav, cur, v.count, geo.cols, page)?;
+            let msg = if Some(new) == cur {
+                None
+            } else {
+                v.on_active.as_ref().map(|f| f(new))
+            };
+            (msg, new)
+        };
+        if msg.is_some() {
+            self.virt_cursor.insert(key, new);
+        }
+        msg
+    }
+
+    /// Scroll the cursor cell of virtual lists into view when the app moved it.
+    fn reveal_active(&mut self) {
+        let Some(r) = &self.root else { return };
+        if !r.has_virtual {
+            return;
+        }
+        let mut spans = Vec::new();
+        for root in self.roots() {
+            collect_active_spans(root, &mut spans);
+        }
+        let mut moved = false;
+        for (key, active, top, bottom, view, margin, first_row) in spans {
+            if self.virt_seen.insert(key, active) == Some(active) {
+                continue;
+            }
+            let Some(_) = active else { continue };
+            let st = self.scroll.entry(key).or_default();
+            let cur = st.target.1;
+            let new = if first_row {
+                0.0
+            } else if top - margin < cur {
+                top - margin
+            } else if bottom + margin > cur + view {
+                bottom + margin - view
+            } else {
+                cur
+            };
+            if (new - cur).abs() > 0.01 {
+                st.target.1 = new.max(0.0);
+                moved = true;
+            }
+        }
+        if moved {
+            self.clamp_scrolls();
         }
     }
 
@@ -1883,6 +2663,9 @@ impl<A: App> Ui<A> {
     }
 
     fn char_input(&mut self, c: char) -> bool {
+        if std::mem::take(&mut self.swallow_char) {
+            return false;
+        }
         let msg = {
             let path = self.key_path();
             bubble(&path, |n| {
@@ -1932,9 +2715,93 @@ impl<A: App> Ui<A> {
         });
     }
 
+    /// After a rebuild: removed nodes whose exit keeps or shrinks their space get a ghost
+    /// right away (so siblings never see a frame without the space), and every such ghost
+    /// gets a placeholder leaf in the new tree.
+    fn sync_spacers(&mut self, r: &mut Retained<A::Msg>, now: Instant) {
+        use taffy::TraversePartialTree as _; // `child_count`
+        for (k, cap) in &self.exit_prev {
+            if cap.space != ExitSpace::Release
+                && !has_key(r, *k)
+                && has_key(r, cap.parent)
+                && !self.ghosts.contains_key(k)
+            {
+                self.ghosts.insert(
+                    *k,
+                    Ghost {
+                        cap: cap.clone(),
+                        start: now,
+                        spacer: None,
+                    },
+                );
+            }
+        }
+        for (k, g) in self.ghosts.iter_mut() {
+            g.spacer = None; // the old tree is gone with its placeholders
+            if g.cap.space == ExitSpace::Release || has_key(r, *k) {
+                continue;
+            }
+            let layers = std::iter::once(&r.node).chain(r.overlays.iter().map(|l| &l.node));
+            let Some((layer, parent)) = layers
+                .enumerate()
+                .find_map(|(i, n)| taffy_of(n, g.cap.parent).map(|p| (i, p)))
+            else {
+                continue;
+            };
+            let ms = (now - g.start).as_secs_f32() * 1000.0;
+            let total = (g.cap.exit.delay_ms + g.cap.exit.duration_ms).max(1.0);
+            let tree = if layer == 0 {
+                &mut r.tree
+            } else {
+                &mut r.overlays[layer - 1].tree
+            };
+            let Ok(leaf) = tree.new_leaf(spacer_style(&g.cap, ms / total)) else {
+                continue;
+            };
+            let at = g.cap.index.min(tree.child_count(parent));
+            if tree.insert_child_at_index(parent, at, leaf).is_ok() {
+                g.spacer = Some(Spacer {
+                    layer,
+                    parent,
+                    leaf,
+                });
+            }
+        }
+    }
+
+    /// Re-style collapsing placeholders for the time `now`; true when any changed.
+    fn update_spacers(&mut self, now: Instant) -> bool {
+        let Some(r) = self.root.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for g in self.ghosts.values_mut() {
+            let Some(sp) = &g.spacer else { continue };
+            let ms = (now - g.start).as_secs_f32() * 1000.0;
+            let total = (g.cap.exit.delay_ms + g.cap.exit.duration_ms).max(1.0);
+            let tree = if sp.layer == 0 {
+                Some(&mut r.tree)
+            } else {
+                r.overlays.get_mut(sp.layer - 1).map(|l| &mut l.tree)
+            };
+            let Some(t) = tree else { continue };
+            if ms >= total {
+                // the exit is over: the space goes back to the siblings in this very frame
+                let _ = t.remove_child(sp.parent, sp.leaf);
+                g.spacer = None;
+                changed = true;
+            } else if g.cap.space == ExitSpace::Collapse {
+                let _ = t.set_style(sp.leaf, spacer_style(&g.cap, ms / total));
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// `w`/`h` = window size in logical px.
     pub fn paint(&mut self, w: f32, h: f32, text: &mut dyn TextMeasure, now: Instant) -> Frame {
-        let mut relayout = false;
+        let mut relayout = std::mem::take(&mut self.relayout_next);
+        let mut rebuilt = false;
 
         // `view()` can depend on the window size (responsive layouts)
         if (w, h) != self.layout_size {
@@ -1950,6 +2817,8 @@ impl<A: App> Ui<A> {
             let app = &self.app;
             let el = gui_core::scope_text_measure(&mut *text, || app.view(&vcx));
             let r = Retained::build(el, text);
+            rebuilt = true;
+            self.virt_cursor.clear(); // the app has had its say since the keys moved it
             // a captured element that vanished can no longer receive the release
             if let Some(c) = &self.capture {
                 if !has_key(&r, c.key) {
@@ -2011,11 +2880,17 @@ impl<A: App> Ui<A> {
                     self.focused = None;
                 }
             }
+            let mut r = r;
+            self.sync_spacers(&mut r, now);
             self.root = Some(r);
             self.needs_rebuild = false;
             relayout = true;
         }
         if (w, h) != self.layout_size {
+            relayout = true;
+        }
+        // placeholders of removed nodes shrink (or hold) as their exit plays
+        if self.update_spacers(now) {
             relayout = true;
         }
         if relayout {
@@ -2024,6 +2899,33 @@ impl<A: App> Ui<A> {
             self.clamp_scrolls();
             // content may have moved under a stationary pointer
             self.refresh_hover();
+        }
+        if rebuilt {
+            self.reveal_active();
+        }
+        // virtual lists build the cells the scroll position brings into view, then the tree is
+        // laid out again with them
+        for _ in 0..3 {
+            let scroll = &self.scroll;
+            let Some(r) = self.root.as_mut() else { break };
+            if !r.realize_virtuals(scroll, text) {
+                break;
+            }
+            r.layout(w, h, text);
+            self.clamp_scrolls();
+            self.refresh_hover();
+            if let Some(f) = self.focused {
+                if !self
+                    .root
+                    .as_ref()
+                    .is_some_and(|r| r.focus_order.contains(&f))
+                {
+                    // a focused cell that scrolled away is gone: keep the focus only while it exists
+                    if !self.root.as_ref().is_some_and(|r| has_key(r, f)) {
+                        self.focused = None;
+                    }
+                }
+            }
         }
 
         // ease scroll offsets toward their targets
@@ -2056,6 +2958,8 @@ impl<A: App> Ui<A> {
             in_focus: false,
             anims: &mut self.anims,
             keyframes: &mut self.keyframes,
+            layout: &mut self.layout_anims,
+            parent_origin: (0.0, 0.0),
             exit_now: &mut exit_now,
             watch: &self.exit_watch,
             alive: &mut alive,
@@ -2067,6 +2971,10 @@ impl<A: App> Ui<A> {
             animating: false,
             alpha: 1.0,
             text_color: None,
+            scale: self.scale,
+            index: 0,
+            parent_col: false,
+            parent_gap: 0.0,
             out: &mut out,
         };
         let r = self.root.as_ref().unwrap();
@@ -2099,20 +3007,33 @@ impl<A: App> Ui<A> {
         // whose parent still is) start fading out; ones that came back stop
         for (k, cap) in std::mem::take(&mut self.exit_prev) {
             if !exit_now.contains_key(&k) && alive.contains(&cap.parent) {
-                self.ghosts.entry(k).or_insert(Ghost { cap, start: now });
+                self.ghosts.entry(k).or_insert(Ghost {
+                    cap,
+                    start: now,
+                    spacer: None,
+                });
             }
         }
         self.ghosts.retain(|k, _| !exit_now.contains_key(k));
         self.exit_watch = exit_now.values().map(|c| c.parent).collect();
         self.exit_prev = exit_now;
+        let mut dead: Vec<Spacer> = Vec::new();
         self.ghosts.retain(|_, g| {
             let ms = (now - g.start).as_secs_f32() * 1000.0;
             let (s, done) = g.cap.exit.sample(ms);
             // an exit that loops would never leave: it runs one cycle
             if done || ms >= g.cap.exit.delay_ms + g.cap.exit.duration_ms {
+                dead.extend(g.spacer.take());
                 return false;
             }
             let mut cmds = g.cap.cmds.clone();
+            if let Some(k) = s.scale {
+                if k <= 0.001 {
+                    cmds.clear();
+                } else {
+                    scale_cmds(&mut cmds, g.cap.center, k);
+                }
+            }
             shade(
                 &mut cmds,
                 s.opacity.unwrap_or(1.0),
@@ -2129,8 +3050,26 @@ impl<A: App> Ui<A> {
             animating = true;
             true
         });
+        // the space of a finished exit goes back to the siblings: lay out again next frame
+        if !dead.is_empty() {
+            if let Some(r) = self.root.as_mut() {
+                for sp in dead {
+                    let tree = if sp.layer == 0 {
+                        Some(&mut r.tree)
+                    } else {
+                        r.overlays.get_mut(sp.layer - 1).map(|l| &mut l.tree)
+                    };
+                    if let Some(t) = tree {
+                        let _ = t.remove_child(sp.parent, sp.leaf);
+                    }
+                }
+            }
+            self.relayout_next = true;
+            animating = true;
+        }
         self.anims.retain(|k, _| seen.contains(k));
         self.keyframes.retain(|k, _| seen.contains(k));
+        self.layout_anims.retain(|k, _| seen.contains(k));
 
         Frame {
             cmds: out,

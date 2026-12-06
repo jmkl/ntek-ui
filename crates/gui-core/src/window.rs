@@ -58,6 +58,13 @@ pub trait WindowControl {
     fn maximize(&self) {}
     fn restore(&self) {}
     fn close(&self) {}
+    /// Really exit, even when `set_close_hides` is on.
+    fn quit(&self) {}
+    fn set_visible(&self, _on: bool) {}
+    fn is_visible(&self) -> bool {
+        true
+    }
+    fn set_close_hides(&self, _on: bool) {}
     fn is_maximized(&self) -> bool {
         false
     }
@@ -154,6 +161,23 @@ impl Window {
     /// Close like the X button (so `WM_CLOSE` cleanup still runs).
     pub fn close(&self) {
         with((), |c| c.close())
+    }
+    /// Exit the application now, even when closing the window only hides it.
+    pub fn quit(&self) {
+        with((), |c| c.quit())
+    }
+    /// Hide the window (it stays alive, e.g. behind a tray icon) or bring it back, restored
+    /// and in front.
+    pub fn set_visible(&self, on: bool) {
+        with((), |c| c.set_visible(on))
+    }
+    pub fn is_visible(&self) -> bool {
+        with(true, |w| w.is_visible())
+    }
+    /// The X button / `close()` hide the window instead of ending the app: the tray keeps it
+    /// running. `quit()` still exits.
+    pub fn set_close_hides(&self, on: bool) {
+        with((), |c| c.set_close_hides(on))
     }
     pub fn is_maximized(&self) -> bool {
         with(false, |w| w.is_maximized())

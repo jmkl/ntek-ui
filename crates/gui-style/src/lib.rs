@@ -6,7 +6,7 @@
 use gui_core::{Color, Corners};
 
 mod anim;
-pub use anim::{Animation, Easing, Keyframe, Repeat, Sample};
+pub use anim::{Animation, Easing, ExitSpace, Keyframe, Repeat, Sample};
 
 /// Four per-side values in the 4px scale, as `(left, top, right, bottom)`.
 /// `f32` converts to all sides, `(x, y)` to horizontal and vertical.
@@ -19,6 +19,19 @@ pub struct Edges {
 }
 
 /// The same value on every side: `.p(equal(2.0))` is `.p(2.0)`.
+/// `equal(n)` for corners too: the same radius everywhere (a non-uniform `Edges` maps
+/// left/top/right/bottom onto tl/tr/br/bl).
+impl From<Edges> for Corners {
+    fn from(e: Edges) -> Corners {
+        Corners {
+            tl: e.l,
+            tr: e.t,
+            br: e.r,
+            bl: e.b,
+        }
+    }
+}
+
 pub fn equal(n: f32) -> Edges {
     Edges::from(n)
 }
@@ -191,6 +204,10 @@ pub struct StyleRefinement {
     pub z_index: Option<i32>,
     pub text_color: Option<Color>,
     pub text_size: Option<f32>,
+    /// Face of the text in this element and below (inherited): family, weight, italic.
+    pub font_family: Option<gui_core::FamilyId>,
+    pub font_weight: Option<u16>,
+    pub font_italic: Option<bool>,
     /// Text stays on one line (buttons, badges, tabs) instead of wrapping at the box width.
     pub nowrap: Option<bool>,
     /// Mouse cursor over this element (inherited by descendants without their own).
@@ -198,6 +215,12 @@ pub struct StyleRefinement {
     /// Paint-only properties (colors, radius, border) tween over this many ms when the
     /// resolved style changes (e.g. on hover). Layout properties never animate.
     pub transition_ms: Option<f32>,
+    /// Icon rotation in degrees (clockwise); tweens with `transition_ms`.
+    pub rotate: Option<f32>,
+    /// When this element's box moves or resizes inside its parent after a layout change, it
+    /// glides there over this many ms instead of jumping (visual only; hit-testing and
+    /// siblings use the final layout). Give moving siblings one too to make a list flow.
+    pub layout_transition_ms: Option<f32>,
     // state variants (layered over the base style, see `resolve`)
     pub hover: Option<Box<StyleRefinement>>,
     pub active: Option<Box<StyleRefinement>>,
@@ -229,7 +252,7 @@ impl StyleRefinement {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
                flex_shrink, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, shadow, gradient, opacity, z_index, text_color, text_size, nowrap, cursor, transition_ms);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, z_index, text_color, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, layout_transition_ms);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -664,6 +687,41 @@ pub trait Styled: Sized {
         self.style_mut().text_size = Some(px);
         self
     }
+    /// Font family for the text in this element and below: a loaded font (`gui::font::load`)
+    /// or an installed one ("Consolas"). Inherited like `text_color`.
+    fn font_family(mut self, name: &str) -> Self {
+        self.style_mut().font_family = Some(gui_core::font::family(name));
+        self
+    }
+    /// 100..=900 (400 normal, 700 bold). Picks the matching weight of the family, or the
+    /// nearest one it has.
+    fn font_weight(mut self, w: u16) -> Self {
+        self.style_mut().font_weight = Some(w.clamp(1, 1000));
+        self
+    }
+    fn font_light(self) -> Self {
+        self.font_weight(300)
+    }
+    fn font_normal(self) -> Self {
+        self.font_weight(400)
+    }
+    fn font_medium(self) -> Self {
+        self.font_weight(500)
+    }
+    fn font_semibold(self) -> Self {
+        self.font_weight(600)
+    }
+    fn font_bold(self) -> Self {
+        self.font_weight(700)
+    }
+    fn italic(mut self) -> Self {
+        self.style_mut().font_italic = Some(true);
+        self
+    }
+    fn not_italic(mut self) -> Self {
+        self.style_mut().font_italic = Some(false);
+        self
+    }
 
     // ---- state variants ----
     /// `.hover(|s| s.bg(rgb(0x475569)))`
@@ -716,6 +774,18 @@ pub trait Styled: Sized {
     /// Tween paint properties over `ms` milliseconds whenever the resolved style changes.
     fn transition(mut self, ms: f32) -> Self {
         self.style_mut().transition_ms = Some(ms);
+        self
+    }
+
+    /// Glide to a new position / size after layout changes (see `layout_transition_ms`).
+    fn layout_transition(mut self, ms: f32) -> Self {
+        self.style_mut().layout_transition_ms = Some(ms);
+        self
+    }
+
+    /// Rotate an icon (degrees, clockwise); animates with `.transition(ms)`.
+    fn rotate(mut self, deg: f32) -> Self {
+        self.style_mut().rotate = Some(deg);
         self
     }
 }

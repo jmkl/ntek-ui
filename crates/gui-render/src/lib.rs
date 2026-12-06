@@ -74,7 +74,7 @@ struct TextEntry {
     used: u64,
 }
 
-type TextKey = (String, u32);
+type TextKey = (String, u32, gui_core::FontId);
 
 enum Kind {
     Quads,
@@ -173,6 +173,8 @@ pub struct Gpu {
     sampler: wgpu::Sampler,
     text: TextSystem,
     text_cache: HashMap<TextKey, TextEntry>,
+    /// `font::epoch()` the cached glyph textures belong to
+    font_epoch: u32,
     frame_no: u64,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -405,6 +407,7 @@ impl Gpu {
             sampler,
             text: TextSystem::new(),
             text_cache: HashMap::new(),
+            font_epoch: gui_core::font::epoch(),
             frame_no: 0,
             globals,
             bind_group,
@@ -474,13 +477,13 @@ impl Gpu {
     }
 
     /// Rasterize + upload `text` if not cached. Returns the bitmap size in px.
-    fn ensure_text(&mut self, text: &str, px: u32) -> Option<(f32, f32)> {
-        let key = (text.to_string(), px);
+    fn ensure_text(&mut self, text: &str, px: u32, font: gui_core::FontId) -> Option<(f32, f32)> {
+        let key = (text.to_string(), px, font);
         if let Some(e) = self.text_cache.get_mut(&key) {
             e.used = self.frame_no;
             return Some((e.w, e.h));
         }
-        let bmp = self.text.rasterize(text, px)?;
+        let bmp = self.text.rasterize(text, px, font)?;
         let extent = wgpu::Extent3d {
             width: bmp.width,
             height: bmp.height,
@@ -612,6 +615,12 @@ impl Gpu {
         // every string re-rasterize in a single frame: a visible hitch, e.g. while resizing a
         // window with wrapping text, where each step produces new line strings.)
         self.frame_no += 1;
+        // a font was loaded (or the default changed): cached text may be in the substitute face
+        let fe = gui_core::font::epoch();
+        if fe != self.font_epoch {
+            self.font_epoch = fe;
+            self.text_cache.clear();
+        }
         if self.text_cache.len() > 768 {
             let now = self.frame_no;
             self.text_cache.retain(|_, e| e.used + 90 >= now);
@@ -744,9 +753,10 @@ impl Gpu {
                     text,
                     size,
                     color,
+                    font,
                 } => {
                     let px = quantize(*size * scale);
-                    if let Some((tw, th)) = self.ensure_text(text, px) {
+                    if let Some((tw, th)) = self.ensure_text(text, px, *font) {
                         let clip = *clips.last().unwrap();
                         flush(&instances, &mut batches, &mut start, clip);
                         instances.push(Instance {
@@ -763,7 +773,7 @@ impl Gpu {
                         batches.push(Batch {
                             clip,
                             range: start..start + 1,
-                            kind: Kind::Text((text.clone(), px)),
+                            kind: Kind::Text((text.clone(), px, *font)),
                         });
                         start += 1;
                     }

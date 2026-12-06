@@ -6,9 +6,13 @@
 //! `view()` runs only after state changes; hover, focus and transitions never call it.
 
 mod element;
+mod keys;
 mod ui;
 
-pub use element::{Element, Overlay, Placement, div, icon, image, text};
+pub use element::{
+    Element, Overlay, Placement, div, icon, image, text, virtual_grid, virtual_list,
+};
+pub use keys::{Action, Keymap, Nav};
 pub use ui::{Frame, NodeKey, Ui, set_focus};
 
 /// Window metrics handed to `view()` so layouts can respond to the available space.
@@ -58,6 +62,17 @@ pub trait App {
 
     /// Something a named web view reported (a message from the page, a script result, ...).
     /// Turn it into a `Msg` for `update`, or `None` to ignore it.
+    /// Keyboard shortcuts, asked on every key press, before the focused element's own
+    /// `on_key_down` (plain keys stay out of text fields unless bound with `bind_typing`).
+    fn keys(&self) -> Keymap<Self::Msg> {
+        Keymap::new()
+    }
+
+    /// The user clicked the tray icon or chose one of its menu items (see `gui_core::tray`).
+    fn tray_event(&self, _event: gui_core::TrayEvent) -> Option<Self::Msg> {
+        None
+    }
+
     fn web_event(&self, _name: &str, _event: gui_core::WebEvent) -> Option<Self::Msg> {
         None
     }

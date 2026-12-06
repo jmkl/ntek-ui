@@ -57,6 +57,19 @@ pub enum Repeat {
 }
 
 /// The values at one point of an animation; leave a property unset to not animate it.
+/// What a removed element's place in the layout does while its `exit` animation plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExitSpace {
+    /// Siblings close the gap at once (the default)
+    #[default]
+    Release,
+    /// The space stays until the exit animation ends, then siblings jump into it
+    Hold,
+    /// The space shrinks away along the parent's main axis while the exit plays: a removed
+    /// list item fades out and its neighbours slide together
+    Collapse,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Keyframe {
     pub opacity: Option<f32>,
@@ -67,6 +80,8 @@ pub struct Keyframe {
     /// shift in px (visual only: hit-testing and layout stay where they were)
     pub dx: Option<f32>,
     pub dy: Option<f32>,
+    /// 1.0 = natural size; scales about the element's center (visual only, like `translate`)
+    pub scale: Option<f32>,
 }
 
 impl Keyframe {
@@ -90,6 +105,11 @@ impl Keyframe {
     pub fn translate(mut self, dx: f32, dy: f32) -> Self {
         self.dx = Some(dx);
         self.dy = Some(dy);
+        self
+    }
+    /// Scale about the center: the element, its text and everything inside it.
+    pub fn scale(mut self, k: f32) -> Self {
+        self.scale = Some(k.max(0.0));
         self
     }
     /// Degrees, clockwise.
@@ -191,6 +211,27 @@ impl Animation {
             .from(|k| k.translate(0.0, 0.0).opacity(1.0))
             .to(|k| k.translate(dx, dy).opacity(0.0))
     }
+    /// Fade in while growing from `from` (e.g. 0.92) to full size: popovers, menus, dialogs.
+    pub fn pop_in(from: f32, ms: f32) -> Self {
+        Animation::new(ms)
+            .easing(Easing::EaseOut)
+            .from(|k| k.scale(from).opacity(0.0))
+            .to(|k| k.scale(1.0).opacity(1.0))
+    }
+    /// Fade out while shrinking to `to` (use with `Element::exit`).
+    pub fn pop_out(to: f32, ms: f32) -> Self {
+        Animation::new(ms)
+            .easing(Easing::EaseIn)
+            .from(|k| k.scale(1.0).opacity(1.0))
+            .to(|k| k.scale(to).opacity(0.0))
+    }
+    /// Grow in from nothing, no fade.
+    pub fn grow(ms: f32) -> Self {
+        Animation::new(ms)
+            .easing(Easing::EaseOut)
+            .from(|k| k.scale(0.0))
+            .to(|k| k.scale(1.0))
+    }
     /// Endless hard on/off (a caret).
     pub fn blink(ms: f32) -> Self {
         Animation::new(ms)
@@ -251,6 +292,7 @@ impl Animation {
             rotate: pick(&self.frames, |k| k.rotate, p, ease, f),
             dx: pick(&self.frames, |k| k.dx, p, ease, f),
             dy: pick(&self.frames, |k| k.dy, p, ease, f),
+            scale: pick(&self.frames, |k| k.scale, p, ease, f),
             bg: pick(&self.frames, |k| k.bg, p, ease, c),
             border_color: pick(&self.frames, |k| k.border_color, p, ease, c),
             text_color: pick(&self.frames, |k| k.text_color, p, ease, c),
@@ -276,6 +318,19 @@ mod tests {
             a.sample(10.0).0.rotate,
             None,
             "unset properties stay with the style"
+        );
+    }
+
+    #[test]
+    fn scale_interpolates_and_presets_exist() {
+        let a = Animation::pop_in(0.9, 100.0);
+        let (s0, _) = a.sample(0.0);
+        assert_eq!((s0.scale, s0.opacity), (Some(0.9), Some(0.0)));
+        let (s1, done) = a.sample(100.0);
+        assert_eq!((s1.scale, s1.opacity, done), (Some(1.0), Some(1.0), true));
+        assert_eq!(
+            Animation::pop_out(0.5, 50.0).sample(50.0).0.scale,
+            Some(0.5)
         );
     }
 

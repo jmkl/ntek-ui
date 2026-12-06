@@ -129,6 +129,10 @@ pub struct Metrics {
     pub field_h: f32,
     /// body text size
     pub text_base: f32,
+    /// how much each `Size` step (`Xs` .. `Xl`) changes heights, paddings and control boxes:
+    /// `Lg` is `1 + size_scale` times `Md`, `Xl` `1 + 2 * size_scale`, `Sm` `1 - size_scale`...
+    /// Text grows 60% as fast. 0 turns sizes off.
+    pub size_scale: f32,
 }
 
 impl Default for Metrics {
@@ -140,6 +144,7 @@ impl Default for Metrics {
             border_width: 2.0,
             field_h: 9.0,
             text_base: 14.0,
+            size_scale: 0.2,
         }
     }
 }
@@ -590,6 +595,137 @@ metrics!(
     field_h,
     text_base
 );
+
+// ------------------------------------------------------------------ sizes
+
+/// Control size, like Tailwind / daisyUI's `xs sm md lg xl`. `Md` is the theme's own size.
+/// Widgets read the ambient size: wrap their construction in `Size::Sm.of(|| ..)` (or
+/// `sm(|| ..)`); text inputs and range sliders also take `.size(..)` directly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Size {
+    Xs,
+    Sm,
+    #[default]
+    Md,
+    Lg,
+    Xl,
+}
+
+impl Size {
+    /// -2 ..= 2
+    pub fn step(self) -> i32 {
+        match self {
+            Size::Xs => -2,
+            Size::Sm => -1,
+            Size::Md => 0,
+            Size::Lg => 1,
+            Size::Xl => 2,
+        }
+    }
+
+    /// Run `f` (which builds widgets) with this as the ambient size.
+    pub fn of<R>(self, f: impl FnOnce() -> R) -> R {
+        let prev = SIZE.with(|s| s.replace(self));
+        let r = f();
+        SIZE.with(|s| s.set(prev));
+        r
+    }
+
+    /// Measurements of this size under the current theme.
+    pub fn spec(self) -> SizeSpec {
+        let m = STATE.with(|s| s.borrow().current.metrics);
+        SizeSpec::new(&m, self)
+    }
+}
+
+/// `xs(|| ..)` .. `xl(|| ..)`: shorthands for `Size::Xs.of(..)`.
+pub fn xs<R>(f: impl FnOnce() -> R) -> R {
+    Size::Xs.of(f)
+}
+pub fn sm<R>(f: impl FnOnce() -> R) -> R {
+    Size::Sm.of(f)
+}
+pub fn md<R>(f: impl FnOnce() -> R) -> R {
+    Size::Md.of(f)
+}
+pub fn lg<R>(f: impl FnOnce() -> R) -> R {
+    Size::Lg.of(f)
+}
+pub fn xl<R>(f: impl FnOnce() -> R) -> R {
+    Size::Xl.of(f)
+}
+
+thread_local! {
+    static SIZE: Cell<Size> = const { Cell::new(Size::Md) };
+}
+
+/// The ambient size (see `Size::of`).
+pub fn size() -> Size {
+    SIZE.with(|s| s.get())
+}
+
+/// The measurements of the ambient size.
+pub fn sz() -> SizeSpec {
+    size().spec()
+}
+
+/// Everything a widget measures, for one `Size`. Lengths named `*_u` are in scale units
+/// (4 px) like `.h(..)`; the rest are px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SizeSpec {
+    pub size: Size,
+    /// buttons, selects, inputs
+    pub field_h: f32,
+    /// body text, px
+    pub text: f32,
+    /// small text (badges, pips), px
+    pub text_sm: f32,
+    /// horizontal padding of a button
+    pub pad_x: f32,
+    /// icons inside buttons
+    pub icon: f32,
+    /// checkbox / radio box
+    pub box_u: f32,
+    /// the check mark / radio dot
+    pub mark: f32,
+    /// row of a checkbox / radio / toggle, menu rows, tabs
+    pub row_h: f32,
+    /// toggle track
+    pub track_w: f32,
+    pub track_h: f32,
+    /// slider / toggle thumb
+    pub thumb: f32,
+    /// slider rail thickness
+    pub rail: f32,
+    /// text input padding, px
+    pub input_pad: (f32, f32),
+}
+
+impl SizeSpec {
+    pub fn new(m: &Metrics, size: Size) -> SizeSpec {
+        let step = size.step() as f32;
+        let k = (1.0 + step * m.size_scale).max(0.3);
+        let kt = (1.0 + step * m.size_scale * 0.6).max(0.3);
+        // half-unit steps (2 px) keep edges on whole pixels
+        let u = |v: f32| ((v * k) * 2.0).round() / 2.0;
+        SizeSpec {
+            size,
+            field_h: u(m.field_h),
+            text: (m.text_base * kt).round(),
+            text_sm: (m.text_base * 0.86 * kt).round(),
+            pad_x: u(4.0),
+            icon: u(4.5),
+            box_u: u(5.0),
+            mark: u(3.5),
+            row_h: u(8.0),
+            track_w: u(9.0),
+            track_h: u(5.0),
+            thumb: u(4.0),
+            rail: u(1.5),
+            input_pad: ((8.0 * k).round(), (6.0 * k).round()),
+        }
+    }
+}
 
 // ------------------------------------------------------------------ flat palette
 

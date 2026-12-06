@@ -40,6 +40,9 @@ pub const WM_PAINT: u32 = 0x000F;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
+pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_SYSKEYUP: u32 = 0x0105;
+pub const WM_SYSCHAR: u32 = 0x0106;
 pub const WM_CHAR: u32 = 0x0102;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -357,6 +360,19 @@ pub fn map_vk(vk: u32) -> Key {
         0x27 => Key::Right,
         0x28 => Key::Down,
         0x2E => Key::Delete,
+        0x70..=0x7B => Key::F((vk - 0x6F) as u8),
+        // OEM punctuation keys, named by their unshifted US-layout character
+        0xBA => Key::Char(';'),
+        0xBB => Key::Char('='),
+        0xBC => Key::Char(','),
+        0xBD => Key::Char('-'),
+        0xBE => Key::Char('.'),
+        0xBF => Key::Char('/'),
+        0xC0 => Key::Char('`'),
+        0xDB => Key::Char('['),
+        0xDC => Key::Char('\\'),
+        0xDD => Key::Char(']'),
+        0xDE => Key::Char('\''),
         0x30..=0x39 | 0x41..=0x5A => Key::Char((vk as u8 as char).to_ascii_lowercase()),
         other => Key::Other(other),
     }
@@ -653,6 +669,12 @@ pub fn resize_client(hwnd: *mut c_void, w: i32, h: i32, frameless: bool, leave_f
 fn GetDpiForWindowSafe(hwnd: *mut c_void) -> u32 {
     let d = unsafe { GetDpiForWindow(hwnd) };
     if d == 0 { 96 } else { d }
+}
+
+/// Size of a small icon (tray) at the window's DPI, device px.
+pub fn small_icon_px(hwnd: *mut c_void) -> u32 {
+    const SM_CXSMICON: i32 = 49;
+    unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindowSafe(hwnd)).max(16) as u32 }
 }
 
 /// Move the window frame's top-left to (x, y) on the virtual screen, device px.

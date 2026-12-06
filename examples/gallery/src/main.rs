@@ -1,6 +1,10 @@
 //! Widget + layout + responsive gallery. Resize the window across 640 / 768 / 1024 / 1280 px
 //! and watch the navigation, grids and column counts change (the view is rebuilt on resize).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use gui::prelude::*;
 use gui::widgets::{self as w, ButtonKind, TextField, theme as t};
 
@@ -18,13 +22,18 @@ enum Page {
     Styling,
     Themes,
     Icons,
+    Fonts,
+    Sizes,
+    Ranges,
+    Motion,
+    Gallery,
     Window,
     Web,
     Responsive,
 }
 
 impl Page {
-    const ALL: [Page; 13] = [
+    const ALL: [Page; 18] = [
         Page::Layout,
         Page::Controls,
         Page::Inputs,
@@ -35,6 +44,11 @@ impl Page {
         Page::Styling,
         Page::Themes,
         Page::Icons,
+        Page::Fonts,
+        Page::Sizes,
+        Page::Ranges,
+        Page::Motion,
+        Page::Gallery,
         Page::Window,
         Page::Web,
         Page::Responsive,
@@ -50,6 +64,11 @@ impl Page {
             Page::Overlays => "Overlays",
             Page::Styling => "Styling",
             Page::Icons => "Icons",
+            Page::Fonts => "Fonts",
+            Page::Sizes => "Sizes",
+            Page::Ranges => "Ranges",
+            Page::Motion => "Motion",
+            Page::Gallery => "Big grid",
             Page::Themes => "Themes",
             Page::Window => "Window",
             Page::Web => "Web",
@@ -84,9 +103,39 @@ enum Msg {
     Theme,
     UseTheme(String),
     Panel,
+    Sample(TextField),
+    FontSize(f32),
+    FocusDemo,
+    Pop,
+    GridFilter(TextField),
+    GridActive(usize),
+    GridGo(usize),
+    GridPage(i32),
+    Tray(TrayAct),
+    Range(usize, RangeValue),
+    ItemAdd,
+    ItemRemove(u32),
+    Glide,
+    Focus(&'static str),
     Fade(f32),
     Win(WinAct),
 }
+
+#[derive(Clone, Copy)]
+enum TrayAct {
+    Show,
+    Hide,
+    Notify,
+    CloseHides(bool),
+    ToggleWindow,
+    ShowWindow,
+    HideWindow,
+    Quit,
+}
+
+const GRID_PAGE: usize = 600;
+
+const TRAY_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="1" y="1" width="6" height="6" rx="1.5"/><rect x="9" y="1" width="6" height="6" rx="1.5"/><rect x="1" y="9" width="6" height="6" rx="1.5"/><rect x="9" y="9" width="6" height="6" rx="1.5"/></svg>"##;
 
 #[derive(Clone, Copy)]
 enum WinAct {
@@ -94,6 +143,7 @@ enum WinAct {
     Nudge,
     Center,
     Topmost(bool),
+    Shadow(bool),
     Backdrop(gui::core::Backdrop),
     Title,
     Minimize,
@@ -122,6 +172,31 @@ struct Gallery {
     toggle: bool,
     /// the show/hide animation demo on the Icons page
     panel: bool,
+    /// Inputs page: the autofocus demo field is in the view only while this is on
+    focus_demo: bool,
+    /// Motion page
+    pop: bool,
+    /// Big grid page: 3000 named thumbnails, made on first sight
+    names: Rc<Vec<String>>,
+    thumbs: Rc<RefCell<HashMap<usize, gui::core::Image>>>,
+    grid_filter: TextField,
+    grid_pick: Option<usize>,
+    /// keyboard cursor: cell index within the current page
+    grid_active: Option<usize>,
+    grid_page: usize,
+    close_hides: bool,
+    /// Ranges page: one value per slider
+    ranges: [RangeValue; 7],
+    /// Sizes page text inputs
+    size_text: TextField,
+    items: Vec<u32>,
+    next_item: u32,
+    glide: bool,
+    /// fonts loaded from assets/fonts at startup
+    fonts: Vec<gui::font::LoadedFont>,
+    /// Fonts page: the editable sample text
+    sample: TextField,
+    font_size: f32,
     level: i32,
     volume: f32,
     select_open: bool,
@@ -167,6 +242,53 @@ fn demo_image() -> gui::core::Image {
     gui::core::Image::from_rgba(w, h, px).expect("valid size")
 }
 
+const THUMB: u32 = 96;
+
+/// Names like a camera roll: `beach_0007.jpg`, `forest_0012.png`, ...
+fn thumb_name(i: usize) -> String {
+    const KINDS: [&str; 8] = [
+        "beach", "forest", "city", "desert", "lake", "snow", "street", "studio",
+    ];
+    let ext = ["jpg", "png", "webp"][i % 3];
+    format!("{}_{:04}.{ext}", KINDS[i % KINDS.len()], i)
+}
+
+/// A distinct procedural picture per index (a stand-in for decoding a file): a diagonal ramp
+/// in an index-derived hue with a bright spot, made only when a cell first scrolls into view.
+fn make_thumb(i: usize) -> gui::core::Image {
+    let hue = (i as f32 * 37.0) % 360.0;
+    let hsv = |h: f32, s: f32, v: f32| {
+        let (h6, c) = (h / 60.0, v * s);
+        let x = c * (1.0 - (h6 % 2.0 - 1.0).abs());
+        let (r, g, b) = match h6 as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        [(r + m, g + m, b + m)]
+    };
+    let (cx, cy) = (
+        0.2 + 0.6 * ((i * 7 % 10) as f32 / 10.0),
+        0.2 + 0.6 * ((i * 3 % 10) as f32 / 10.0),
+    );
+    let mut px = Vec::with_capacity((THUMB * THUMB * 4) as usize);
+    for y in 0..THUMB {
+        for x in 0..THUMB {
+            let (fx, fy) = (x as f32 / THUMB as f32, y as f32 / THUMB as f32);
+            let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+            let glow = (1.0 - d * 2.5).clamp(0.0, 1.0);
+            let [(r, g, b)] = hsv(hue + fx * 40.0, 0.55, 0.35 + 0.5 * (1.0 - fy));
+            let mix = |c: f32| ((c + glow * (1.0 - c)) * 255.0) as u8;
+            px.extend_from_slice(&[mix(r), mix(g), mix(b), 255]);
+        }
+    }
+    gui::core::Image::from_rgba(THUMB, THUMB, px).expect("valid size")
+}
+
 impl Gallery {
     fn new() -> Self {
         Self {
@@ -175,6 +297,31 @@ impl Gallery {
             radio: 0,
             toggle: true,
             panel: true,
+            focus_demo: false,
+            pop: true,
+            names: Rc::new((0..3000).map(thumb_name).collect()),
+            thumbs: Rc::default(),
+            grid_filter: TextField::new(""),
+            grid_pick: None,
+            grid_active: None,
+            grid_page: 0,
+            close_hides: false,
+            ranges: [
+                RangeValue::single(40.0),
+                RangeValue::pair(20.0, 70.0),
+                RangeValue::new(vec![15.0, 45.0, 80.0]),
+                RangeValue::pair(2.0, 8.0),
+                RangeValue::pair(30.0, 60.0),
+                RangeValue::single(0.5),
+                RangeValue::pair(12.0, 58.0),
+            ],
+            size_text: TextField::new("Hello"),
+            items: vec![1, 2, 3],
+            next_item: 4,
+            glide: false,
+            fonts: load_fonts(),
+            sample: TextField::new("The quick brown fox jumps over the lazy dog"),
+            font_size: 18.0,
             level: 4,
             volume: 0.35,
             select_open: false,
@@ -203,6 +350,44 @@ impl Gallery {
 }
 
 impl App for Gallery {
+    fn tray_event(&self, e: gui::core::TrayEvent) -> Option<Msg> {
+        use gui::core::TrayEvent as E;
+        Some(Msg::Tray(match e {
+            E::Click | E::DoubleClick => TrayAct::ToggleWindow,
+            E::Menu(1) => TrayAct::ShowWindow,
+            E::Menu(2) => TrayAct::HideWindow,
+            E::Menu(3) => TrayAct::Quit,
+            _ => return None,
+        }))
+    }
+
+    fn keys(&self) -> Keymap<Msg> {
+        let mut k = Keymap::new();
+        if self.page == Page::Gallery {
+            // "/" jumps to the search box; arrows move the cursor in the grid (also from the
+            // box, for the keys a text field doesn't need); Enter picks; Alt+arrows page
+            k = k
+                .bind("/", Action::focus("grid-search"))
+                .bind_typing("esc", Action::Blur)
+                .bind_typing("enter", Action::press("grid"))
+                .bind_typing_repeat("down", Action::nav("grid", Nav::Down))
+                .bind_typing_repeat("up", Action::nav("grid", Nav::Up))
+                .bind_typing_repeat("pagedown", Action::nav("grid", Nav::PageDown))
+                .bind_typing_repeat("pageup", Action::nav("grid", Nav::PageUp))
+                .bind_typing_repeat("alt+right", Action::msg(Msg::GridPage(1)))
+                .bind_typing_repeat("alt+left", Action::msg(Msg::GridPage(-1)));
+            for (spec, nav) in [
+                ("left", Nav::Left),
+                ("right", Nav::Right),
+                ("home", Nav::Home),
+                ("end", Nav::End),
+            ] {
+                k = k.bind_repeat(spec, Action::nav("grid", nav));
+            }
+        }
+        k
+    }
+
     type Msg = Msg;
 
     fn update(&mut self, msg: Msg) {
@@ -238,6 +423,52 @@ impl App for Gallery {
             Msg::Site(i) => self.site = i,
             Msg::Theme => t::toggle(),
             Msg::Panel => self.panel = !self.panel,
+            Msg::Sample(f) => self.sample = f,
+            Msg::FontSize(v) => self.font_size = (10.0 + v * 38.0).round(),
+            Msg::FocusDemo => self.focus_demo = !self.focus_demo,
+            Msg::Pop => self.pop = !self.pop,
+            Msg::GridFilter(f) => {
+                self.grid_filter = f;
+                self.grid_page = 0;
+                self.grid_active = None;
+            }
+            Msg::Range(i, v) => self.ranges[i] = v,
+            Msg::GridActive(i) => self.grid_active = Some(i),
+            Msg::GridGo(i) => {
+                if let Some(id) = self.grid_hits().get(self.grid_page * GRID_PAGE + i) {
+                    self.grid_pick = Some(*id);
+                }
+            }
+            Msg::GridPage(d) => {
+                let pages = self.grid_hits().len().div_ceil(GRID_PAGE).max(1);
+                self.grid_page = (self.grid_page as i32 + d).clamp(0, pages as i32 - 1) as usize;
+                self.grid_active = Some(0);
+            }
+            Msg::Tray(a) => {
+                let win = gui::core::window();
+                match a {
+                    TrayAct::Show => gui::core::tray().show(tray_spec()),
+                    TrayAct::Hide => gui::core::tray().hide(),
+                    TrayAct::Notify => {
+                        gui::core::tray().notify("gui gallery", "Hello from the tray")
+                    }
+                    TrayAct::CloseHides(on) => {
+                        self.close_hides = on;
+                        win.set_close_hides(on);
+                    }
+                    TrayAct::ToggleWindow => win.set_visible(!win.is_visible()),
+                    TrayAct::ShowWindow => win.set_visible(true),
+                    TrayAct::HideWindow => win.set_visible(false),
+                    TrayAct::Quit => win.quit(),
+                }
+            }
+            Msg::ItemAdd => {
+                self.items.insert(0, self.next_item);
+                self.next_item += 1;
+            }
+            Msg::ItemRemove(id) => self.items.retain(|i| *i != id),
+            Msg::Glide => self.glide = !self.glide,
+            Msg::Focus(name) => gui::ui::set_focus(name),
             Msg::UseTheme(name) => {
                 t::apply(&name);
             }
@@ -251,6 +482,7 @@ impl App for Gallery {
                     }
                     WinAct::Center => win.center(),
                     WinAct::Topmost(on) => win.set_topmost(on),
+                    WinAct::Shadow(on) => win.set_undecorated_shadow(on),
                     WinAct::Backdrop(b) => {
                         win.set_backdrop(b);
                     }
@@ -288,6 +520,11 @@ impl App for Gallery {
                 Page::Inputs => self.inputs_page(cx),
                 Page::Styling => self.styling_page(),
                 Page::Icons => self.icons_page(),
+                Page::Fonts => self.fonts_page(),
+                Page::Sizes => self.sizes_page(),
+                Page::Ranges => self.ranges_page(),
+                Page::Motion => self.motion_page(),
+                Page::Gallery => self.big_grid_page(cx),
                 Page::Themes => self.themes_page(),
                 Page::Window => self.window_page(),
                 Page::Web => self.web_page(),
@@ -724,6 +961,32 @@ impl Gallery {
                 .bg(t::surface())
                 .child(w::muted(label.to_string()))
         };
+        let chip = |label: &str| {
+            div()
+                .bg(t::surface())
+                .border(1.0)
+                .border_color(t::border())
+                .child(text(label.to_string()).text_color(t::text()))
+        };
+        let shorthand = div()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(4.0)
+            .child(chip("p(2.0)").p(2.0).rounded(2.0))
+            .child(chip("p(equal(2.0))").p(equal(2.0)).rounded(equal(2.0)))
+            .child(chip("p((6.0, 2.0)) x,y").p((6.0, 2.0)).rounded(2.0))
+            .child(chip("p((l,t,r,b))").p((8.0, 2.0, 2.0, 2.0)).rounded(2.0))
+            .child(
+                chip("rounded((tl,tr,br,bl))")
+                    .p(3.0)
+                    .rounded((8.0, 0.0, 8.0, 0.0)),
+            )
+            .child(
+                chip("rounded((0,8,0,8))")
+                    .p(3.0)
+                    .rounded((0.0, 8.0, 0.0, 8.0)),
+            );
         let shadows = div()
             .flex_row()
             .flex_wrap()
@@ -877,6 +1140,7 @@ impl Gallery {
                  in the title bar. Opacity here multiplies each shape's alpha, so overlapping \
                  children inside a faded group show through each other.",
             ))
+            .child(section("Padding & radius", "p()/m() take n, equal(n), (x, y) or (l, t, r, b); rounded() takes n, equal(n) or (tl, tr, br, bl).", shorthand))
             .child(section("Shadows", "Soft SDF shadows with offset, blur and spread; they animate with .transition().", shadows))
             .child(section("Gradients", "Two-stop linear gradients at any CSS angle, rounded and bordered; they tween on hover.", gradients))
             .child(section("Opacity", "Fades a whole subtree; fully transparent subtrees are skipped.", opacity))
@@ -1130,6 +1394,14 @@ impl Gallery {
         let act = |label: &str, a: WinAct| {
             w::button_kind(ButtonKind::Secondary, label.to_string(), Msg::Win(a), false)
         };
+        let tray_btn = |label: &str, a: TrayAct| {
+            w::button_kind(
+                ButtonKind::Secondary,
+                label.to_string(),
+                Msg::Tray(a),
+                false,
+            )
+        };
         let row = || div().flex_row().flex_wrap().gap(2.0);
         let capable = std::env::var_os("GUI_TRANSPARENT").is_some();
         div()
@@ -1170,6 +1442,11 @@ impl Gallery {
                     .child(w::toggle("Always on top", win.is_topmost(), |on| {
                         Msg::Win(WinAct::Topmost(on))
                     }))
+                    .child(w::toggle(
+                        "Shadow (frameless)",
+                        win.has_undecorated_shadow(),
+                        |on| Msg::Win(WinAct::Shadow(on)),
+                    ))
                     .child(act("Minimize", WinAct::Minimize))
                     .child(act("Maximize", WinAct::Maximize))
                     .child(act("Restore", WinAct::Restore))
@@ -1180,6 +1457,18 @@ impl Gallery {
                         Msg::Win(WinAct::Close),
                         false,
                     )),
+            ))
+            .child(section(
+                "Tray icon",
+                "gui::core::tray() shows an icon with a tooltip and a native menu; App::tray_event gets clicks and menu picks. Click toggles the window; with \"Close hides\" the X button leaves the app running in the tray (Quit in its menu ends it).",
+                row()
+                    .child(tray_btn("Show tray icon", TrayAct::Show))
+                    .child(tray_btn("Hide tray icon", TrayAct::Hide))
+                    .child(tray_btn("Notify", TrayAct::Notify))
+                    .child(w::toggle("Close hides window", self.close_hides, |on| {
+                        Msg::Tray(TrayAct::CloseHides(on))
+                    }))
+                    .child(tray_btn("Hide window", TrayAct::HideWindow)),
             ))
             .child(section(
                 "Backdrop",
@@ -1193,6 +1482,542 @@ impl Gallery {
                     .child(act("Mica", WinAct::Backdrop(B::Mica)))
                     .child(act("Acrylic", WinAct::Backdrop(B::Acrylic)))
                     .child(act("Mica Alt", WinAct::Backdrop(B::Tabbed))),
+            ))
+    }
+
+    /// Ids of the thumbnails that pass the filter.
+    fn grid_hits(&self) -> Vec<usize> {
+        let q = self.grid_filter.text().trim().to_lowercase();
+        (0..self.names.len())
+            .filter(|i| q.is_empty() || self.names[*i].contains(&q))
+            .collect()
+    }
+
+    fn big_grid_page(&self, cx: &ViewCx) -> Element<Msg> {
+        let all = self.grid_hits();
+        let total = all.len();
+        let pages = total.div_ceil(GRID_PAGE).max(1);
+        let page = self.grid_page.min(pages - 1);
+        let hits: Rc<Vec<usize>> = Rc::new(
+            all.into_iter()
+                .skip(page * GRID_PAGE)
+                .take(GRID_PAGE)
+                .collect(),
+        );
+        let (names, thumbs, pick) = (self.names.clone(), self.thumbs.clone(), self.grid_pick);
+        let active = self.grid_active;
+        let count = hits.len();
+        let grid = {
+            let hits = hits.clone();
+            gui::prelude::virtual_grid(count, 112.0, 132.0, move |i| {
+                let id = hits[i];
+                let img = thumbs
+                    .borrow_mut()
+                    .entry(id)
+                    .or_insert_with(|| make_thumb(id))
+                    .clone();
+                let picked = pick == Some(id);
+                let cursor = active == Some(i);
+                div()
+                    .flex_col()
+                    .items_center()
+                    .gap(1.0)
+                    .p(1.0)
+                    .rounded(t::radius_field())
+                    .border(if cursor { 2.0 } else { 0.0 })
+                    .border_color(t::accent())
+                    .bg(if picked {
+                        t::accent().with_alpha(0.28)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(|s| s.bg(t::surface_hi()))
+                    .transition(100.0)
+                    .child(
+                        gui::ui::image(img)
+                            .w_px(96.0)
+                            .h_px(96.0)
+                            .rounded(t::radius_field()),
+                    )
+                    .child(
+                        text(names[id].clone())
+                            .nowrap()
+                            .text_size(12.0)
+                            .text_color(t::text()),
+                    )
+                    .on_click_with(move || Msg::GridGo(i))
+            })
+            .name("grid")
+            .focusable()
+            .active_cell(active)
+            .on_cell_active(Msg::GridActive)
+            .on_cell_activate(Msg::GridGo)
+            .cell_gap(8.0, 8.0)
+            .cell_stretch(true)
+            .p(2.0)
+            .w_full()
+            .h_px((cx.height - 330.0).max(220.0))
+            .rounded(t::radius_box())
+            .bg(t::surface_deep())
+        };
+        div()
+            .flex_col()
+            .gap(3.0)
+            .child(w::heading("Big grid"))
+            .child(w::muted(
+                "3000 thumbnails in pages of 600, only the ones in view exist. Keys: / focuses \
+                 the search box, arrows / PageUp / PageDown / Home / End move the cursor, Enter \
+                 picks, Alt+Left / Alt+Right change the page, Esc leaves the box.",
+            ))
+            .child(
+                div()
+                    .flex_row()
+                    .items_center()
+                    .gap(3.0)
+                    .child(
+                        w::text_input(&self.grid_filter, Msg::GridFilter)
+                            .placeholder("Filter by name  ( / )")
+                            .focus_name("grid-search")
+                            .width(280.0)
+                            .build(),
+                    )
+                    .child(w::muted(format!(
+                        "{total} of {} shown, page {}/{pages}{}",
+                        self.names.len(),
+                        page + 1,
+                        self.grid_pick
+                            .map(|i| format!(", picked {}", self.names[i]))
+                            .unwrap_or_default()
+                    ))),
+            )
+            .child(grid)
+    }
+
+    fn motion_page(&self) -> Element<Msg> {
+        let btn = |label: &str, msg: Msg| {
+            w::button_kind(ButtonKind::Secondary, label.to_string(), msg, false)
+        };
+        let pop = div()
+            .flex_row()
+            .items_center()
+            .gap(4.0)
+            .child(btn(if self.pop { "Hide" } else { "Show" }, Msg::Pop))
+            .child(
+                div()
+                    .w(60.0)
+                    .h(22.0)
+                    .items_center()
+                    .child(div().flex_row().children(self.pop.then(|| {
+                        div()
+                            .id("card")
+                            .p(4.0)
+                            .rounded(t::radius_box())
+                            .bg(t::surface_hi())
+                            .shadow_md()
+                            .enter(Animation::pop_in(0.85, 180.0))
+                            .exit(Animation::pop_out(0.85, 140.0))
+                            .child(text("pop in / pop out").text_color(t::text()))
+                    }))),
+            );
+        let list = div()
+            .flex_col()
+            .gap(2.0)
+            .child(btn("Add item", Msg::ItemAdd))
+            .child(
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .w(70.0)
+                    .children(self.items.iter().map(|id| {
+                        let id = *id;
+                        div()
+                            .id(id)
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .h(9.0)
+                            .px(3.0)
+                            .rounded(t::radius_field())
+                            .bg(t::surface_hi())
+                            .hover(|s| s.bg(t::surface_hover()))
+                            .transition(110.0)
+                            .layout_transition(200.0)
+                            .enter(Animation::slide_in(-12.0, 0.0, 200.0))
+                            .exit(Animation::slide_out(24.0, 0.0, 180.0))
+                            .exit_space(ExitSpace::Collapse)
+                            .child(text(format!("Item {id}")).text_color(t::text()))
+                            .child(
+                                w::icon_button(
+                                    ButtonKind::Ghost,
+                                    gui::core::icon_svg(X_SVG),
+                                    Msg::ItemRemove(id),
+                                    false,
+                                )
+                                .h(7.0),
+                            )
+                    })),
+            );
+        let glide = div()
+            .flex_col()
+            .gap(2.0)
+            .child(btn("Move", Msg::Glide))
+            .child({
+                let track = div()
+                    .w(70.0)
+                    .h(12.0)
+                    .p(1.0)
+                    .flex_row()
+                    .items_center()
+                    .rounded(t::radius_box())
+                    .bg(t::surface_deep());
+                let track = if self.glide {
+                    track.justify_end()
+                } else {
+                    track
+                };
+                track.child(
+                    div()
+                        .id("box")
+                        .size(10.0)
+                        .rounded(t::radius_field())
+                        .bg(t::accent())
+                        .layout_transition(320.0),
+                )
+            });
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Motion"))
+            .child(w::muted(
+                "Every widget moves a little by default (hover / press / focus washes, check and \
+                 radio marks popping in, toggles gliding, chevrons turning, menus and dialogs \
+                 scaling in). These are the building blocks.",
+            ))
+            .child(section(
+                "Scale",
+                "Animation::pop_in(from, ms) / pop_out(to, ms); Keyframe::scale(k) scales about the center.",
+                pop,
+            ))
+            .child(section(
+                "Exit space",
+                "exit(..) + exit_space(ExitSpace::Collapse): the removed row fades away and its neighbours slide together (Hold keeps the gap until the exit ends). layout_transition(ms) on the rows makes the others glide.",
+                list,
+            ))
+            .child(section(
+                "Layout transition",
+                ".layout_transition(ms): a box whose place changes after layout glides there instead of jumping.",
+                glide,
+            ))
+    }
+
+    fn sizes_page(&self) -> Element<Msg> {
+        use gui::widgets::theme::Size;
+        let row = |size: Size, name: &str| {
+            let sel = if matches!(size, Size::Md) { 1 } else { 0 };
+            size.of(|| {
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(3.0)
+                    .child(w::muted(name.to_string()).w(10.0))
+                    .child(w::button("Button", Msg::Clicked))
+                    .child(w::button_kind(
+                        ButtonKind::Secondary,
+                        "Secondary",
+                        Msg::Clicked,
+                        false,
+                    ))
+                    .child(
+                        w::text_input(&self.size_text, Msg::Sample)
+                            .size(size)
+                            .width(120.0)
+                            .build(),
+                    )
+                    .child(w::select(
+                        &["One".to_string(), "Two".to_string()],
+                        sel,
+                        false,
+                        28.0,
+                        Msg::Clicked,
+                        |_| Msg::Clicked,
+                    ))
+                    .child(w::checkbox("Check", self.checks[0], |v| Msg::Check(0, v)))
+                    .child(w::radio("Radio", self.radio == 0, Msg::Radio(0)))
+                    .child(w::toggle("Toggle", self.toggle, Msg::Toggle))
+                    .child(w::badge("badge", t::accent()))
+                    .child(div().w(40.0).child(w::slider(self.volume, Msg::Volume)))
+            })
+        };
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Sizes"))
+            .child(w::muted(
+                "Size::Xs .. Xl scale heights, paddings, boxes and text around the theme's own \
+                 size (Metrics::size_scale, default 0.2 per step). Widgets read the ambient \
+                 size: Size::Lg.of(|| w::button(..)) or w::lg(|| ..); text inputs and range \
+                 sliders also take .size(..).",
+            ))
+            .child(section(
+                "Xs - Xl",
+                "The same row of widgets at each size.",
+                div()
+                    .flex_col()
+                    .gap(3.0)
+                    .child(row(Size::Xs, "xs"))
+                    .child(row(Size::Sm, "sm"))
+                    .child(row(Size::Md, "md"))
+                    .child(row(Size::Lg, "lg"))
+                    .child(row(Size::Xl, "xl")),
+            ))
+            .child(section(
+                "Tabs",
+                "w::sm(|| w::tabs(..)) and w::lg(|| w::tabs(..)).",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(w::sm(|| w::tabs(&["One", "Two", "Three"], 0, Msg::Tab)))
+                    .child(w::lg(|| w::tabs(&["One", "Two", "Three"], 1, Msg::Tab))),
+            ))
+    }
+
+    fn ranges_page(&self) -> Element<Msg> {
+        use gui::widgets::theme::Size;
+        use gui::widgets::{Float, Pips, RangeFill, range_slider};
+        let r = &self.ranges;
+        let show = |v: &RangeValue| {
+            w::muted(format!(
+                "{:?}",
+                v.values()
+                    .iter()
+                    .map(|x| (x * 100.0).round() / 100.0)
+                    .collect::<Vec<_>>()
+            ))
+        };
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Range sliders"))
+            .child(w::muted(
+                "One RangeValue per slider in your state; handles, pips and value bubbles like \
+                 svelte-range-slider-pips. Drag a handle, click the rail, or Tab to a handle and \
+                 use arrows / PageUp / PageDown / Home / End.",
+            ))
+            .child(section(
+                "Single handle",
+                "range(0, 100).step(5), bubble while dragging.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        range_slider(&r[0], |v| Msg::Range(0, v))
+                            .range(0.0, 100.0)
+                            .step(5.0)
+                            .build(),
+                    )
+                    .child(show(&r[0])),
+            ))
+            .child(section(
+                "Range with pips",
+                "Two handles, a filled bar between them, labeled pips every 25, bubbles always on.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        range_slider(&r[1], |v| Msg::Range(1, v))
+                            .range(0.0, 100.0)
+                            .step(5.0)
+                            .pips(Pips::Labeled)
+                            .pip_step(25.0)
+                            .float(Float::Always)
+                            .format(|v| format!("{v:.0}%"))
+                            .build(),
+                    )
+                    .child(show(&r[1])),
+            ))
+            .child(section(
+                "Three handles, pushy",
+                "A handle that meets its neighbour shoves it. No fill; ticks every 10, labels at the ends.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        range_slider(&r[2], |v| Msg::Range(2, v))
+                            .range(0.0, 100.0)
+                            .step(1.0)
+                            .pushy(true)
+                            .pips(Pips::Steps)
+                            .pip_step(10.0)
+                            .color(rgb(0xf43f5e))
+                            .build(),
+                    )
+                    .child(show(&r[2])),
+            ))
+            .child(section(
+                "Decimals and sizes",
+                "Fractions with step 0.5, in Sm and Lg.",
+                div()
+                    .flex_col()
+                    .gap(3.0)
+                    .child(
+                        range_slider(&r[3], |v| Msg::Range(3, v))
+                            .range(0.0, 10.0)
+                            .step(0.5)
+                            .size(Size::Sm)
+                            .pips(Pips::Ends)
+                            .format(|v| format!("{v:.1}"))
+                            .build(),
+                    )
+                    .child(
+                        range_slider(&r[4], |v| Msg::Range(4, v))
+                            .range(0.0, 100.0)
+                            .size(Size::Lg)
+                            .fill(RangeFill::Max)
+                            .build(),
+                    ),
+            ))
+            .child(section(
+                "Stops and track colors",
+                ".stops([0, 12, 30, 58, 100]): handles snap to those values only (arrow keys step between them). left_color / center_color / right_color paint the three parts of the bar.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        range_slider(&r[6], |v| Msg::Range(6, v))
+                            .stops(vec![0.0, 12.0, 30.0, 58.0, 100.0])
+                            .pips(Pips::Labeled)
+                            .float(Float::Always)
+                            .left_color(rgb(0x22c55e))
+                            .center_color(rgb(0xf59e0b))
+                            .right_color(rgb(0xef4444))
+                            .handle_color(rgb(0xf59e0b))
+                            .build(),
+                    )
+                    .child(show(&r[6])),
+            ))
+            .child(section(
+                "Disabled",
+                ".disabled(true)",
+                range_slider(&r[5], |v| Msg::Range(5, v))
+                    .range(0.0, 1.0)
+                    .step(0.1)
+                    .disabled(true)
+                    .build(),
+            ))
+    }
+
+    fn fonts_page(&self) -> Element<Msg> {
+        let sample = self.sample.text().to_string();
+        let size = self.font_size;
+        let line = |label: &str, el: Element<Msg>| {
+            div()
+                .flex_row()
+                .items_center()
+                .gap(4.0)
+                .child(div().w(34.0).child(w::muted(label.to_string())))
+                .child(el)
+        };
+        let t = |s: &str| text(s.to_string()).text_size(size).text_color(t::text());
+        let system = div()
+            .flex_col()
+            .gap(2.0)
+            .child(line("Segoe UI", t(&sample)))
+            .child(line("light", t(&sample).font_light()))
+            .child(line("semibold", t(&sample).font_semibold()))
+            .child(line("bold", t(&sample).font_bold()))
+            .child(line("italic", t(&sample).italic()))
+            .child(line("Consolas", t(&sample).font_family("Consolas")))
+            .child(line("Georgia", t(&sample).font_family("Georgia")))
+            .child(line(
+                "Cascadia",
+                t(&sample).font_family("Cascadia Mono").font_bold(),
+            ));
+        // a font family on a container is inherited by everything inside, until overridden
+        let inherited = div()
+            .flex_col()
+            .gap(1.0)
+            .font_family("Georgia")
+            .child(text("Set once on the container ...").text_color(t::text()))
+            .child(
+                text("... bold and italic overlay it ...")
+                    .font_bold()
+                    .italic()
+                    .text_color(t::text()),
+            )
+            .child(
+                text("... and a child can switch family.")
+                    .font_family("Consolas")
+                    .text_color(t::text()),
+            );
+        let loaded = if self.fonts.is_empty() {
+            div().child(w::muted(
+                "No files yet: put .ttf / .otf files into examples/gallery/assets/fonts/ and \
+                 restart; they are loaded with gui::font::load and listed here.",
+            ))
+        } else {
+            div()
+                .flex_col()
+                .gap(2.0)
+                .children(self.fonts.iter().map(|f| {
+                    let mut sample = t(&sample).font_family(&f.family).font_weight(f.weight);
+                    if f.italic {
+                        sample = sample.italic();
+                    }
+                    line(&f.weight.to_string(), sample).child(w::muted(f.family.clone()))
+                }))
+        };
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Fonts"))
+            .child(w::muted(
+                "font_family / font_weight / italic are style properties, inherited like \
+                 text_color. gui::font::load(bytes) registers a TTF / OTF for this process \
+                 (nothing is installed); then use the family it returns.",
+            ))
+            .child(section(
+                "Sample",
+                "Edits every line below.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(w::text_input(&self.sample, Msg::Sample).width(420.0).build())
+                    .child(
+                        div()
+                            .flex_row()
+                            .items_center()
+                            .gap(3.0)
+                            .child(div().w(60.0).child(w::slider(
+                                (self.font_size - 10.0) / 38.0,
+                                Msg::FontSize,
+                            )))
+                            .child(w::muted(format!("{} px", self.font_size))),
+                    ),
+            ))
+            .child(section(
+                "Installed fonts",
+                ".font_family(\"Consolas\"), .font_light(), .font_semibold(), .font_bold(), .italic(). \
+                 Weights need a family that has them, else Windows picks the nearest or synthesizes.",
+                system,
+            ))
+            .child(section(
+                "Inheritance",
+                "Each property overlays the parent's face; unset ones pass through.",
+                inherited,
+            ))
+            .child(section(
+                "Loaded from assets/fonts",
+                "gui::font::load_file(path) / load(include_bytes!(..)) -> LoadedFont { family, weight, italic }.",
+                loaded,
+            ))
+            .child(section(
+                "Text input",
+                "Inputs carry their own font (they measure it for the caret).",
+                w::text_input(&self.sample, Msg::Sample)
+                    .font_family("Consolas")
+                    .width(420.0)
+                    .build(),
             ))
     }
 
@@ -1253,6 +2078,7 @@ impl Gallery {
                     .child(
                         w::text_input(&self.name, Msg::Name)
                             .placeholder("Your name")
+                            .focus_name("name")
                             .on_submit(Msg::Submit)
                             .width(320.0)
                             .build(),
@@ -1261,6 +2087,7 @@ impl Gallery {
                     .child(
                         w::text_input(&self.search, Msg::Search)
                             .placeholder("Fills the row")
+                            .focus_name("search")
                             .build(),
                     )
                     .child(
@@ -1269,6 +2096,49 @@ impl Gallery {
                             .width(320.0)
                             .build(),
                     ),
+            ))
+            .child(section(
+                "Focus",
+                "autofocus(true) takes focus when the input newly appears or is toggled visible \
+                 (not on every rebuild). set_focus(name) focuses a field named with focus_name.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        div()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(2.0)
+                            .child(w::button_kind(
+                                ButtonKind::Secondary,
+                                if self.focus_demo {
+                                    "Hide field"
+                                } else {
+                                    "Show field"
+                                },
+                                Msg::FocusDemo,
+                                false,
+                            ))
+                            .child(w::button_kind(
+                                ButtonKind::Secondary,
+                                "Focus name field",
+                                Msg::Focus("name"),
+                                false,
+                            ))
+                            .child(w::button_kind(
+                                ButtonKind::Secondary,
+                                "Focus search field",
+                                Msg::Focus("search"),
+                                false,
+                            )),
+                    )
+                    .children(self.focus_demo.then(|| {
+                        w::text_input(&self.search, Msg::Search)
+                            .placeholder("I take focus when shown")
+                            .autofocus(true)
+                            .width(320.0)
+                            .build()
+                    })),
             ))
             .child(section(
                 "Text area",
@@ -1650,7 +2520,40 @@ fn button(kind: ButtonKind, label: &str, disabled: bool) -> Element<Msg> {
     w::button_kind(kind, label.to_string(), Msg::Clicked, disabled)
 }
 
+/// Load every .ttf / .otf in assets/fonts (next to this example's sources) before the window
+/// opens, so the Fonts page can use them.
+fn load_fonts() -> Vec<gui::font::LoadedFont> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            matches!(
+                p.extension().and_then(|x| x.to_str()),
+                Some("ttf" | "otf" | "TTF" | "OTF")
+            )
+        })
+        .collect();
+    files.sort();
+    files.iter().filter_map(gui::font::load_file).collect()
+}
+
+const X_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>"#;
+
+fn tray_spec() -> TraySpec {
+    TraySpec::new(TrayIcon::svg(TRAY_SVG, rgb(0x818cf8)), "gui gallery").menu(vec![
+        TrayItem::new(1, "Show window"),
+        TrayItem::new(2, "Hide window"),
+        TrayItem::separator(),
+        TrayItem::new(3, "Quit"),
+    ])
+}
+
 fn main() {
+    // shown from the start (the Window page can hide / show it again)
+    gui::core::tray().show(tray_spec());
     // an app-defined theme: change a few tokens of a built-in, switch to it by name
     t::define(t::ThemeDef {
         name: "brand".into(),

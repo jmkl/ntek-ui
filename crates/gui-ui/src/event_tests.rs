@@ -2,7 +2,7 @@
 //! backend; sizes are explicit so layout is deterministic.
 
 use super::*;
-use crate::{div, text};
+use crate::{Action, Keymap, Nav, div, text};
 use gui_core::WindowRole;
 use gui_style::Styled;
 
@@ -17,6 +17,7 @@ impl TextMeasure for Fixed {
 struct Probe {
     log: Vec<String>,
     build: fn(&Probe) -> Element<String>,
+    keymap: fn() -> Keymap<String>,
 }
 
 impl App for Probe {
@@ -26,6 +27,9 @@ impl App for Probe {
     }
     fn view(&self, _: &ViewCx) -> Element<String> {
         (self.build)(self)
+    }
+    fn keys(&self) -> Keymap<String> {
+        (self.keymap)()
     }
     fn web_event(&self, name: &str, event: gui_core::WebEvent) -> Option<String> {
         match event {
@@ -49,10 +53,15 @@ const NO_MODS: Modifiers = Modifiers {
 
 impl H {
     fn new(build: fn(&Probe) -> Element<String>) -> H {
+        H::with_keys(build, Keymap::new)
+    }
+
+    fn with_keys(build: fn(&Probe) -> Element<String>, keymap: fn() -> Keymap<String>) -> H {
         let mut h = H {
             ui: Ui::new(Probe {
                 log: Vec::new(),
                 build,
+                keymap,
             }),
             t0: Instant::now(),
             ms: 0,
@@ -110,6 +119,13 @@ impl H {
         self.send(Event::KeyDown(KeyEvent {
             key,
             mods: NO_MODS,
+            repeat: false,
+        }));
+    }
+    fn key_mods(&mut self, key: Key, mods: Modifiers) {
+        self.send(Event::KeyDown(KeyEvent {
+            key,
+            mods,
             repeat: false,
         }));
     }
@@ -605,6 +621,7 @@ fn probe(build: fn(&Probe) -> Element<String>) -> Ui<Probe> {
     Ui::new(Probe {
         log: Vec::new(),
         build,
+        keymap: Keymap::new,
     })
 }
 
@@ -1074,6 +1091,7 @@ fn icon_view(_: &Probe) -> Element<String> {
 #[test]
 fn an_icon_draws_a_mask_tinted_by_the_nearest_text_color() {
     let mut h = H::new(icon_view);
+    h.ui.set_scale(2.0);
     let cmds = cmds_of(&mut h);
     let imgs: Vec<_> = cmds
         .iter()
@@ -1087,7 +1105,11 @@ fn an_icon_draws_a_mask_tinted_by_the_nearest_text_color() {
     assert_eq!(imgs.len(), 1);
     let (rect, image, tint) = &imgs[0];
     assert_eq!((rect.w, rect.h), (20.0, 20.0));
-    assert_eq!((image.width, image.height), (40, 40), "2x the logical size");
+    assert_eq!(
+        (image.width, image.height),
+        (40, 40),
+        "rasterized at the device size (scale 2)"
+    );
     assert_eq!((tint.r, tint.g, tint.b), (1.0, 0.0, 0.0), "parent's color");
 }
 
@@ -1305,4 +1327,647 @@ fn autofocus_focuses_what_appears_and_leaves_it_alone_afterwards() {
 
 fn gui_ui_set_focus(name: &str) {
     crate::set_focus(name);
+}
+
+fn font_view(_: &Probe) -> Element<String> {
+    div()
+        .font_family("Inter")
+        .font_bold()
+        .child(text("inherits"))
+        .child(text("italic too").italic())
+        .child(text("own family").font_family("Mono").font_normal())
+}
+
+/// Fonts are inherited down the tree and each property overlays the parent's.
+#[test]
+fn font_properties_inherit_and_overlay() {
+    use gui_core::font;
+    let mut h = H::new(font_view);
+    let cmds = cmds_of(&mut h);
+    let face = |t: &str| {
+        cmds.iter()
+            .find_map(|c| match c {
+                DrawCmd::Text { text, font: f, .. } if text == t => Some(font::key(*f)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (inter, mono) = (font::family("Inter"), font::family("Mono"));
+    let a = face("inherits");
+    assert_eq!((a.family, a.weight, a.italic), (Some(inter), 700, false));
+    let b = face("italic too");
+    assert_eq!((b.family, b.weight, b.italic), (Some(inter), 700, true));
+    let c = face("own family");
+    assert_eq!((c.family, c.weight, c.italic), (Some(mono), 400, false));
+}
+
+/// Text without any font property draws in the default UI font.
+#[test]
+fn plain_text_uses_the_default_font() {
+    let mut h = H::new(|_| div().child(text("plain")));
+    let cmds = cmds_of(&mut h);
+    assert!(
+        cmds.iter().any(|c| matches!(c,
+        DrawCmd::Text { text, font, .. } if text == "plain" && *font == gui_core::FontId::DEFAULT))
+    );
+}
+
+// ---------------------------------------------------------------- scale + exit space
+
+fn scaled_view(_: &Probe) -> Element<String> {
+    div().w_px(200.0).h_px(200.0).child(
+        div().w_px(100.0).h_px(40.0).bg(red()).rounded(2.0).animate(
+            gui_style::Animation::new(100.0)
+                .easing(gui_style::Easing::Linear)
+                .from(|k| k.scale(0.5))
+                .to(|k| k.scale(1.0)),
+        ),
+    )
+}
+
+#[test]
+fn an_animated_scale_resizes_about_the_center() {
+    let mut h = H::new(scaled_view);
+    let rect_at = |h: &mut H, ms: u64| {
+        h.ms = ms;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        f.cmds
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::Rect { rect, color, .. } if color.r == 1.0 => Some(*rect),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let a = rect_at(&mut h, 0);
+    assert_eq!((a.w, a.h), (50.0, 20.0), "half size at the start");
+    assert_eq!(
+        (a.x + a.w / 2.0, a.y + a.h / 2.0),
+        (50.0, 20.0),
+        "same center"
+    );
+    let b = rect_at(&mut h, 200);
+    assert_eq!(
+        (b.x, b.y, b.w, b.h),
+        (0.0, 0.0, 100.0, 40.0),
+        "natural size at the end"
+    );
+}
+
+fn list_view(p: &Probe) -> Element<String> {
+    let space = if p.log.iter().any(|l| l == "collapse") {
+        gui_style::ExitSpace::Collapse
+    } else if p.log.iter().any(|l| l == "hold") {
+        gui_style::ExitSpace::Hold
+    } else {
+        gui_style::ExitSpace::Release
+    };
+    let removed = p.log.iter().any(|l| l == "remove");
+    let item = |id: u32, c: gui_core::Color| div().id(id).w_px(100.0).h_px(20.0).bg(c);
+    div()
+        .w_px(200.0)
+        .h_px(200.0)
+        .flex_col()
+        .child(item(1, red()))
+        .children((!removed).then(|| {
+            item(2, gui_core::rgb(0x00ff00))
+                .exit(gui_style::Animation::fade_out(100.0).easing(gui_style::Easing::Linear))
+                .exit_space(space)
+        }))
+        .child(item(3, gui_core::rgb(0x0000ff)))
+}
+
+/// y of the blue item
+fn blue_y(f: &Frame) -> f32 {
+    f.cmds
+        .iter()
+        .find_map(|c| match c {
+            DrawCmd::Rect { rect, color, .. } if color.b == 1.0 && color.r == 0.0 => Some(rect.y),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn remove_with(space: &str) -> (H, Vec<f32>) {
+    let mut h = H::new(list_view);
+    // the space behavior comes from the element as it was last drawn
+    h.ui.app.log.push(space.into());
+    h.ui.invalidate();
+    let f0 = {
+        let now = h.now();
+        h.ui.paint(200.0, 200.0, &mut Fixed, now)
+    };
+    assert_eq!(blue_y(&f0), 40.0);
+    h.ui.app.log.push("remove".into());
+    h.ui.invalidate();
+    let mut ys = Vec::new();
+    for ms in [10u64, 60, 150] {
+        h.ms = ms;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        ys.push(blue_y(&f));
+    }
+    (h, ys)
+}
+
+#[test]
+fn released_space_closes_at_once() {
+    let (_, ys) = remove_with("release");
+    assert_eq!(ys, [20.0, 20.0, 20.0]);
+}
+
+#[test]
+fn held_space_stays_until_the_exit_ends() {
+    let (_, ys) = remove_with("hold");
+    assert_eq!(ys, [40.0, 40.0, 20.0]);
+}
+
+#[test]
+fn collapsing_space_shrinks_while_the_exit_plays() {
+    let (_, ys) = remove_with("collapse");
+    assert_eq!(ys[2], 20.0, "done: {ys:?}");
+    assert!(ys[0] > ys[1] && ys[1] > 20.0 && ys[0] <= 40.0, "{ys:?}");
+}
+
+// ---------------------------------------------------------------- layout transitions
+
+fn glide_view(p: &Probe) -> Element<String> {
+    let pushed = p.log.is_empty();
+    div()
+        .w_px(200.0)
+        .h_px(200.0)
+        .flex_col()
+        .children(pushed.then(|| div().id(1).w_px(100.0).h_px(20.0)))
+        .child(
+            div()
+                .id(2)
+                .w_px(100.0)
+                .h_px(20.0)
+                .bg(red())
+                .layout_transition(100.0),
+        )
+}
+
+#[test]
+fn a_box_glides_to_its_new_place() {
+    let mut h = H::new(glide_view);
+    let y_at = |h: &mut H, ms: u64| {
+        h.ms = ms;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        (red_rects(&f.cmds)[0].0, f.animating)
+    };
+    assert_eq!(y_at(&mut h, 0).0, 20.0);
+    // the first child goes: the layout puts the box at y = 0
+    h.ui.app.log.push("go".into());
+    h.ui.invalidate();
+    assert_eq!(y_at(&mut h, 10).0, 20.0, "starts where it was");
+    let (mid, animating) = y_at(&mut h, 60);
+    assert!(mid > 0.0 && mid < 20.0 && animating, "on its way: {mid}");
+    let (end, animating) = y_at(&mut h, 200);
+    assert_eq!(end, 0.0);
+    assert!(!animating, "settled: the frame loop can rest");
+}
+
+#[test]
+fn a_box_that_never_moves_does_not_animate() {
+    let mut h = H::new(glide_view);
+    let _ = cmds_of(&mut h);
+    h.ms = 500;
+    let now = h.now();
+    let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    assert!(!f.animating);
+}
+
+// ---------------------------------------------------------------- virtual lists / grids
+
+thread_local! {
+    static BUILT: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn built() -> Vec<usize> {
+    BUILT.with(|b| std::mem::take(&mut *b.borrow_mut()))
+}
+
+fn vlist_view(_: &Probe) -> Element<String> {
+    root().child(
+        crate::virtual_list(1000, 20.0, |i| {
+            BUILT.with(|b| b.borrow_mut().push(i));
+            div()
+                .bg(red())
+                .on_pointer_down(move |_| Some(format!("row {i}")))
+        })
+        .w_px(100.0)
+        .h_px(100.0),
+    )
+}
+
+/// Rows (index, y) drawn on screen, from the red rects.
+fn drawn_rows(h: &mut H) -> Vec<f32> {
+    cmds_of(h)
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Rect { rect, color, .. } if color.r == 1.0 && color.g == 0.0 => Some(rect.y),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_virtual_list_builds_only_what_is_in_view() {
+    built();
+    let mut h = H::new(vlist_view);
+    let b = built();
+    // 5 rows of 20 px fit in 100 px; 2 more are built beyond them
+    assert_eq!(b, (0..7).collect::<Vec<_>>(), "{b:?}");
+    let ys = drawn_rows(&mut h);
+    assert_eq!(ys.len(), 7, "{ys:?}");
+    assert_eq!(ys[0], 0.0);
+    assert_eq!(ys[1], 20.0);
+}
+
+#[test]
+fn scrolling_moves_the_window_of_built_rows() {
+    built();
+    let mut h = H::new(vlist_view);
+    built();
+    // 10 notches of 48 px = 480 px: row 24 at the top
+    for _ in 0..10 {
+        h.send(Event::Wheel {
+            pos: Point { x: 10.0, y: 10.0 },
+            dx: 0.0,
+            dy: -1.0,
+        });
+    }
+    h.settle();
+    let b = built();
+    assert!(b.contains(&24) && !b.contains(&0), "{b:?}");
+    assert!(b.len() < 200, "nowhere near all 1000: {}", b.len());
+    // a click lands on the right row: y = 10 is 10 px into the first visible row
+    h.down(10.0, 10.0);
+    assert_eq!(h.log(), ["row 24"]);
+}
+
+#[test]
+fn a_virtual_list_scrolls_the_height_of_all_its_rows() {
+    let mut h = H::new(vlist_view);
+    // scroll as far as the wheel goes: the end of 1000 rows of 20 px
+    for _ in 0..500 {
+        h.send(Event::Wheel {
+            pos: Point { x: 10.0, y: 10.0 },
+            dx: 0.0,
+            dy: -10.0,
+        });
+    }
+    h.settle();
+    let ys = drawn_rows(&mut h);
+    let last = ys.iter().cloned().fold(f32::MIN, f32::max);
+    assert!(
+        last >= 80.0 - 0.5 && last <= 100.0,
+        "last row at the bottom: {ys:?}"
+    );
+}
+
+fn vgrid_view(_: &Probe) -> Element<String> {
+    root().child(
+        crate::virtual_grid(100, 30.0, 20.0, |i| {
+            BUILT.with(|b| b.borrow_mut().push(i));
+            div().bg(red())
+        })
+        .cell_gap(5.0, 5.0)
+        .w_px(100.0)
+        .h_px(60.0),
+    )
+}
+
+#[test]
+fn a_virtual_grid_fills_rows_with_as_many_columns_as_fit() {
+    built();
+    let mut h = H::new(vgrid_view);
+    let _ = built();
+    let cmds = cmds_of(&mut h);
+    let xs: std::collections::BTreeSet<i32> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Rect { rect, color, .. }
+                if color.r == 1.0 && color.g == 0.0 && rect.y == 0.0 =>
+            {
+                Some(rect.x as i32)
+            }
+            _ => None,
+        })
+        .collect();
+    // 100 px wide, 30 px cells, 5 px gaps: 3 columns at x = 0, 35, 70
+    assert_eq!(xs.into_iter().collect::<Vec<_>>(), [0, 35, 70]);
+}
+
+fn vcount_view(p: &Probe) -> Element<String> {
+    let n = if p.log.is_empty() { 1000 } else { 3 };
+    root().child(
+        crate::virtual_list(n, 20.0, |_| div().bg(red()))
+            .w_px(100.0)
+            .h_px(100.0),
+    )
+}
+
+#[test]
+fn a_shorter_list_rebuilds_with_fewer_rows() {
+    let mut h = H::new(vcount_view);
+    assert_eq!(drawn_rows(&mut h).len(), 7);
+    h.ui.app.log.push("filter".into());
+    h.ui.invalidate();
+    h.frame();
+    assert_eq!(drawn_rows(&mut h).len(), 3);
+}
+
+fn big_grid_view(_: &Probe) -> Element<String> {
+    root().child(
+        crate::virtual_grid(200_000, 120.0, 140.0, |i| {
+            div()
+                .flex_col()
+                .gap(1.0)
+                .child(div().w_px(120.0).h_px(110.0).bg(red()))
+                .child(text(format!("image {i}.png")))
+        })
+        .cell_gap(8.0, 8.0)
+        .w_px(1000.0)
+        .h_px(700.0),
+    )
+}
+
+/// `cargo test -p gui-ui --release big_grid -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn big_grid_frame_cost() {
+    let mut h = H::new(big_grid_view);
+    let t = Instant::now();
+    let n = 200;
+    for _ in 0..n {
+        h.ui.invalidate(); // a rebuild per frame, as every event causes
+        h.ms += 16;
+        h.send(Event::Wheel {
+            pos: Point { x: 10.0, y: 10.0 },
+            dx: 0.0,
+            dy: -1.0,
+        });
+    }
+    println!(
+        "{:.3} ms per rebuilt + scrolled frame, 200000 cells",
+        t.elapsed().as_secs_f64() * 1000.0 / n as f64
+    );
+}
+
+// ---------------------------------------------------------------- shortcuts
+
+fn typing_view(_: &Probe) -> Element<String> {
+    root()
+        .child(
+            div()
+                .w_px(100.0)
+                .h_px(30.0)
+                .name("search")
+                .on_char(|c| Some(format!("char:{c}"))),
+        )
+        .child(
+            div()
+                .w_px(100.0)
+                .h_px(30.0)
+                .name("btn")
+                .on_click("pressed".to_string()),
+        )
+        .child(
+            div()
+                .w_px(100.0)
+                .h_px(30.0)
+                .hotkey("f2")
+                .on_click("f2".to_string()),
+        )
+}
+
+fn typing_keys() -> Keymap<String> {
+    Keymap::new()
+        .bind("/", Action::focus("search"))
+        .bind("alt+right", Action::msg("next".to_string()))
+        .bind("ctrl+b", Action::press("btn"))
+        .bind("a", Action::msg("plain-a".to_string()))
+        .bind_typing("esc", Action::msg("esc".to_string()))
+        .bind("alt+left", Action::msg("prev".to_string()))
+        .bind_repeat("alt+up", Action::msg("up".to_string()))
+}
+
+fn alt() -> Modifiers {
+    Modifiers {
+        alt: true,
+        ..NO_MODS
+    }
+}
+
+fn ctrl() -> Modifiers {
+    Modifiers {
+        ctrl: true,
+        ..NO_MODS
+    }
+}
+
+#[test]
+fn a_shortcut_focuses_a_named_field_and_the_slash_is_not_typed() {
+    let mut h = H::with_keys(typing_view, typing_keys);
+    h.send(Event::Char('x')); // nothing focused: goes nowhere
+    assert!(h.log().is_empty());
+    h.key(Key::Char('/'));
+    h.send(Event::Char('/')); // the character that goes with the shortcut
+    assert!(h.log().is_empty(), "{:?}", h.log());
+    h.send(Event::Char('q'));
+    assert_eq!(h.log(), ["char:q"]);
+}
+
+#[test]
+fn plain_shortcuts_stay_quiet_while_typing() {
+    let mut h = H::with_keys(typing_view, typing_keys);
+    h.key(Key::Char('/'));
+    h.key(Key::Char('a')); // bound to plain-a, but the field has focus
+    h.send(Event::Char('a'));
+    assert_eq!(h.log(), ["char:a"]);
+    h.key(Key::Char('/')); // not a shortcut now: typed
+    h.send(Event::Char('/'));
+    assert_eq!(h.log(), ["char:a", "char:/"]);
+    h.key(Key::Escape); // bind_typing still fires
+    assert_eq!(h.log().last(), Some(&"esc"));
+}
+
+#[test]
+fn plain_shortcuts_fire_outside_a_text_field() {
+    let mut h = H::with_keys(typing_view, typing_keys);
+    h.key(Key::Char('a'));
+    assert_eq!(h.log(), ["plain-a"]);
+}
+
+#[test]
+fn modified_shortcuts_work_in_a_field_and_alt_arrows_reach_the_ui() {
+    let mut h = H::with_keys(typing_view, typing_keys);
+    h.key(Key::Char('/'));
+    h.key_mods(Key::Right, alt());
+    h.key_mods(Key::Left, alt());
+    assert_eq!(h.log(), ["next", "prev"]);
+}
+
+#[test]
+fn a_shortcut_presses_a_named_element() {
+    let mut h = H::with_keys(typing_view, typing_keys);
+    h.key_mods(Key::Char('b'), ctrl());
+    assert_eq!(h.log(), ["pressed"]);
+}
+
+#[test]
+fn an_element_hotkey_clicks_the_element() {
+    let mut h = H::with_keys(typing_view, typing_keys);
+    h.key(Key::F(2));
+    assert_eq!(h.log(), ["f2"]);
+}
+
+#[test]
+fn held_keys_repeat_only_for_repeating_binds() {
+    let mut h = H::with_keys(typing_view, typing_keys);
+    let rep = |key, mods| {
+        Event::KeyDown(KeyEvent {
+            key,
+            mods,
+            repeat: true,
+        })
+    };
+    h.send(rep(Key::Right, alt())); // bind: not repeated
+    h.send(rep(Key::Up, alt())); // bind_repeat: fires
+    assert_eq!(h.log(), ["up"]);
+}
+
+#[test]
+fn an_unbound_key_still_does_its_default() {
+    let mut h = H::with_keys(typing_view, typing_keys);
+    h.key(Key::Tab); // focus moves
+    h.send(Event::Char('z'));
+    assert_eq!(h.log(), ["char:z"]);
+}
+
+// ---- grid cursor
+
+fn grid_active(p: &Probe) -> Option<usize> {
+    p.log
+        .iter()
+        .rev()
+        .find_map(|l| l.strip_prefix("active:")?.parse().ok())
+}
+
+fn grid_view(p: &Probe) -> Element<String> {
+    root()
+        .child(
+            div()
+                .w_px(100.0)
+                .h_px(20.0)
+                .name("search")
+                .on_char(|c| Some(format!("char:{c}"))),
+        )
+        .child(
+            crate::virtual_grid(100, 30.0, 20.0, |i| {
+                div().bg(red()).child(text(format!("{i}")))
+            })
+            .name("grid")
+            .focusable()
+            .flex_1()
+            .active_cell(grid_active(p))
+            .on_cell_active(|i| format!("active:{i}"))
+            .on_cell_activate(|i| format!("go:{i}")),
+        )
+}
+
+fn grid_keys() -> Keymap<String> {
+    Keymap::new()
+        .bind("g", Action::focus("grid"))
+        .bind_typing_repeat("down", Action::nav("grid", Nav::Down))
+        .bind("enter", Action::press("grid"))
+}
+
+fn grid_h() -> H {
+    let mut h = H::with_keys(grid_view, grid_keys);
+    h.key(Key::Char('g')); // focus the grid
+    h
+}
+
+#[test]
+fn arrow_keys_move_the_grid_cursor_and_enter_activates_it() {
+    let mut h = grid_h();
+    h.key(Key::Right); // first key: the cursor appears on cell 0
+    assert_eq!(h.log(), ["active:0"]);
+    h.key(Key::Right);
+    h.key(Key::Down); // 200 px wide / 30 px cells = 6 columns
+    assert_eq!(h.log().last(), Some(&"active:7"));
+    h.key(Key::Left);
+    assert_eq!(h.log().last(), Some(&"active:6"));
+    h.key(Key::Enter);
+    assert_eq!(h.log().last(), Some(&"go:6"));
+    h.key(Key::End);
+    assert_eq!(h.log().last(), Some(&"active:99"));
+    h.key(Key::Home);
+    assert_eq!(h.log().last(), Some(&"active:0"));
+}
+
+#[test]
+fn quick_key_repeats_do_not_lose_steps() {
+    let mut h = grid_h();
+    h.key(Key::Right);
+    // three presses before the next frame: the app has not handed the new cursor back yet
+    let now = h.now();
+    for _ in 0..3 {
+        h.ui.event_at(
+            Event::KeyDown(KeyEvent {
+                key: Key::Right,
+                mods: NO_MODS,
+                repeat: true,
+            }),
+            now,
+        );
+    }
+    assert_eq!(h.log().last(), Some(&"active:3"));
+}
+
+#[test]
+fn the_grid_cursor_scrolls_into_view() {
+    let mut h = grid_h();
+    h.key(Key::Right);
+    h.settle();
+    let top = |h: &H| h.ui.scroll.values().map(|s| s.target.1).fold(0.0, f32::max);
+    assert_eq!(top(&h), 0.0);
+    h.key(Key::End); // the last cell: far below the window
+    h.settle();
+    assert!(top(&h) > 100.0, "scrolled to {}", top(&h));
+    h.key(Key::Home);
+    h.settle();
+    assert_eq!(top(&h), 0.0);
+}
+
+#[test]
+fn a_keymap_can_drive_the_grid_from_the_search_box() {
+    let mut h = grid_h();
+    h.key(Key::Tab); // focus moves on (grid -> search wraps around the two stops)
+    h.send(Event::Char('k'));
+    assert_eq!(h.log().last(), Some(&"char:k"), "search should have focus");
+    h.key(Key::Down); // bind_typing: moves the grid cursor, focus stays
+    h.send(Event::Char('m'));
+    assert_eq!(h.log(), ["char:k", "active:0", "char:m"]);
+}
+
+#[test]
+fn enter_through_the_keymap_activates_the_cursor_cell() {
+    let mut h = H::with_keys(grid_view, || {
+        Keymap::new().bind_typing("enter", Action::press("grid"))
+    });
+    h.key(Key::Tab); // search box
+    h.key(Key::Tab); // grid
+    h.key(Key::Right); // the cursor appears on cell 0
+    h.key(Key::Enter);
+    assert!(
+        h.log().iter().any(|l| l.starts_with("go:")),
+        "{:?}",
+        h.log()
+    );
 }
