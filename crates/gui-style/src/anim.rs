@@ -18,19 +18,51 @@
 
 use gui_core::Color;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Easing {
     Linear,
     EaseIn,
     EaseOut,
     #[default]
     EaseInOut,
+    /// A damped spring that settles over the whole duration. `bounce` 0 is critically damped
+    /// (no overshoot, a soft landing); about 0.2 is a gentle overshoot, 0.5 clearly springy,
+    /// near 1 rings for a long time. The value passes 1.0 while it overshoots, so colors and
+    /// opacity are clamped where they are applied.
+    Spring {
+        bounce: f32,
+    },
 }
 
 impl Easing {
+    /// `Easing::Spring` with this bounce (0 = none, ~0.3 = gentle, ~0.6 = springy).
+    pub fn spring(bounce: f32) -> Easing {
+        Easing::Spring {
+            bounce: bounce.clamp(0.0, 0.95),
+        }
+    }
+
+    /// Progress for `t` in 0..=1 (clamped). Springs can pass 1.0 on the way.
     pub fn apply(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
+            Easing::Spring { bounce } => {
+                if t >= 1.0 {
+                    return 1.0;
+                }
+                // envelope e^(-zeta*w*t) = 0.002 at t = 1: it has settled when the time is up
+                let decay = 6.2;
+                let zeta = (1.0 - bounce).clamp(0.05, 1.0);
+                if zeta >= 0.999 {
+                    // critically damped: x = 1 - (1 + w t) e^(-w t)
+                    let w = decay + 1.5;
+                    return 1.0 - (1.0 + w * t) * (-w * t).exp();
+                }
+                let wn = decay / zeta;
+                let wd = wn * (1.0 - zeta * zeta).sqrt();
+                1.0 - (-decay * t).exp()
+                    * ((wd * t).cos() + zeta / (1.0 - zeta * zeta).sqrt() * (wd * t).sin())
+            }
             Easing::Linear => t,
             Easing::EaseIn => t * t * t,
             Easing::EaseOut => 1.0 - (1.0 - t).powi(3),
@@ -391,6 +423,23 @@ mod tests {
         assert_eq!((s1.dy, s1.opacity, done), (Some(0.0), Some(1.0), true));
         let o = Animation::slide_out(-30.0, 0.0, 100.0).sample(100.0).0;
         assert_eq!((o.dx, o.opacity), (Some(-30.0), Some(0.0)));
+    }
+
+    #[test]
+    fn springs_overshoot_by_their_bounce_and_land_on_one() {
+        let peak = |b: f32| {
+            let e = Easing::spring(b);
+            assert_eq!((e.apply(0.0), e.apply(1.0)), (0.0, 1.0));
+            (0..=200)
+                .map(|i| e.apply(i as f32 / 200.0))
+                .fold(0.0f32, f32::max)
+        };
+        assert!(peak(0.0) <= 1.0001, "critical damping never overshoots");
+        let (a, b) = (peak(0.2), peak(0.6));
+        assert!(a > 1.0 && b > a, "{a} {b}");
+        // settled before the end: the last stretch stays within 1%
+        let e = Easing::spring(0.5);
+        assert!((e.apply(0.9) - 1.0).abs() < 0.01);
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub use element::{
     Element, Overlay, Placement, div, icon, image, text, virtual_grid, virtual_list,
 };
 pub use keys::{Action, Keymap, Nav};
-pub use ui::{Frame, NodeKey, Ui, set_focus};
+pub use ui::{AnimHandle, Frame, NodeKey, Ui, animation, rect_of, set_focus};
 
 /// Window metrics handed to `view()` so layouts can respond to the available space.
 /// The view is rebuilt whenever the window size changes.

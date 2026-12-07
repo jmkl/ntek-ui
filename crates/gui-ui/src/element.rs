@@ -129,6 +129,9 @@ pub struct Element<M> {
     pub(crate) image: Option<ImageSpec>,
     pub(crate) icon: Option<IconSpec>,
     pub(crate) anim: Option<Animation>,
+    pub(crate) anim_name: Option<String>,
+    pub(crate) anim_manual: bool,
+    pub(crate) auto_layout: Option<f32>,
     pub(crate) exit: Option<Animation>,
     pub(crate) exit_space: gui_style::ExitSpace,
     pub(crate) virt: Option<VirtSpec<M>>,
@@ -298,6 +301,32 @@ impl<M> Element<M> {
         self
     }
 
+    /// Like `animate`, but it does not start by itself: it waits for
+    /// `gui_ui::animation(name).start()` (or `.restart()`), and `stop()` / `pause()` / `resume()`
+    /// control it from then on. Needs a `name`.
+    pub fn animate_manual(mut self, name: impl Into<String>, a: Animation) -> Self {
+        self.anim = Some(a);
+        self.anim_name = Some(name.into());
+        self.anim_manual = true;
+        self
+    }
+
+    /// Name an `animate`d element so `gui_ui::animation(name)` can stop, pause and restart it.
+    pub fn anim_name(mut self, name: impl Into<String>) -> Self {
+        self.anim_name = Some(name.into());
+        self
+    }
+
+    /// Every direct child glides to its new place when the layout changes (a sibling was
+    /// added, removed or resized, the window changed): `layout_transition(ms)` for all of them
+    /// at once. Children keep their own `layout_transition` if they set one; the curve is this
+    /// element's `.ease(..)`. Give children `.id(..)` in dynamic lists so they keep their
+    /// identity.
+    pub fn animate_layout(mut self, ms: f32) -> Self {
+        self.auto_layout = Some(ms);
+        self
+    }
+
     /// Play `a` when this element first appears (a view change that adds it): an alias of
     /// `animate`, named for what it is for. `Animation::fade_in(150.0)`, `slide_in(0.0, 12.0, 200.0)`.
     pub fn enter(self, a: Animation) -> Self {
@@ -402,6 +431,9 @@ impl<M> Element<M> {
             image: None,
             icon: None,
             anim: None,
+            anim_name: None,
+            anim_manual: false,
+            auto_layout: None,
             exit: None,
             exit_space: gui_style::ExitSpace::Release,
             virt: None,

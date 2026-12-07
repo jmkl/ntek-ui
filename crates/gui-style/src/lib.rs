@@ -221,6 +221,9 @@ pub struct StyleRefinement {
     /// glides there over this many ms instead of jumping (visual only; hit-testing and
     /// siblings use the final layout). Give moving siblings one too to make a list flow.
     pub layout_transition_ms: Option<f32>,
+    /// The curve of `transition` and `layout_transition` (default: ease-out). A spring gives
+    /// them a little overshoot.
+    pub ease: Option<Easing>,
     // state variants (layered over the base style, see `resolve`)
     pub hover: Option<Box<StyleRefinement>>,
     pub active: Option<Box<StyleRefinement>>,
@@ -252,7 +255,7 @@ impl StyleRefinement {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
                flex_shrink, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, shadow, gradient, opacity, z_index, text_color, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, layout_transition_ms);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, z_index, text_color, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, layout_transition_ms, ease);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -780,6 +783,13 @@ pub trait Styled: Sized {
     /// Glide to a new position / size after layout changes (see `layout_transition_ms`).
     fn layout_transition(mut self, ms: f32) -> Self {
         self.style_mut().layout_transition_ms = Some(ms);
+        self
+    }
+
+    /// The curve of `.transition(..)` and `.layout_transition(..)`: `Easing::spring(0.3)` for a
+    /// springy settle, `Easing::Linear`, ...
+    fn ease(mut self, e: Easing) -> Self {
+        self.style_mut().ease = Some(e);
         self
     }
 

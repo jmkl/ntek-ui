@@ -108,6 +108,8 @@ pub struct TextSystem {
     /// px -> text -> size; relayout measures the same words over and over
     measured: HashMap<(u32, FontId), HashMap<String, (f32, f32)>>,
     measured_len: usize,
+    /// (px, font) -> vertical nudge that centers capital letters in the line box
+    cap_shifts: HashMap<(u32, FontId), f32>,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -132,6 +134,7 @@ impl TextSystem {
             scale: 1.0,
             measured: HashMap::new(),
             measured_len: 0,
+            cap_shifts: HashMap::new(),
         }
     }
 
@@ -167,6 +170,7 @@ impl TextSystem {
         }
         self.measured.clear();
         self.measured_len = 0;
+        self.cap_shifts.clear();
     }
 
     /// Select the current font for `px` logical-pixel text: really `px * SS` device pixels.
@@ -233,6 +237,37 @@ impl TextSystem {
         }
         let cx = if text.is_empty() { 0 } else { size.cx.max(0) };
         (cx as f32 / SS as f32, size.cy.max(1) as f32 / SS as f32)
+    }
+
+    /// How far (px, whole pixels) text drawn at the top of its line box must move down so
+    /// capital letters sit at the box's vertical centre. GDI's line box carries more room
+    /// below the baseline than above the caps, so un-nudged text looks a touch high inside
+    /// buttons and fields. Measured from the real glyphs of an "H".
+    pub fn cap_shift(&mut self, px: u32, font: FontId) -> f32 {
+        self.sync_fonts();
+        if let Some(&v) = self.cap_shifts.get(&(px, font)) {
+            return v;
+        }
+        let v = match self.rasterize("H", px, font) {
+            Some(b) if b.width > 0 && b.height > 0 => {
+                let w = b.width as usize;
+                let inked = |row: usize| b.alpha[row * w..(row + 1) * w].iter().any(|&a| a > 96);
+                let rows = b.height as usize;
+                match (
+                    (0..rows).find(|&r| inked(r)),
+                    (0..rows).rev().find(|&r| inked(r)),
+                ) {
+                    (Some(top), Some(bot)) => {
+                        let ink_mid = (top + bot + 1) as f32 / 2.0;
+                        (rows as f32 / 2.0 - ink_mid).round().clamp(-4.0, 4.0)
+                    }
+                    _ => 0.0,
+                }
+            }
+            _ => 0.0,
+        };
+        self.cap_shifts.insert((px, font), v);
+        v
     }
 
     /// Draw `text` in `font` into an R8 coverage bitmap. None for empty text.

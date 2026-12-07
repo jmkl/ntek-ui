@@ -113,6 +113,10 @@ enum Msg {
     GridPage(i32),
     Tray(TrayAct),
     Range(usize, RangeValue),
+    Spring,
+    SpinCtl(&'static str),
+    MotionTab(usize),
+    Shuffle,
     ItemAdd,
     ItemRemove(u32),
     Glide,
@@ -134,6 +138,8 @@ enum TrayAct {
 }
 
 const GRID_PAGE: usize = 600;
+
+const SPIN_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.55"/></svg>"#;
 
 const TRAY_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="1" y="1" width="6" height="6" rx="1.5"/><rect x="9" y="1" width="6" height="6" rx="1.5"/><rect x="1" y="9" width="6" height="6" rx="1.5"/><rect x="9" y="9" width="6" height="6" rx="1.5"/></svg>"##;
 
@@ -176,6 +182,11 @@ struct Gallery {
     focus_demo: bool,
     /// Motion page
     pop: bool,
+    /// Motion page: spring demo, spinner state text, shuffled list order
+    spring: bool,
+    spin_note: &'static str,
+    motion_tab: usize,
+    shuffle: Vec<u32>,
     /// Big grid page: 3000 named thumbnails, made on first sight
     names: Rc<Vec<String>>,
     thumbs: Rc<RefCell<HashMap<usize, gui::core::Image>>>,
@@ -299,6 +310,10 @@ impl Gallery {
             panel: true,
             focus_demo: false,
             pop: true,
+            spring: false,
+            spin_note: "stopped (waiting for Start)",
+            motion_tab: 0,
+            shuffle: (1..=5).collect(),
             names: Rc::new((0..3000).map(thumb_name).collect()),
             thumbs: Rc::default(),
             grid_filter: TextField::new(""),
@@ -467,6 +482,39 @@ impl App for Gallery {
                 self.next_item += 1;
             }
             Msg::ItemRemove(id) => self.items.retain(|i| *i != id),
+            Msg::Spring => self.spring = !self.spring,
+            Msg::Shuffle => {
+                self.shuffle.rotate_left(2);
+                self.shuffle.swap(0, 3);
+            }
+            Msg::SpinCtl(what) => {
+                let a = gui::ui::animation("logo-spin");
+                match what {
+                    "start" => a.start(),
+                    "restart" => a.restart(),
+                    "stop" => a.stop(),
+                    "pause" => a.pause(),
+                    "slow" => a.speed(0.4),
+                    "fast" => a.speed(2.5),
+                    "normal" => a.speed(1.0),
+                    "reverse" => a.reverse(),
+                    "seek" => a.seek(450.0),
+                    _ => a.resume(),
+                }
+                self.spin_note = match what {
+                    "start" => "started",
+                    "restart" => "restarted",
+                    "stop" => "stopped",
+                    "pause" => "paused",
+                    "slow" => "slow",
+                    "fast" => "fast",
+                    "normal" => "normal speed",
+                    "reverse" => "reversed",
+                    "seek" => "jumped to 450 ms",
+                    _ => "resumed",
+                };
+            }
+            Msg::MotionTab(i) => self.motion_tab = i,
             Msg::Glide => self.glide = !self.glide,
             Msg::Focus(name) => gui::ui::set_focus(name),
             Msg::UseTheme(name) => {
@@ -1684,6 +1732,107 @@ impl Gallery {
                         .layout_transition(320.0),
                 )
             });
+        let dot = |on_color: Color, bounce: f32| {
+            div().w(90.0).h(12.0).child(
+                div()
+                    .w(10.0)
+                    .h(10.0)
+                    .mt(1.0)
+                    .ml(if self.spring { 78.0 } else { 0.0 })
+                    .rounded(t::radius_box())
+                    .bg(on_color)
+                    .layout_transition(600.0)
+                    .ease(Easing::spring(bounce)),
+            )
+        };
+        let spring = div()
+            .flex_row()
+            .items_center()
+            .gap(4.0)
+            .child(btn("Toggle", Msg::Spring))
+            .child(dot(t::accent(), 0.5))
+            .child(dot(t::danger(), 0.0));
+        // dynamic list: no per-row layout_transition, the container does it for all rows
+        let shuffled = div()
+            .flex_row()
+            .items_center()
+            .gap(4.0)
+            .child(btn("Shuffle", Msg::Shuffle))
+            .child(
+                div()
+                    .flex_row()
+                    .gap(2.0)
+                    .animate_layout(450.0)
+                    .ease(Easing::spring(0.3))
+                    .children(self.shuffle.iter().map(|n| {
+                        div()
+                            .id(*n)
+                            .w(10.0)
+                            .h(10.0)
+                            .items_center()
+                            .justify_center()
+                            .rounded(t::radius_box())
+                            .bg(t::surface_hi())
+                            .child(text(format!("{n}")).text_color(t::text()))
+                    })),
+            );
+        let control = div()
+            .flex_row()
+            .items_center()
+            .gap(3.0)
+            .child(
+                icon(gui::icon_svg(SPIN_SVG))
+                    .size(8.0)
+                    .text_color(t::accent())
+                    .animate_manual("logo-spin", Animation::spin(900.0)),
+            )
+            .child(btn("Start", Msg::SpinCtl("start")))
+            .child(btn("Pause", Msg::SpinCtl("pause")))
+            .child(btn("Resume", Msg::SpinCtl("resume")))
+            .child(btn("Restart", Msg::SpinCtl("restart")))
+            .child(btn("Stop", Msg::SpinCtl("stop")))
+            .child(btn("Slow", Msg::SpinCtl("slow")))
+            .child(btn("Fast", Msg::SpinCtl("fast")))
+            .child(btn("1x", Msg::SpinCtl("normal")))
+            .child(btn("Reverse", Msg::SpinCtl("reverse")))
+            .child(btn("Seek 450", Msg::SpinCtl("seek")))
+            .child(w::muted(self.spin_note));
+        // a marker placed from other elements' measured rects (rect_of)
+        let names = ["Overview", "Activity", "Settings"];
+        let at = |n: &str| gui::ui::rect_of(n);
+        let mark = match (at("tabs-row"), at(&format!("tab-{}", self.motion_tab))) {
+            (Some(row), Some(t)) => Some((t.x - row.x, t.w)),
+            _ => None,
+        };
+        let mut tabs = div().flex_row().gap(2.0).name("tabs-row");
+        if let Some((x, wd)) = mark {
+            tabs = tabs.child(
+                div()
+                    .absolute()
+                    .bottom(0.0)
+                    .left(x / 4.0)
+                    .w_px(wd)
+                    .h_px(3.0)
+                    .rounded(2.0)
+                    .bg(t::accent())
+                    .layout_transition(350.0)
+                    .ease(Easing::spring(0.4)),
+            );
+        }
+        for (i, n) in names.iter().enumerate() {
+            tabs = tabs.child(
+                div()
+                    .px(3.0)
+                    .py(2.0)
+                    .name(format!("tab-{i}"))
+                    .on_click(Msg::MotionTab(i))
+                    .child(text(*n).text_color(if i == self.motion_tab {
+                        t::text()
+                    } else {
+                        t::muted()
+                    })),
+            );
+        }
         div()
             .flex_col()
             .gap(4.0)
@@ -1702,6 +1851,26 @@ impl Gallery {
                 "Exit space",
                 "exit(..) + exit_space(ExitSpace::Collapse): the removed row fades away and its neighbours slide together (Hold keeps the gap until the exit ends). layout_transition(ms) on the rows makes the others glide.",
                 list,
+            ))
+            .child(section(
+                "Spring",
+                ".ease(Easing::spring(bounce)) on a transition / layout_transition: bounce 0.5 (accent) overshoots and settles, 0 (red) lands softly without overshoot.",
+                spring,
+            ))
+            .child(section(
+                "Automatic sibling layout",
+                ".animate_layout(ms) on the container: every child glides when the others move or change. No layout_transition on the rows.",
+                shuffled,
+            ))
+            .child(section(
+                "Start / stop from code",
+                "animate_manual(\"name\", animation) waits; gui::ui::animation(\"name\").start() / pause() / resume() / restart() / stop() drive it from update.",
+                control,
+            ))
+            .child(section(
+                "Measure elements",
+                "gui::ui::rect_of(\"name\") -> Option<Rect>, like getBoundingClientRect: the underline is placed from the tab's and the row's measured rects (it lags the first frame by one) and glides with a spring.",
+                tabs,
             ))
             .child(section(
                 "Layout transition",

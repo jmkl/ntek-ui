@@ -91,6 +91,8 @@ struct Node<M> {
     image: Option<ImageSpec>,
     icon: Option<IconSpec>,
     anim: Option<Animation>,
+    anim_name: Option<String>,
+    anim_manual: bool,
     exit: Option<Animation>,
     exit_space: ExitSpace,
     /// virtualized list / grid: how to make cells, and which ones exist right now
@@ -432,6 +434,9 @@ fn build<M>(
         image,
         icon,
         anim,
+        anim_name,
+        anim_manual,
+        auto_layout,
         exit,
         exit_space,
         virt,
@@ -469,9 +474,16 @@ fn build<M>(
         }
         Kind::Div => {
             let mut seen_children = Seen::new();
+            let child_ease = style.ease;
             let nodes: Vec<Node<M>> = children
                 .into_iter()
-                .map(|c| {
+                .map(|mut c| {
+                    if let Some(ms) = auto_layout {
+                        c.style.layout_transition_ms.get_or_insert(ms);
+                        if c.style.ease.is_none() {
+                            c.style.ease = child_ease;
+                        }
+                    }
                     build(
                         tree,
                         c,
@@ -507,6 +519,8 @@ fn build<M>(
         image,
         icon,
         anim,
+        anim_name,
+        anim_manual,
         exit,
         exit_space,
         virt: virt.map(|spec| VirtNode {
@@ -1054,6 +1068,53 @@ fn bubble<M, R>(path: &[&Node<M>], f: impl Fn(&Node<M>) -> Option<R>) -> Option<
         .find_map(|n| if n.disabled { None } else { f(n) })
 }
 
+thread_local! {
+    static RECTS: std::cell::RefCell<HashMap<String, Rect>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Where the element called `name` (`.name("..")` / `.focus_name("..")`) is in the window, as
+/// of the last laid-out frame: logical px, scroll offsets applied, like JavaScript's
+/// `getBoundingClientRect()`. `None` while it isn't in the view (or before the first frame).
+/// It is the box's final layout place, not where a `layout_transition` currently draws it.
+/// Call it from `update` or `view`; it reads what the previous frame measured.
+pub fn rect_of(name: &str) -> Option<Rect> {
+    RECTS.with(|r| r.borrow().get(name).copied())
+}
+
+fn collect_rects<M>(
+    n: &Node<M>,
+    origin: Point,
+    off: (f32, f32),
+    scroll: &HashMap<NodeKey, ScrollState>,
+    out: &mut HashMap<String, Rect>,
+) {
+    if let Some(name) = &n.focus_name {
+        out.insert(
+            name.clone(),
+            Rect {
+                x: n.rect.x + origin.x - off.0,
+                y: n.rect.y + origin.y - off.1,
+                w: n.rect.w,
+                h: n.rect.h,
+            },
+        );
+    }
+    let s = scroll_of(scroll, n.key);
+    let off = (off.0 + s.0, off.1 + s.1);
+    for c in &n.children {
+        collect_rects(c, origin, off, scroll, out);
+    }
+}
+
+fn collect_named_anims<M>(n: &Node<M>, out: &mut Vec<(String, NodeKey, Animation, bool)>) {
+    if let (Some(name), Some(a)) = (&n.anim_name, &n.anim) {
+        out.push((name.clone(), n.key, a.clone(), n.anim_manual));
+    }
+    for c in &n.children {
+        collect_named_anims(c, out);
+    }
+}
+
 /// First node (this one included) the predicate accepts, depth first.
 fn find_where<'a, M>(n: &'a Node<M>, f: &dyn Fn(&Node<M>) -> bool) -> Option<&'a Node<M>> {
     if f(n) {
@@ -1134,26 +1195,28 @@ impl Visual {
 
     fn lerp(a: Visual, b: Visual, t: f32) -> Visual {
         let f = |x: f32, y: f32| x + (y - x) * t;
+        // a spring overshoots t past 1: geometry may follow, colors and opacity may not
+        let tc = t.clamp(0.0, 1.0);
         Visual {
-            bg: a.bg.lerp(b.bg, t),
-            border_color: a.border_color.lerp(b.border_color, t),
-            text_color: a.text_color.lerp(b.text_color, t),
-            radius: a.radius.lerp(b.radius, t),
-            border_width: f(a.border_width, b.border_width),
-            opacity: f(a.opacity, b.opacity),
+            bg: a.bg.lerp(b.bg, tc),
+            border_color: a.border_color.lerp(b.border_color, tc),
+            text_color: a.text_color.lerp(b.text_color, tc),
+            radius: a.radius.lerp(b.radius, t.max(0.0)),
+            border_width: f(a.border_width, b.border_width).max(0.0),
+            opacity: f(a.opacity, b.opacity).clamp(0.0, 1.0),
             rotate: f(a.rotate, b.rotate),
             shadow: Shadow {
                 dx: f(a.shadow.dx, b.shadow.dx),
                 dy: f(a.shadow.dy, b.shadow.dy),
                 blur: f(a.shadow.blur, b.shadow.blur),
                 spread: f(a.shadow.spread, b.shadow.spread),
-                color: a.shadow.color.lerp(b.shadow.color, t),
+                color: a.shadow.color.lerp(b.shadow.color, tc),
             },
             // gradients tween only between two gradients; appearing/disappearing snaps
             gradient: match (a.gradient, b.gradient) {
                 (Some(x), Some(y)) => Some(Gradient {
-                    from: x.from.lerp(y.from, t),
-                    to: x.to.lerp(y.to, t),
+                    from: x.from.lerp(y.from, tc),
+                    to: x.to.lerp(y.to, tc),
                     angle_deg: f(x.angle_deg, y.angle_deg),
                 }),
                 (_, g) => g,
@@ -1172,16 +1235,13 @@ fn z_order<M>(children: &[Node<M>]) -> Vec<usize> {
     idx
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-
 /// Retained per-node animation state, keyed by `NodeKey` so it survives `view()` rebuilds.
 struct NodeAnim {
     from: Visual,
     to: Visual,
     start: Instant,
     secs: f32,
+    ease: gui_style::Easing,
     shown: Visual,
 }
 
@@ -1193,7 +1253,7 @@ struct PaintCx<'a> {
     /// inside the focused node (or it): set while painting its subtree
     in_focus: bool,
     anims: &'a mut HashMap<NodeKey, NodeAnim>,
-    keyframes: &'a mut HashMap<NodeKey, (Animation, Instant)>,
+    keyframes: &'a mut HashMap<NodeKey, KfState>,
     /// boxes gliding to a new place (`layout_transition`)
     layout: &'a mut HashMap<NodeKey, LayoutAnim>,
     /// final layout origin of the parent of the node being painted
@@ -1227,7 +1287,13 @@ struct PaintCx<'a> {
 
 impl PaintCx<'_> {
     /// Value to show this frame for `key`, tweening toward `target` over `ms`.
-    fn animate(&mut self, key: NodeKey, target: Visual, ms: f32) -> Visual {
+    fn animate(
+        &mut self,
+        key: NodeKey,
+        target: Visual,
+        ms: f32,
+        ease: gui_style::Easing,
+    ) -> Visual {
         self.seen.insert(key);
         let secs = ms / 1000.0;
         let now = self.now;
@@ -1236,6 +1302,7 @@ impl PaintCx<'_> {
             to: target,
             start: now,
             secs,
+            ease,
             shown: target,
         });
         if a.to != target {
@@ -1243,13 +1310,14 @@ impl PaintCx<'_> {
             a.to = target;
             a.start = now;
             a.secs = secs;
+            a.ease = ease;
         }
         let t = if a.secs <= 0.0 {
             1.0
         } else {
             ((now - a.start).as_secs_f32() / a.secs).clamp(0.0, 1.0)
         };
-        a.shown = Visual::lerp(a.from, a.to, ease_out_cubic(t));
+        a.shown = Visual::lerp(a.from, a.to, a.ease.apply(t));
         if t < 1.0 {
             self.animating = true;
         }
@@ -1277,7 +1345,12 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     let resolved = node.style.resolve(&st);
     let target = Visual::of(&resolved);
     let mut v = match resolved.transition_ms {
-        Some(ms) if ms > 0.0 => cx.animate(node.key, target, ms),
+        Some(ms) if ms > 0.0 => cx.animate(
+            node.key,
+            target,
+            ms,
+            resolved.ease.unwrap_or(gui_style::Easing::EaseOut),
+        ),
         _ => target,
     };
     // keyframe animation on top: animated properties replace the style's
@@ -1287,24 +1360,39 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     if let Some(a) = &node.anim {
         let now = cx.now;
         cx.seen.insert(node.key);
+        let manual = node.anim_manual;
         let slot = cx
             .keyframes
             .entry(node.key)
-            .or_insert_with(|| (a.clone(), now));
-        if slot.0 != *a {
-            *slot = (a.clone(), now);
+            .or_insert_with(|| KfState::new(a.clone(), now, manual));
+        if slot.anim != *a {
+            slot.anim = a.clone();
+            if !manual {
+                // a changed animation starts over
+                slot.restart(now);
+            }
         }
-        let (s, done) = a.sample((now - slot.1).as_secs_f32() * 1000.0);
-        if !done {
-            cx.animating = true;
+        if !slot.stopped {
+            let e = slot.elapsed(now);
+            let (s, done) = a.sample(e);
+            let finished = slot.playing
+                && ((done && slot.speed >= 0.0) || (slot.speed < 0.0 && slot.at_end(e)));
+            if finished {
+                slot.pos = e.clamp(0.0, slot.span());
+                slot.since = now;
+                slot.playing = false;
+            }
+            if slot.playing {
+                cx.animating = true;
+            }
+            v.opacity = s.opacity.unwrap_or(v.opacity).clamp(0.0, 1.0);
+            v.bg = s.bg.unwrap_or(v.bg);
+            v.border_color = s.border_color.unwrap_or(v.border_color);
+            v.text_color = s.text_color.unwrap_or(v.text_color);
+            spin = s.rotate.unwrap_or(0.0);
+            shift = (s.dx.unwrap_or(0.0), s.dy.unwrap_or(0.0));
+            scale = s.scale.unwrap_or(1.0);
         }
-        v.opacity = s.opacity.unwrap_or(v.opacity);
-        v.bg = s.bg.unwrap_or(v.bg);
-        v.border_color = s.border_color.unwrap_or(v.border_color);
-        v.text_color = s.text_color.unwrap_or(v.text_color);
-        spin = s.rotate.unwrap_or(0.0);
-        shift = (s.dx.unwrap_or(0.0), s.dy.unwrap_or(0.0));
-        scale = s.scale.unwrap_or(1.0);
     }
 
     // a box that moved / resized inside its parent glides from where it was shown
@@ -1318,17 +1406,20 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
             w: node.rect.w,
             h: node.rect.h,
         };
+        let ease = resolved.ease.unwrap_or(gui_style::Easing::EaseOut);
         let a = cx.layout.entry(node.key).or_insert(LayoutAnim {
             from: target,
             to: target,
             start: now,
             ms,
+            ease,
         });
         if a.to != target {
             a.from = a.shown(now);
             a.to = target;
             a.start = now;
             a.ms = ms;
+            a.ease = ease;
         }
         let shown = a.shown(now);
         if !a.done(now) {
@@ -1547,12 +1638,166 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     cx.text_color = prev_text;
 }
 
+/// A keyframe animation's play state, retained per node.
+struct KfState {
+    anim: Animation,
+    /// position in the animation (ms) at `since`
+    pos: f32,
+    since: Instant,
+    /// playback speed; negative plays backwards
+    speed: f32,
+    /// advancing (false: paused or finished)
+    playing: bool,
+    /// not playing at all: the element shows its normal style
+    stopped: bool,
+}
+
+impl KfState {
+    fn new(anim: Animation, now: Instant, stopped: bool) -> KfState {
+        KfState {
+            anim,
+            pos: 0.0,
+            since: now,
+            speed: 1.0,
+            playing: !stopped,
+            stopped,
+        }
+    }
+
+    /// The length of one play-through (delay included) for `Repeat::Once`, else one cycle.
+    fn span(&self) -> f32 {
+        match self.anim.repeat {
+            gui_style::Repeat::Once => self.anim.delay_ms + self.anim.duration_ms,
+            gui_style::Repeat::Loop => self.anim.duration_ms,
+            gui_style::Repeat::PingPong => 2.0 * self.anim.duration_ms,
+        }
+    }
+
+    /// Position now, in ms: advanced by the clock while playing, wrapped for repeating
+    /// animations, never below 0.
+    fn elapsed(&self, now: Instant) -> f32 {
+        let e = if self.playing {
+            self.pos + (now - self.since).as_secs_f32() * 1000.0 * self.speed
+        } else {
+            self.pos
+        };
+        match self.anim.repeat {
+            gui_style::Repeat::Once => e.max(0.0),
+            _ if e < 0.0 => e.rem_euclid(self.span().max(1.0)),
+            _ => e,
+        }
+    }
+
+    /// Freeze at `e` (a rebase point for speed changes and pauses).
+    fn rebase(&mut self, now: Instant) {
+        self.pos = self.elapsed(now);
+        self.since = now;
+    }
+
+    fn at_end(&self, e: f32) -> bool {
+        self.anim.repeat == gui_style::Repeat::Once
+            && ((self.speed >= 0.0 && e >= self.span()) || (self.speed < 0.0 && e <= 0.0))
+    }
+
+    /// Play from the beginning (the end when playing backwards).
+    fn restart(&mut self, now: Instant) {
+        self.pos = if self.speed < 0.0 && self.anim.repeat == gui_style::Repeat::Once {
+            self.span()
+        } else {
+            0.0
+        };
+        self.since = now;
+        self.playing = true;
+        self.stopped = false;
+    }
+}
+
+/// What `animation(name)` asks of a named animation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AnimCmd {
+    Start,
+    Restart,
+    Stop,
+    Pause,
+    Resume,
+    Seek(f32),
+    Speed(f32),
+    Reverse,
+}
+
+thread_local! {
+    static ANIM_CMDS: std::cell::RefCell<Vec<(String, AnimCmd)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Control of a named keyframe animation (`Element::animate_manual(name, ..)` or
+/// `.animate(..).anim_name(name)`) from `update`:
+///
+/// ```ignore
+/// Msg::Spin(true) => gui_ui::animation("logo").start(),
+/// Msg::Spin(false) => gui_ui::animation("logo").stop(),
+/// ```
+/// The requests apply on the next frame.
+#[derive(Clone, Debug)]
+pub struct AnimHandle(String);
+
+pub fn animation(name: impl Into<String>) -> AnimHandle {
+    AnimHandle(name.into())
+}
+
+impl AnimHandle {
+    fn send(&self, c: AnimCmd) {
+        ANIM_CMDS.with(|q| q.borrow_mut().push((self.0.clone(), c)));
+    }
+
+    /// Play from the start when stopped or finished; carry on when paused; no effect while
+    /// it is running.
+    pub fn start(&self) {
+        self.send(AnimCmd::Start)
+    }
+
+    /// Play from the start, whatever it was doing.
+    pub fn restart(&self) {
+        self.send(AnimCmd::Restart)
+    }
+
+    /// Stop and show the element as if it had no animation.
+    pub fn stop(&self) {
+        self.send(AnimCmd::Stop)
+    }
+
+    /// Freeze on the current frame.
+    pub fn pause(&self) {
+        self.send(AnimCmd::Pause)
+    }
+
+    pub fn resume(&self) {
+        self.send(AnimCmd::Resume)
+    }
+
+    /// Jump to `ms` into the animation (it keeps playing or stays paused; a stopped one
+    /// shows that frame, paused).
+    pub fn seek(&self, ms: f32) {
+        self.send(AnimCmd::Seek(ms))
+    }
+
+    /// Playback speed: 1 normal, 2 twice as fast, 0.5 half, negative backwards.
+    pub fn speed(&self, factor: f32) {
+        self.send(AnimCmd::Speed(factor))
+    }
+
+    /// Play the other way from where it is now.
+    pub fn reverse(&self) {
+        self.send(AnimCmd::Reverse)
+    }
+}
+
 /// A box on its way to a new place inside its parent (relative coordinates).
 struct LayoutAnim {
     from: Rect,
     to: Rect,
     start: Instant,
     ms: f32,
+    ease: gui_style::Easing,
 }
 
 impl LayoutAnim {
@@ -1566,7 +1811,7 @@ impl LayoutAnim {
 
     /// Where the box is drawn at `now`.
     fn shown(&self, now: Instant) -> Rect {
-        let k = gui_style::Easing::EaseOut.apply(self.progress(now));
+        let k = self.ease.apply(self.progress(now));
         let f = |a: f32, b: f32| a + (b - a) * k;
         Rect {
             x: f(self.from.x, self.to.x),
@@ -1819,7 +2064,7 @@ pub struct Ui<A: App> {
     focus_return: Option<NodeKey>,
     last_click: Option<LastClick>,
     anims: HashMap<NodeKey, NodeAnim>,
-    keyframes: HashMap<NodeKey, (Animation, Instant)>,
+    keyframes: HashMap<NodeKey, KfState>,
     /// exit-animation nodes painted last frame, and the parents to watch for this frame
     exit_prev: HashMap<NodeKey, ExitCapture>,
     exit_watch: HashSet<NodeKey>,
@@ -2590,6 +2835,95 @@ impl<A: App> Ui<A> {
         msg
     }
 
+    /// Publish the window rect of every named element (`rect_of`).
+    fn publish_rects(&self) {
+        let mut out = HashMap::new();
+        if let Some(r) = &self.root {
+            for i in 0..=r.overlays.len() {
+                let (root, origin) = if i == 0 {
+                    (&r.node, Point { x: 0.0, y: 0.0 })
+                } else {
+                    (
+                        &r.overlays[i - 1].node,
+                        layer_origin(r, &self.scroll, self.layout_size, i),
+                    )
+                };
+                collect_rects(root, origin, (0.0, 0.0), &self.scroll, &mut out);
+            }
+        }
+        RECTS.with(|m| *m.borrow_mut() = out);
+    }
+
+    /// Start / stop / pause the named keyframe animations `animation(name)` was asked about.
+    fn apply_anim_cmds(&mut self, now: Instant) {
+        let cmds = ANIM_CMDS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        if cmds.is_empty() {
+            return;
+        }
+        let mut named: Vec<(String, NodeKey, Animation, bool)> = Vec::new();
+        for root in self.roots() {
+            collect_named_anims(root, &mut named);
+        }
+        for (name, cmd) in cmds {
+            for (n, key, anim, manual) in &named {
+                if *n != name {
+                    continue;
+                }
+                let st = self
+                    .keyframes
+                    .entry(*key)
+                    .or_insert_with(|| KfState::new(anim.clone(), now, *manual));
+                let e = st.elapsed(now);
+                match cmd {
+                    AnimCmd::Restart => st.restart(now),
+                    AnimCmd::Start => {
+                        if st.stopped || (!st.playing && st.at_end(e)) {
+                            st.restart(now);
+                        } else if !st.playing {
+                            st.since = now;
+                            st.playing = true;
+                        }
+                    }
+                    AnimCmd::Stop => st.stopped = true,
+                    AnimCmd::Pause => {
+                        if !st.stopped && st.playing {
+                            st.rebase(now);
+                            st.playing = false;
+                        }
+                    }
+                    AnimCmd::Resume => {
+                        if !st.stopped && !st.playing && !st.at_end(e) {
+                            st.since = now;
+                            st.playing = true;
+                        }
+                    }
+                    AnimCmd::Seek(ms) => {
+                        st.pos = ms.max(0.0);
+                        st.since = now;
+                        if st.stopped {
+                            st.stopped = false;
+                            st.playing = false;
+                        }
+                    }
+                    AnimCmd::Speed(f) => {
+                        st.rebase(now);
+                        st.speed = f;
+                    }
+                    AnimCmd::Reverse => {
+                        st.rebase(now);
+                        st.speed = -st.speed;
+                        // a finished one plays back from where it stopped
+                        if st.stopped {
+                            st.restart(now);
+                        } else {
+                            st.playing = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Scroll the cursor cell of virtual lists into view when the app moved it.
     fn reveal_active(&mut self) {
         let Some(r) = &self.root else { return };
@@ -2945,6 +3279,8 @@ impl<A: App> Ui<A> {
             self.refresh_hover(); // content moves under a stationary pointer
         }
 
+        self.publish_rects();
+        self.apply_anim_cmds(now);
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut exit_now: HashMap<NodeKey, ExitCapture> = HashMap::new();

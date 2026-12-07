@@ -10,6 +10,7 @@ pub use gui_platform::{Error, WindowOptions, run, run_with};
 pub use gui_style as style;
 pub use gui_style::{Animation, Easing, Keyframe, Repeat};
 pub use gui_ui as ui;
+pub use gui_ui::animation;
 pub use gui_widgets as widgets;
 pub use gui_widgets::RangeValue;
 

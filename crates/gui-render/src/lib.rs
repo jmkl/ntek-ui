@@ -756,11 +756,12 @@ impl Gpu {
                     font,
                 } => {
                     let px = quantize(*size * scale);
+                    let dy = self.text.cap_shift(px, *font);
                     if let Some((tw, th)) = self.ensure_text(text, px, *font) {
                         let clip = *clips.last().unwrap();
                         flush(&instances, &mut batches, &mut start, clip);
                         instances.push(Instance {
-                            pos: [(pos.x * scale).round(), (pos.y * scale).round()],
+                            pos: [(pos.x * scale).round(), (pos.y * scale).round() + dy],
                             size: [tw, th],
                             color: [color.r, color.g, color.b, color.a],
                             border_color: [0.0; 4],

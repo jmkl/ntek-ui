@@ -1540,6 +1540,180 @@ fn a_box_that_never_moves_does_not_animate() {
     assert!(!f.animating);
 }
 
+fn auto_view(p: &Probe) -> Element<String> {
+    let pushed = p.log.is_empty();
+    div()
+        .w_px(200.0)
+        .h_px(200.0)
+        .flex_col()
+        .animate_layout(100.0)
+        .children(pushed.then(|| div().id(1).w_px(100.0).h_px(20.0)))
+        .child(div().id(2).w_px(100.0).h_px(20.0).bg(red()))
+}
+
+#[test]
+fn animate_layout_makes_every_child_glide() {
+    let mut h = H::new(auto_view);
+    let y_at = |h: &mut H, ms: u64| {
+        h.ms = ms;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        red_rects(&f.cmds)[0].0
+    };
+    assert_eq!(y_at(&mut h, 0), 20.0);
+    h.ui.app.log.push("go".into());
+    h.ui.invalidate();
+    assert_eq!(y_at(&mut h, 10), 20.0);
+    let mid = y_at(&mut h, 60);
+    assert!(mid > 0.0 && mid < 20.0, "on its way: {mid}");
+    assert_eq!(y_at(&mut h, 200), 0.0);
+}
+
+fn spring_view(p: &Probe) -> Element<String> {
+    let pushed = p.log.is_empty();
+    div()
+        .w_px(200.0)
+        .h_px(200.0)
+        .flex_col()
+        .children(pushed.then(|| div().id(1).w_px(100.0).h_px(20.0)))
+        .child(
+            div()
+                .id(2)
+                .w_px(100.0)
+                .h_px(20.0)
+                .bg(red())
+                .layout_transition(200.0)
+                .ease(gui_style::Easing::spring(0.6)),
+        )
+}
+
+#[test]
+fn a_spring_overshoots_then_settles() {
+    let mut h = H::new(spring_view);
+    h.ms = 0;
+    let now = h.now();
+    h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    h.ui.app.log.push("go".into());
+    h.ui.invalidate();
+    let mut lowest = f32::MAX;
+    for ms in (0..=300).step_by(10) {
+        h.ms = ms;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        lowest = lowest.min(red_rects(&f.cmds)[0].0);
+    }
+    assert!(lowest < -0.5, "went past y = 0: {lowest}");
+    h.ms = 400;
+    let now = h.now();
+    let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    assert_eq!(red_rects(&f.cmds)[0].0, 0.0);
+}
+
+fn manual_view(_: &Probe) -> Element<String> {
+    div().w_px(200.0).h_px(200.0).child(
+        div().w_px(50.0).h_px(50.0).bg(Color::WHITE).animate_manual(
+            "fade",
+            gui_style::Animation::new(100.0)
+                .easing(gui_style::Easing::Linear)
+                .from(|k| k.opacity(0.0))
+                .to(|k| k.opacity(1.0)),
+        ),
+    )
+}
+
+#[test]
+fn a_named_animation_starts_pauses_resumes_and_stops_from_code() {
+    let mut h = H::new(manual_view);
+    let alpha = |h: &mut H, ms: u64| {
+        h.ms = ms;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        let a = f.cmds.iter().find_map(|c| match c {
+            DrawCmd::Rect { rect, color, .. } if rect.w == 50.0 => Some(color.a),
+            _ => None,
+        });
+        (a.unwrap_or(0.0), f.animating)
+    };
+    // waits for start()
+    assert_eq!(alpha(&mut h, 0), (1.0, false));
+    crate::animation("fade").start();
+    let (a, animating) = alpha(&mut h, 1000);
+    assert!(a < 0.05 && animating, "starts at the beginning: {a}");
+    let (a, _) = alpha(&mut h, 1050);
+    assert!((a - 0.5).abs() < 0.05, "{a}");
+    crate::animation("fade").pause();
+    let (a, animating) = alpha(&mut h, 1055);
+    assert!(!animating, "a paused animation lets the frame loop rest");
+    let held = a;
+    assert_eq!(alpha(&mut h, 1500).0, held, "frozen");
+    crate::animation("fade").resume();
+    let _ = alpha(&mut h, 1500);
+    assert_eq!(alpha(&mut h, 1700), (1.0, false), "ran out the rest");
+    crate::animation("fade").restart();
+    assert!(alpha(&mut h, 1800).0 < 0.05);
+    crate::animation("fade").stop();
+    assert_eq!(alpha(&mut h, 1850), (1.0, false), "stopped: plain style");
+}
+
+#[test]
+fn a_named_animation_seeks_changes_speed_and_reverses() {
+    let mut h = H::new(manual_view);
+    let alpha = |h: &mut H, ms: u64| {
+        h.ms = ms;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        f.cmds
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::Rect { rect, color, .. } if rect.w == 50.0 => Some(color.a),
+                _ => None,
+            })
+            .unwrap_or(0.0)
+    };
+    let _ = alpha(&mut h, 0);
+    // seek on a stopped animation shows that frame, paused
+    crate::animation("fade").seek(50.0);
+    assert!((alpha(&mut h, 10) - 0.5).abs() < 0.05);
+    assert!((alpha(&mut h, 500) - 0.5).abs() < 0.05, "stays paused");
+    // double speed from there: 25 ms of wall clock = 50 ms of animation
+    crate::animation("fade").resume();
+    let _ = alpha(&mut h, 1000);
+    crate::animation("fade").speed(2.0);
+    let _ = alpha(&mut h, 1000);
+    let a = alpha(&mut h, 1015);
+    assert!((a - 0.8).abs() < 0.06, "{a}");
+    // reverse: runs back towards the start and stops there
+    crate::animation("fade").speed(1.0);
+    crate::animation("fade").reverse();
+    let _ = alpha(&mut h, 1015);
+    let a = alpha(&mut h, 1035);
+    assert!(a < 0.7 && a > 0.4, "{a}");
+    let _ = alpha(&mut h, 2000);
+    assert!(alpha(&mut h, 2100) < 0.02, "rests at the start");
+}
+
+fn rect_view(_: &Probe) -> Element<String> {
+    div().w_px(300.0).h_px(300.0).p(2.5).child(
+        div()
+            .w_px(100.0)
+            .h_px(40.0)
+            .mt(5.0)
+            .bg(Color::WHITE)
+            .name("box"),
+    )
+}
+
+#[test]
+fn rect_of_reports_a_named_elements_window_rect() {
+    let mut h = H::new(rect_view);
+    assert!(crate::rect_of("box").is_none() || h.ms == 0);
+    let now = h.now();
+    h.ui.paint(300.0, 300.0, &mut Fixed, now);
+    let r = crate::rect_of("box").expect("measured");
+    assert_eq!((r.x, r.y, r.w, r.h), (10.0, 30.0, 100.0, 40.0));
+    assert!(crate::rect_of("nope").is_none());
+}
+
 // ---------------------------------------------------------------- virtual lists / grids
 
 thread_local! {

@@ -22,7 +22,9 @@
 [x] icons: rasterized at the real device scale; SVG transforms, <use>/<defs>, gradient alpha ramps (masks, clip paths, text still skipped)
 [x] enter/exit animations for shown/hidden elements (`.enter(..)`, `.exit(..)`, `Animation::slide_in/slide_out`; translate is visual only; dialogs and menus use them)
 [x] animation: scale (Keyframe::scale, pop_in/pop_out/grow), exit that holds/collapses layout space (ExitSpace), layout_transition (boxes glide), tweened icon rotation, subtle default motion on every widget
-[ ] animation, later: spring easing, animating the layout of siblings automatically, start/stop control from Rust
+[x] animation: spring easing, automatic sibling layout, start/stop/seek/reverse/speed control from Rust
+[x] text optically centered: `TextSystem::cap_shift` nudges text so capitals sit mid line box (verify on Windows)
+[x] `gui::ui::rect_of(name)`: getBoundingClientRect-like lookup of a named element
 [x] color_name (base on daisyui): `theme::color::*()`, `ColorName`, `ButtonKind::Tonal(ColorName)`
     - primary
     - primary-content
@@ -62,3 +64,11 @@
 - `theme::Size` Xs..Xl, `Metrics.size_scale`, ambient scope `Size::Lg.of(|| ..)` / `w::lg(|| ..)`; text inputs / range sliders take `.size(..)`.
 - `range_slider(&RangeValue, on_change)`: handles, fill, pips, float bubbles, pushy, keyboard per handle.
 - Open: vertical orientation, draggable range bar (move both handles), clicking a pip to jump, clicking a handle focuses it only if hit-testing reaches the zero-width slot, size scope doesn't reach virtual-list cells (built later).
+
+## Animation round (done)
+- `Easing::spring(bounce)`; `.ease(..)` picks the curve of `.transition` / `.layout_transition`.
+- `Element::animate_layout(ms)`: every direct child glides (curve = the container's `.ease`).
+- `animate_manual(name, anim)` / `.anim_name(name)` + `gui::animation(name).start()/restart()/stop()/pause()/resume()`.
+- `animation(name).seek(ms) / speed(f) / reverse()`; negative speed plays backwards, finished ones rest at either end.
+- `rect_of(name) -> Option<Rect>`: window logical px, scroll applied, last laid-out frame (not the mid-transition draw position).
+- Open: layout animation of virtual-list cells (skipped: cells are realized after layout).
