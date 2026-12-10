@@ -18,12 +18,16 @@ pub struct FamilyId(pub u16);
 /// 400 normal, 700 bold) and italic.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct FontKey {
+    /// font family, or `None` for the default UI family
     pub family: Option<FamilyId>,
+    /// weight 100..=900 (400 normal, 700 bold)
     pub weight: u16,
+    /// true for the italic face
     pub italic: bool,
 }
 
 impl FontKey {
+    /// The default UI face: default family, weight 400, upright.
     pub const DEFAULT: FontKey = FontKey {
         family: None,
         weight: 400,
@@ -36,6 +40,7 @@ impl FontKey {
 pub struct FontId(pub u16);
 
 impl FontId {
+    /// The default face (id 0).
     pub const DEFAULT: FontId = FontId(0);
 }
 
@@ -46,6 +51,7 @@ pub struct LoadedFont {
     pub family: String,
     /// The file's weight class (400 regular, 700 bold, ...)
     pub weight: u16,
+    /// true for an italic face
     pub italic: bool,
 }
 

@@ -15,9 +15,10 @@ use std::rc::Rc;
 
 use gui_core::{Color, Key, PointerEvent};
 use gui_style::{Animation, SCALE, Styled};
-use gui_ui::{Element, div, text};
+use gui_ui::{Element, Widget, WidgetCx, div, text};
 
-use crate::theme::{self as t, Size};
+use crate::built::{Built, WidgetExt};
+use crate::theme as t;
 
 /// The handles' values (ascending) and which handle is being moved. Keep it in your state.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +28,7 @@ pub struct RangeValue {
 }
 
 impl RangeValue {
+    /// A value with one handle per entry, sorted ascending; no handle is active.
     pub fn new(values: impl Into<Vec<f32>>) -> Self {
         let mut values = values.into();
         values.sort_by(|a, b| a.total_cmp(b));
@@ -36,18 +38,22 @@ impl RangeValue {
         }
     }
 
+    /// One handle at `v`.
     pub fn single(v: f32) -> Self {
         Self::new(vec![v])
     }
 
+    /// Two handles (a range); the values are put in order.
     pub fn pair(a: f32, b: f32) -> Self {
         Self::new(vec![a, b])
     }
 
+    /// All handle values, ascending.
     pub fn values(&self) -> &[f32] {
         &self.values
     }
 
+    /// The value of handle `i`, if there is one.
     pub fn get(&self, i: usize) -> Option<f32> {
         self.values.get(i).copied()
     }
@@ -71,6 +77,7 @@ impl RangeValue {
 /// What the colored bar covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeFill {
+    /// no fill
     None,
     /// from the start to the first handle
     Min,
@@ -83,6 +90,7 @@ pub enum RangeFill {
 /// Marks under the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pips {
+    /// no pips
     Off,
     /// ticks and labels at both ends
     Ends,
@@ -95,18 +103,23 @@ pub enum Pips {
 /// The value bubble over a handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Float {
+    /// no bubble
     Never,
     /// over the handle being moved
     Active,
+    /// over every handle
     Always,
 }
 
+/// A slider with one or more handles over a range (0..=100 and step 1 by default); build it with `range_slider`.
 pub struct RangeSlider<M> {
     value: RangeValue,
     on_change: Rc<dyn Fn(RangeValue) -> M>,
     min: f32,
     max: f32,
     step: f32,
+    /// `.step(..)` was called: with stops, both the step grid and the stops are landing places
+    step_set: bool,
     fill: Option<RangeFill>,
     pips: Pips,
     pip_step: Option<f32>,
@@ -114,24 +127,24 @@ pub struct RangeSlider<M> {
     fmt: Rc<dyn Fn(f32) -> String>,
     stops: Vec<f32>,
     pushy: bool,
-    disabled: bool,
-    size: Size,
     color: Option<Color>,
     handle_color: Option<Color>,
     track: [Option<Color>; 3],
 }
 
 /// A slider with one handle per value of `value` (one, two for a range, or more).
+#[track_caller]
 pub fn range_slider<M: 'static>(
     value: &RangeValue,
     on_change: impl Fn(RangeValue) -> M + 'static,
-) -> RangeSlider<M> {
+) -> Built<RangeSlider<M>, M> {
     RangeSlider {
         value: value.clone(),
         on_change: Rc::new(on_change),
         min: 0.0,
         max: 100.0,
         step: 1.0,
+        step_set: false,
         fill: None,
         pips: Pips::Off,
         pip_step: None,
@@ -139,12 +152,11 @@ pub fn range_slider<M: 'static>(
         fmt: Rc::new(default_format),
         stops: Vec::new(),
         pushy: false,
-        disabled: false,
-        size: t::size(),
         color: None,
         handle_color: None,
         track: [None; 3],
     }
+    .build()
 }
 
 fn default_format(v: f32) -> String {
@@ -191,6 +203,16 @@ impl Grid {
         let j = (i as i32 + n).clamp(0, self.stops.len() as i32 - 1);
         self.stops[j as usize]
     }
+}
+
+/// `stops` plus every step of the grid from `min` to `max`, sorted, without doubles.
+fn with_grid(stops: &[f32], min: f32, max: f32, step: f32) -> Vec<f32> {
+    let n = (((max - min) / step + 1e-4).floor() as usize).min(10_000);
+    let mut v: Vec<f32> = stops.to_vec();
+    v.extend((0..=n).map(|k| min + k as f32 * step));
+    v.sort_by(|a, b| a.total_cmp(b));
+    v.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    v
 }
 
 /// Round to the step grid and clamp.
@@ -263,6 +285,7 @@ impl<M: 'static> RangeSlider<M> {
     /// Values snap to multiples of `step` from `min` (default 1).
     pub fn step(mut self, step: f32) -> Self {
         self.step = step.max(1e-4);
+        self.step_set = true;
         self
     }
 
@@ -272,6 +295,7 @@ impl<M: 'static> RangeSlider<M> {
         self
     }
 
+    /// Which marks to draw under the rail (default `Pips::Off`).
     pub fn pips(mut self, pips: Pips) -> Self {
         self.pips = pips;
         self
@@ -283,6 +307,7 @@ impl<M: 'static> RangeSlider<M> {
         self
     }
 
+    /// When to show the value bubble over a handle (default `Float::Active`).
     pub fn float(mut self, f: Float) -> Self {
         self.float = f;
         self
@@ -295,7 +320,10 @@ impl<M: 'static> RangeSlider<M> {
     }
 
     /// Only these values can be picked, e.g. `[0.0, 12.0, 30.0, 58.0, 100.0]`: handles snap to
-    /// the nearest one, the arrow keys step to the next, and the pips (if on) mark them. Spacing
+    /// the nearest one, the arrow keys step to the next, and the pips (if on) mark them.
+    /// **With `.step(s)` as well**, the step grid stays pickable too: stops `[0, 10, 14, 29, 40]`
+    /// with step 5 can land on 0, 5, 10, 14, 15, 20, 25, 29, 30, 35, 40 (the nearest of grid and
+    /// stops wins, so 14 and 15 are both reachable). Spacing
     /// on the rail stays proportional to the values. The range becomes first ..= last. Pass a
     /// different list in the next `view()` to change them on the fly.
     pub fn stops(mut self, stops: impl Into<Vec<f32>>) -> Self {
@@ -323,16 +351,19 @@ impl<M: 'static> RangeSlider<M> {
         self
     }
 
+    /// Color of the bar left of the first handle.
     pub fn left_color(mut self, c: Color) -> Self {
         self.track[0] = Some(c);
         self
     }
 
+    /// Color of the bar between the handles.
     pub fn center_color(mut self, c: Color) -> Self {
         self.track[1] = Some(c);
         self
     }
 
+    /// Color of the bar right of the last handle.
     pub fn right_color(mut self, c: Color) -> Self {
         self.track[2] = Some(c);
         self
@@ -350,29 +381,22 @@ impl<M: 'static> RangeSlider<M> {
         self
     }
 
-    pub fn disabled(mut self, on: bool) -> Self {
-        self.disabled = on;
-        self
-    }
-
-    pub fn size(mut self, size: Size) -> Self {
-        self.size = size;
-        self
-    }
-
     /// Bar and handle color (default: the theme's accent).
     pub fn color(mut self, c: Color) -> Self {
         self.color = Some(c);
         self
     }
+}
 
-    pub fn build(self) -> Element<M> {
+impl<M: 'static> Widget<M> for RangeSlider<M> {
+    fn view(self, cx: &WidgetCx) -> Element<M> {
         let RangeSlider {
             value,
             on_change,
             min,
             max,
             step,
+            step_set,
             fill,
             pips,
             pip_step,
@@ -380,23 +404,32 @@ impl<M: 'static> RangeSlider<M> {
             fmt,
             stops,
             pushy,
-            disabled,
-            size,
             color,
             handle_color,
             track,
         } = self;
-        let sp = size.spec();
+        let sp = t::spec(cx);
+        let disabled = cx.disabled();
+        let small = t::small_size(cx);
         let accent = color.unwrap_or_else(t::accent);
         let handle_c = handle_color.unwrap_or(accent);
         let rail_c = t::surface_hi();
         let thumb = sp.thumb;
-        let half = thumb * SCALE / 2.0;
+        // HyperGlass: flat white pill knobs (1.6:1), like the slider and toggle
+        let kw = if crate::hyper::active() { 1.6 } else { 1.0 };
+        let tw = thumb * kw;
+        let half = tw * SCALE / 2.0;
+        // stops alone replace the grid; stops with an explicit step add to it
+        let cands = if stops.is_empty() || !step_set {
+            stops.clone()
+        } else {
+            with_grid(&stops, min, max, step)
+        };
         let grid = Rc::new(Grid {
             min,
             max,
             step,
-            stops: stops.clone(),
+            stops: cands.clone(),
         });
         let vals: Vec<f32> = value.values.iter().map(|v| grid.snap(*v)).collect();
         let frac = move |v: f32| ((v - min) / (max - min)).clamp(0.0, 1.0);
@@ -437,7 +470,7 @@ impl<M: 'static> RangeSlider<M> {
         };
         let mut bars = div()
             .h(thumb * 1.5)
-            .px(thumb / 2.0)
+            .px(tw / 2.0)
             .flex_row()
             .items_center();
         if n == 0 {
@@ -455,7 +488,7 @@ impl<M: 'static> RangeSlider<M> {
         let mut handles = div()
             .h(row_h)
             .mt(-row_h)
-            .px(thumb / 2.0)
+            .px(tw / 2.0)
             .flex_row()
             .items_center();
         let mut at_f = 0.0;
@@ -465,12 +498,13 @@ impl<M: 'static> RangeSlider<M> {
             let v = vals[i];
             let mut h = div()
                 .id(("h", i))
-                .size(thumb)
+                .w(tw)
+                .h(thumb)
                 .rounded_full()
                 .bg(Color::WHITE)
-                .border(2.0)
+                .border(if kw > 1.0 { 0.0 } else { 2.0 })
                 .border_color(handle_c)
-                .shadow(0.0, 1.0, 3.0, t::shadow())
+                .shadow(0.0, 1.0, if kw > 1.0 { 6.0 } else { 3.0 }, t::shadow().with_alpha(if kw > 1.0 { 0.30 } else { 1.0 }))
                 .layout_transition(70.0)
                 .focus(|s| s.border_color(t::focus()))
                 .transition(100.0)
@@ -555,7 +589,7 @@ impl<M: 'static> RangeSlider<M> {
         // ---- rows that sit at value positions: bubbles above, pips below
         let anchors = |id: &'static str, mut items: Vec<(f32, Element<M>)>, h: f32| {
             items.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut row = div().w_full().flex_row().px(thumb / 2.0).h(h);
+            let mut row = div().w_full().flex_row().px(tw / 2.0).h(h);
             let mut at = 0.0;
             for (k, (f, el)) in items.into_iter().enumerate() {
                 row = row
@@ -604,7 +638,7 @@ impl<M: 'static> RangeSlider<M> {
                         .child(
                             text(fmt(vals[i]))
                                 .nowrap()
-                                .text_size(sp.text_sm)
+                                .text_size(small)
                                 .text_color(t::color::primary_content()),
                         );
                     (fr[i], bubble)
@@ -620,7 +654,7 @@ impl<M: 'static> RangeSlider<M> {
                 .max((max - min) / 200.0);
             let positions = match pips {
                 Pips::Ends => vec![min, max],
-                _ if !stops.is_empty() => stops.clone(),
+                _ if !cands.is_empty() => cands.clone(),
                 _ => pip_positions(min, max, pstep),
             };
             let (lo, hi) = (
@@ -650,17 +684,17 @@ impl<M: 'static> RangeSlider<M> {
                         .gap(0.5)
                         .child(div().w_px(1.0).h_px(4.0).bg(c));
                     if labeled {
-                        col = col.child(
-                            text(fmt(*v))
-                                .nowrap()
-                                .text_size(sp.text_sm)
-                                .text_color(if on { t::text() } else { t::muted() }),
-                        );
+                        col =
+                            col.child(text(fmt(*v)).nowrap().text_size(small).text_color(if on {
+                                t::text()
+                            } else {
+                                t::muted()
+                            }));
                     }
                     (frac(*v), col)
                 })
                 .collect();
-            root = root.child(anchors("pips", items, 4.0 + 0.5 * SCALE + sp.text_sm * 1.4));
+            root = root.child(anchors("pips", items, 4.0 + 0.5 * SCALE + small * 1.4));
         }
         root
     }
@@ -703,6 +737,28 @@ mod tests {
     }
 
     #[test]
+    fn stops_with_a_step_keep_both() {
+        let c = with_grid(&[0.0, 10.0, 14.0, 29.0, 40.0], 0.0, 40.0, 5.0);
+        assert_eq!(
+            c,
+            [
+                0.0, 5.0, 10.0, 14.0, 15.0, 20.0, 25.0, 29.0, 30.0, 35.0, 40.0
+            ]
+        );
+        let g = Grid {
+            min: 0.0,
+            max: 40.0,
+            step: 5.0,
+            stops: c,
+        };
+        assert_eq!(g.snap(14.2), 14.0);
+        assert_eq!(g.snap(14.8), 15.0);
+        assert_eq!(g.snap(28.0), 29.0, "29 is nearer than 25 or 30");
+        assert_eq!(g.shift(10.0, 1), 14.0, "arrow keys visit the stop too");
+        assert_eq!(g.shift(14.0, 1), 15.0);
+    }
+
+    #[test]
     fn handles_stop_or_push() {
         let v = [20.0, 50.0, 80.0];
         assert_eq!(move_handle(&v, 1, 95.0, false), [20.0, 80.0, 80.0]);
@@ -731,5 +787,76 @@ mod tests {
             RangeValue::new(vec![9.0, 1.0, 5.0]).values(),
             [1.0, 5.0, 9.0]
         );
+    }
+}
+
+// ------------------------------------------------------------- on the built widget
+
+impl<M: 'static> Built<RangeSlider<M>, M> {
+    /// The value range (default 0 ..= 100).
+    pub fn range(self, min: f32, max: f32) -> Self {
+        self.map(|w| w.range(min, max))
+    }
+    /// Values snap to multiples of `step` from `min` (default 1).
+    pub fn step(self, step: f32) -> Self {
+        self.map(|w| w.step(step))
+    }
+    /// What the colored bar covers (default: from the start for one handle, between two).
+    pub fn fill(self, fill: RangeFill) -> Self {
+        self.map(|w| w.fill(fill))
+    }
+    /// Tick marks under the rail.
+    pub fn pips(self, pips: Pips) -> Self {
+        self.map(|w| w.pips(pips))
+    }
+    /// Distance between pips (default: a tenth of the range, at least `step`).
+    pub fn pip_step(self, step: f32) -> Self {
+        self.map(|w| w.pip_step(step))
+    }
+    /// When the value bubble shows.
+    pub fn float(self, f: Float) -> Self {
+        self.map(|w| w.float(f))
+    }
+    /// How values are written in bubbles and pip labels: `|v| format!("{v:.0}%")`.
+    pub fn format(self, f: impl Fn(f32) -> String + 'static) -> Self {
+        self.map(|w| w.format(f))
+    }
+    /// Only these values can be picked; handles snap to the nearest, arrow keys step to the
+    /// next, pips mark them.
+    pub fn stops(self, stops: impl Into<Vec<f32>>) -> Self {
+        self.map(|w| w.stops(stops))
+    }
+    /// Colors of the left, middle and right rail segments.
+    pub fn track_colors(
+        self,
+        left: Option<Color>,
+        center: Option<Color>,
+        right: Option<Color>,
+    ) -> Self {
+        self.map(|w| w.track_colors(left, center, right))
+    }
+    /// Color of the left rail segment.
+    pub fn left_color(self, c: Color) -> Self {
+        self.map(|w| w.left_color(c))
+    }
+    /// Color of the middle rail segment.
+    pub fn center_color(self, c: Color) -> Self {
+        self.map(|w| w.center_color(c))
+    }
+    /// Color of the right rail segment.
+    pub fn right_color(self, c: Color) -> Self {
+        self.map(|w| w.right_color(c))
+    }
+    /// Outline color of the handles (default: the `color` / accent).
+    pub fn handle_color(self, c: Color) -> Self {
+        self.map(|w| w.handle_color(c))
+    }
+    /// A handle that hits its neighbour pushes it along instead of stopping.
+    pub fn pushy(self, on: bool) -> Self {
+        self.map(|w| w.pushy(on))
+    }
+    /// Bar and handle color (default: the theme's accent).
+    pub fn color(self, c: Color) -> Self {
+        self.map(|w| w.color(c))
     }
 }

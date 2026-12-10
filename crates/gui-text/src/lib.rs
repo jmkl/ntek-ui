@@ -5,6 +5,8 @@
 //! Swap for DirectWrite later without touching callers: the contract is `measure` (px size)
 //! and `rasterize` (R8 coverage bitmap of that size).
 
+#![warn(missing_docs)]
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 
@@ -90,11 +92,15 @@ const SS: u32 = 2;
 
 /// Coverage bitmap, one byte per pixel (0 = empty, 255 = full).
 pub struct Bitmap {
+    /// Width in pixels.
     pub width: u32,
+    /// Height in pixels.
     pub height: u32,
+    /// Coverage values, row by row (`width * height` bytes).
     pub alpha: Vec<u8>,
 }
 
+/// Text measuring and rasterizing on top of GDI: fonts, sizes quantized to whole pixels, and measure caches.
 pub struct TextSystem {
     dc: Handle,
     fonts: HashMap<(u32, FontId), Handle>,
@@ -122,6 +128,7 @@ pub fn quantize(size: f32) -> u32 {
 }
 
 impl TextSystem {
+    /// A text system using the default font at scale 1.
     pub fn new() -> Self {
         let dc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
         assert!(!dc.is_null(), "CreateCompatibleDC failed");

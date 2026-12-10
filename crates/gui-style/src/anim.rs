@@ -18,11 +18,16 @@
 
 use gui_core::Color;
 
+/// The curve that maps elapsed time to progress between keyframes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Easing {
+    /// Constant speed.
     Linear,
+    /// Starts slowly, ends fast.
     EaseIn,
+    /// Starts fast, ends slowly.
     EaseOut,
+    /// Slow at both ends (default).
     #[default]
     EaseInOut,
     /// A damped spring that settles over the whole duration. `bounce` 0 is critically damped
@@ -30,6 +35,7 @@ pub enum Easing {
     /// near 1 rings for a long time. The value passes 1.0 while it overshoots, so colors and
     /// opacity are clamped where they are applied.
     Spring {
+        /// 0 = no overshoot; about 0.2 gentle, 0.5 clearly springy (clamped to 0..=0.95 by `Easing::spring`).
         bounce: f32,
     },
 }
@@ -77,6 +83,10 @@ impl Easing {
     }
 }
 
+/// `Animation::stagger` stops adding delay after this many steps.
+pub const STAGGER_MAX: usize = 12;
+
+/// How an animation continues after one run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Repeat {
     /// Play once, then hold the last frame.
@@ -102,33 +112,44 @@ pub enum ExitSpace {
     Collapse,
 }
 
+/// One set of animated values; properties left `None` are not animated.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Keyframe {
+    /// Opacity, 0..=1.
     pub opacity: Option<f32>,
+    /// Background color.
     pub bg: Option<Color>,
+    /// Border color.
     pub border_color: Option<Color>,
+    /// Text color (also tints icons).
     pub text_color: Option<Color>,
+    /// Rotation in degrees, clockwise (icons and images).
     pub rotate: Option<f32>,
     /// shift in px (visual only: hit-testing and layout stay where they were)
     pub dx: Option<f32>,
+    /// vertical shift in px
     pub dy: Option<f32>,
     /// 1.0 = natural size; scales about the element's center (visual only, like `translate`)
     pub scale: Option<f32>,
 }
 
 impl Keyframe {
+    /// Set the opacity, 0..=1.
     pub fn opacity(mut self, v: f32) -> Self {
         self.opacity = Some(v);
         self
     }
+    /// Set the background color.
     pub fn bg(mut self, c: Color) -> Self {
         self.bg = Some(c);
         self
     }
+    /// Set the border color.
     pub fn border_color(mut self, c: Color) -> Self {
         self.border_color = Some(c);
         self
     }
+    /// Set the text color (also tints icons).
     pub fn text_color(mut self, c: Color) -> Self {
         self.text_color = Some(c);
         self
@@ -154,10 +175,14 @@ impl Keyframe {
 /// What an animation says about the element at one moment (`None`: use the style).
 pub type Sample = Keyframe;
 
+/// A keyframe animation: duration, delay, repeat mode, easing and the keyframes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Animation {
+    /// Length of one run, ms (at least 1).
     pub duration_ms: f32,
+    /// Wait before the first run starts, ms.
     pub delay_ms: f32,
+    /// What happens after one run (default `Repeat::Once`).
     pub repeat: Repeat,
     /// applied between each pair of keyframes
     pub easing: Easing,
@@ -166,6 +191,7 @@ pub struct Animation {
 }
 
 impl Animation {
+    /// An animation lasting `duration_ms` (at least 1), no delay, played once, ease-in-out, no keyframes yet.
     pub fn new(duration_ms: f32) -> Self {
         Animation {
             duration_ms: duration_ms.max(1.0),
@@ -175,14 +201,24 @@ impl Animation {
             frames: Vec::new(),
         }
     }
+    /// Wait `ms` (at least 0) before starting.
     pub fn delay(mut self, ms: f32) -> Self {
         self.delay_ms = ms.max(0.0);
         self
     }
+    /// Start `index * step_ms` later, so a row of items arrives one after another. The delay
+    /// stops growing after `STAGGER_MAX` steps, so item 400 of a long list does not wait
+    /// half a minute. For a grid use the position in the row: `.stagger(i % cols, 30.0)`.
+    pub fn stagger(mut self, index: usize, step_ms: f32) -> Self {
+        self.delay_ms += index.min(STAGGER_MAX) as f32 * step_ms.max(0.0);
+        self
+    }
+    /// Set how it continues after one run.
     pub fn repeat(mut self, r: Repeat) -> Self {
         self.repeat = r;
         self
     }
+    /// Set the easing applied between each pair of keyframes.
     pub fn easing(mut self, e: Easing) -> Self {
         self.easing = e;
         self
@@ -194,9 +230,11 @@ impl Animation {
         self.frames.sort_by(|a, b| a.0.total_cmp(&b.0)); // stable: same `at` keeps order
         self
     }
+    /// Set the keyframe at the start (position 0.0).
     pub fn from(self, f: impl FnOnce(Keyframe) -> Keyframe) -> Self {
         self.frame(0.0, f)
     }
+    /// Set the keyframe at the end (position 1.0).
     pub fn to(self, f: impl FnOnce(Keyframe) -> Keyframe) -> Self {
         self.frame(1.0, f)
     }
@@ -217,12 +255,14 @@ impl Animation {
             .from(|k| k.opacity(1.0))
             .to(|k| k.opacity(0.4))
     }
+    /// Fade from transparent to opaque over `ms`.
     pub fn fade_in(ms: f32) -> Self {
         Animation::new(ms)
             .easing(Easing::EaseOut)
             .from(|k| k.opacity(0.0))
             .to(|k| k.opacity(1.0))
     }
+    /// Fade from opaque to transparent over `ms` (use with `Element::exit`).
     pub fn fade_out(ms: f32) -> Self {
         Animation::new(ms)
             .easing(Easing::EaseIn)
@@ -301,21 +341,29 @@ impl Animation {
             ease: Easing,
             lerp: impl Fn(T, T, f32) -> T,
         ) -> Option<T> {
-            let set: Vec<(f32, T)> = frames
-                .iter()
-                .filter_map(|(at, k)| get(k).map(|v| (*at, v)))
-                .collect();
-            let (first, last) = (set.first()?, set.last()?);
-            if p <= first.0 {
-                return Some(first.1);
+            // one pass, no allocation (this runs for every animated node on every frame):
+            // the last keyframe at or before `p`, and the first one after it
+            let mut before: Option<(f32, T)> = None;
+            let mut after: Option<(f32, T)> = None;
+            for (at, k) in frames {
+                if let Some(v) = get(k) {
+                    if *at <= p {
+                        before = Some((*at, v));
+                    } else {
+                        after = Some((*at, v));
+                        break; // sorted by position
+                    }
+                }
             }
-            if p >= last.0 {
-                return Some(last.1);
+            match (before, after) {
+                (Some(a), Some(b)) => {
+                    let local = (p - a.0) / (b.0 - a.0);
+                    Some(lerp(a.1, b.1, ease.apply(local)))
+                }
+                (Some(a), None) => Some(a.1),
+                (None, Some(b)) => Some(b.1),
+                (None, None) => None,
             }
-            let i = set.iter().position(|(at, _)| *at > p)?;
-            let (a, b) = (set[i - 1], set[i]);
-            let local = (p - a.0) / (b.0 - a.0);
-            Some(lerp(a.1, b.1, ease.apply(local)))
         }
         let f = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let c = |a: Color, b: Color, t: f32| a.lerp(b, t);
@@ -364,6 +412,32 @@ mod tests {
             Animation::pop_out(0.5, 50.0).sample(50.0).0.scale,
             Some(0.5)
         );
+    }
+
+    #[test]
+    fn stagger_delays_by_index_and_is_capped() {
+        let a = |i| Animation::new(100.0).stagger(i, 30.0).delay_ms;
+        assert_eq!((a(0), a(3)), (0.0, 90.0));
+        assert_eq!(a(10_000), STAGGER_MAX as f32 * 30.0);
+        assert_eq!(
+            Animation::new(1.0).delay(50.0).stagger(2, 10.0).delay_ms,
+            70.0
+        );
+    }
+
+    #[test]
+    fn keyframes_between_properties_and_before_the_first_are_stable() {
+        let a = Animation::new(100.0)
+            .easing(Easing::Linear)
+            .frame(0.25, |k| k.opacity(0.0))
+            .frame(0.75, |k| k.opacity(1.0));
+        assert_eq!(
+            a.sample(0.0).0.opacity,
+            Some(0.0),
+            "before the first keyframe"
+        );
+        assert_eq!(a.sample(50.0).0.opacity, Some(0.5));
+        assert_eq!(a.sample(100.0).0.opacity, Some(1.0), "after the last");
     }
 
     #[test]

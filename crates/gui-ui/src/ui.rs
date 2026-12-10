@@ -78,6 +78,7 @@ struct Node<M> {
     focus_flag: bool,
     autofocus: bool,
     focus_name: Option<String>,
+    remote: Vec<crate::element::Remote>,
     hotkeys: Vec<gui_core::Hotkey>,
     /// effective: own flag or any ancestor's
     disabled: bool,
@@ -93,6 +94,7 @@ struct Node<M> {
     anim: Option<Animation>,
     anim_name: Option<String>,
     anim_manual: bool,
+    anim_once: bool,
     exit: Option<Animation>,
     exit_space: ExitSpace,
     /// virtualized list / grid: how to make cells, and which ones exist right now
@@ -150,8 +152,12 @@ impl<M> Node<M> {
     fn interactive(&self) -> bool {
         self.handlers.click.is_some()
             || self.capturable()
+            || self.handlers.mouse_enter.is_some()
+            || self.handlers.mouse_leave.is_some()
+            || self.handlers.mouse_move.is_some()
             || self.style.hover.is_some()
             || self.style.active.is_some()
+            || !self.remote.is_empty()
     }
 
     fn focusable(&self) -> bool {
@@ -207,8 +213,7 @@ fn build_tree<M>(
         &mut tree,
         el,
         parent,
-        false,
-        gui_core::FontId::DEFAULT,
+        &crate::widget::WidgetCx::root(),
         seen,
         text,
         pending,
@@ -405,20 +410,54 @@ fn resolve_font(parent: gui_core::FontId, s: &StyleRefinement) -> gui_core::Font
     gui_core::font::resolve(k)
 }
 
+/// What `inh` becomes inside an element with this style: its own font, text size, density and
+/// provided values win over what came down; `disabled` only ever turns on.
+fn cascade(
+    inh: &crate::widget::WidgetCx,
+    s: &StyleRefinement,
+    disabled: bool,
+    provides: &[std::rc::Rc<dyn std::any::Any>],
+) -> crate::widget::WidgetCx {
+    let mut c = inh.clone();
+    c.font = resolve_font(inh.font, s);
+    if s.text_size.is_some() {
+        c.text_size = s.text_size;
+    }
+    if s.text_color.is_some() {
+        c.text_color = s.text_color;
+    }
+    if let Some(d) = s.density {
+        c.density = d;
+    }
+    c.disabled |= disabled;
+    for p in provides {
+        c.push_provided(p.clone());
+    }
+    c
+}
+
 fn build<M>(
     tree: &mut TaffyTree<TextCtx>,
-    el: Element<M>,
+    mut el: Element<M>,
     parent: NodeKey,
-    parent_disabled: bool,
-    parent_font: gui_core::FontId,
+    inh: &crate::widget::WidgetCx,
     seen: &mut Seen,
     text: &mut dyn TextMeasure,
     pending: &mut PendingQueue<M>,
 ) -> Node<M> {
     let key = child_key(parent, &el, seen);
+    // a component is made now, with what its ancestors cascade known; what the caller set on
+    // it is laid over the result (a component may return another one)
+    while let Some(make) = el.component.take() {
+        let own = cascade(inh, &el.style, el.disabled, &el.provides);
+        // widgets that measure text while they are made (text fields) reach it through this
+        let inner = gui_core::scope_text_measure(&mut *text, || make(&own));
+        el = el.merge_over(inner);
+    }
     let tstyle = to_taffy(&el.style);
-    let font = resolve_font(parent_font, &el.style);
-    let disabled = parent_disabled || el.disabled;
+    let cx_here = cascade(inh, &el.style, el.disabled, &el.provides);
+    let font = cx_here.font;
+    let disabled = cx_here.disabled;
     let Element {
         kind,
         style,
@@ -427,6 +466,7 @@ fn build<M>(
         focus_flag,
         autofocus,
         focus_name,
+        remote,
         hotkeys,
         overlays,
         role,
@@ -436,12 +476,17 @@ fn build<M>(
         anim,
         anim_name,
         anim_manual,
+        anim_once,
         auto_layout,
         exit,
         exit_space,
         virt,
         ..
     } = el;
+    let mut style = style;
+    if matches!(kind, Kind::Text(_)) && style.text_size.is_none() {
+        style.text_size = inh.text_size; // inherited from the nearest ancestor that set one
+    }
     for overlay in overlays {
         pending.push_back(Pending {
             anchor: key,
@@ -488,8 +533,7 @@ fn build<M>(
                         tree,
                         c,
                         key,
-                        disabled,
-                        font,
+                        &cx_here,
                         &mut seen_children,
                         &mut *text,
                         pending,
@@ -509,6 +553,7 @@ fn build<M>(
         focus_flag,
         autofocus,
         focus_name,
+        remote,
         hotkeys,
         disabled,
         taffy,
@@ -521,11 +566,13 @@ fn build<M>(
         anim,
         anim_name,
         anim_manual,
+        anim_once,
         exit,
         exit_space,
         virt: virt.map(|spec| VirtNode {
             spec,
             realized: None,
+            cx: cx_here.clone(),
         }),
         content: (0.0, 0.0),
         lines: Vec::new(),
@@ -619,6 +666,8 @@ fn assign_rects<M>(
 struct VirtNode<M> {
     spec: VirtSpec<M>,
     realized: Option<Realized>,
+    /// what the cells inherit
+    cx: crate::widget::WidgetCx,
 }
 
 /// The cells that exist now: indices `first..last`, laid out for these column / width values.
@@ -731,7 +780,12 @@ fn realize_virtual<M>(
     for c in &old {
         free_subtree(tree, c);
     }
-    let (key, disabled, font) = (node.key, node.disabled, node.font);
+    let key = node.key;
+    let cx = node
+        .virt
+        .as_ref()
+        .map(|v| v.cx.clone())
+        .unwrap_or_else(crate::widget::WidgetCx::root);
     let mut built = Vec::with_capacity(hi.saturating_sub(lo));
     for i in lo..hi {
         let (row, col) = (i / geo.cols, i % geo.cols);
@@ -745,8 +799,7 @@ fn realize_virtual<M>(
             tree,
             el,
             key,
-            disabled,
-            font,
+            &cx,
             &mut Seen::new(),
             text,
             &mut PendingQueue::new(),
@@ -777,7 +830,77 @@ struct ScrollState {
 
 /// Logical px per wheel notch.
 const WHEEL_STEP: f32 = 48.0;
+/// Brightness behind glass (0..1) above which `text_on_glass` switches to its light-backdrop
+/// color, and the half width of the band in which it keeps the current choice.
+const AUTO_TEXT_MID: f32 = 0.5;
+const AUTO_TEXT_BAND: f32 = 0.05;
 const SCROLLBAR_W: f32 = 4.0;
+/// A scrollbar thumb while the pointer is on it or drags it.
+const SCROLLBAR_W_HOT: f32 = 8.0;
+/// How far from a scroll container's edge the pointer grabs its scrollbar.
+const BAR_GRAB: f32 = 10.0;
+/// The shortest a thumb gets.
+const BAR_MIN: f32 = 16.0;
+
+/// A scrollbar of one axis (0 horizontal, 1 vertical), in window px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bar {
+    axis: u8,
+    /// where the thumb starts and how long it is, along the axis
+    thumb: (f32, f32),
+    /// where the track starts and how long it is, along the axis
+    track: (f32, f32),
+    /// the largest scroll offset on this axis
+    max: f32,
+}
+
+/// The scrollbars of a scroll container drawn at window position `rect`, scrolled to `s`.
+fn bars<M>(node: &Node<M>, rect: Rect, s: (f32, f32)) -> [Option<Bar>; 2] {
+    let (mx, my) = node.max_scroll();
+    let one = |axis: u8, max: f32, pos: f32, start: f32, len: f32, content: f32| {
+        (max > 0.0).then(|| {
+            let th = (len * len / content).max(BAR_MIN).min(len);
+            Bar {
+                axis,
+                thumb: (start + (pos / max) * (len - th), th),
+                track: (start, len),
+                max,
+            }
+        })
+    };
+    [
+        one(0, mx, s.0, rect.x, rect.w, node.content.0),
+        one(1, my, s.1, rect.y, rect.h, node.content.1),
+    ]
+}
+
+/// A scrollbar being dragged.
+#[derive(Clone, Copy, Debug)]
+struct BarDrag {
+    key: NodeKey,
+    axis: u8,
+    /// pointer distance from the thumb's start, kept while dragging
+    grab: f32,
+}
+
+/// Window rectangle of the last node of `path` (root first) in a layer at `origin`.
+fn window_rect<M>(
+    path: &[&Node<M>],
+    scroll: &HashMap<NodeKey, ScrollState>,
+    origin: Point,
+) -> Option<Rect> {
+    let (node, above) = path.split_last()?;
+    let (sx, sy) = above.iter().fold((0.0, 0.0), |a, n| {
+        let s = scroll_of(scroll, n.key);
+        (a.0 + s.0, a.1 + s.1)
+    });
+    Some(Rect {
+        x: origin.x + node.rect.x - sx,
+        y: origin.y + node.rect.y - sy,
+        w: node.rect.w,
+        h: node.rect.h,
+    })
+}
 
 fn clamp_scroll(v: (f32, f32), max: (f32, f32)) -> (f32, f32) {
     (
@@ -1038,6 +1161,10 @@ fn place(p: Placement, anchor: Rect, s: (f32, f32), win: (f32, f32)) -> Point {
             x: cx((win.0 - s.0) / 2.0),
             y: cy((win.1 - s.1) / 2.0),
         },
+        Placement::Aligned(ax, ay, m) => Point {
+            x: cx(m + (win.0 - s.0 - 2.0 * m) * ax.clamp(0.0, 1.0)),
+            y: cy(m + (win.1 - s.1 - 2.0 * m) * ay.clamp(0.0, 1.0)),
+        },
     }
 }
 
@@ -1066,6 +1193,83 @@ fn bubble<M, R>(path: &[&Node<M>], f: impl Fn(&Node<M>) -> Option<R>) -> Option<
     path.iter()
         .rev()
         .find_map(|n| if n.disabled { None } else { f(n) })
+}
+
+/// `GUI_DEBUG_BOXES` is set (and not `0`): every element gets a coloured outline.
+fn debug_boxes_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GUI_DEBUG_BOXES").is_ok_and(|v| v != "0" && !v.is_empty()))
+}
+
+/// Outline every node, each in a colour of its own (golden-ratio hues), clipped like its container.
+fn debug_walk<M>(
+    n: &Node<M>,
+    origin: Point,
+    off: (f32, f32),
+    scroll: &HashMap<NodeKey, ScrollState>,
+    idx: &mut u32,
+    out: &mut Vec<DrawCmd>,
+) {
+    let r = Rect {
+        x: n.rect.x + origin.x - off.0,
+        y: n.rect.y + origin.y - off.1,
+        w: n.rect.w,
+        h: n.rect.h,
+    };
+    if r.w > 0.0 && r.h > 0.0 {
+        let hue = (*idx as f32 * 0.618_034).fract() * 6.0;
+        let x = 1.0 - (hue % 2.0 - 1.0).abs();
+        let (cr, cg, cb) = match hue as u32 {
+            0 => (1.0, x, 0.0),
+            1 => (x, 1.0, 0.0),
+            2 => (0.0, 1.0, x),
+            3 => (0.0, x, 1.0),
+            4 => (x, 0.0, 1.0),
+            _ => (1.0, 0.0, x),
+        };
+        let c = Color {
+            r: cr,
+            g: cg,
+            b: cb,
+            a: 1.0,
+        };
+        out.push(DrawCmd::Rect {
+            rect: r,
+            color: c.with_alpha(0.06),
+            radius: Corners::ZERO,
+            border_width: 1.0,
+            border_color: c.with_alpha(0.9),
+        });
+    }
+    *idx += 1;
+    let sc = scroll_of(scroll, n.key);
+    let child_off = (off.0 + sc.0, off.1 + sc.1);
+    let clip = n.clips();
+    if clip {
+        out.push(DrawCmd::PushClip(r));
+    }
+    for c in &n.children {
+        debug_walk(c, origin, child_off, scroll, idx, out);
+    }
+    if clip {
+        out.push(DrawCmd::PopClip);
+    }
+}
+
+/// The tag a named element's glass is published under (`backdrop_luma`): FNV-1a of the name.
+pub fn glass_tag(name: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in name.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    h | 1 // never 0 (0 = unnamed)
+}
+
+/// How bright it is behind the glass named `name` (`.name("..")` on the glass element): 0 black
+/// to 1 white, perceptual luma of the picture the glass sits on, as of the last frame drawn.
+/// Use it to choose light or dark text: `backdrop_luma("dock").map_or(true, |l| l < 0.55)`.
+pub fn backdrop_luma(name: &str) -> Option<f32> {
+    gui_core::backdrop_luma_of(glass_tag(name))
 }
 
 thread_local! {
@@ -1103,6 +1307,32 @@ fn collect_rects<M>(
     let off = (off.0 + s.0, off.1 + s.1);
     for c in &n.children {
         collect_rects(c, origin, off, scroll, out);
+    }
+}
+
+/// Rules from `style_of` whose trigger holds right now, by target name.
+fn collect_remote<M>(
+    n: &Node<M>,
+    hover: &HashSet<NodeKey>,
+    active: &HashSet<NodeKey>,
+    focused: Option<NodeKey>,
+    out: &mut HashMap<String, Vec<StyleRefinement>>,
+) {
+    for r in &n.remote {
+        let on = !n.disabled
+            && match r.on {
+                crate::element::Trigger::Hover => hover.contains(&n.key),
+                crate::element::Trigger::Active => active.contains(&n.key),
+                crate::element::Trigger::Focus => focused == Some(n.key),
+            };
+        if on {
+            out.entry(r.target.clone())
+                .or_default()
+                .push(r.style.clone());
+        }
+    }
+    for c in &n.children {
+        collect_remote(c, hover, active, focused, out);
     }
 }
 
@@ -1252,6 +1482,12 @@ struct PaintCx<'a> {
     focused: Option<NodeKey>,
     /// inside the focused node (or it): set while painting its subtree
     in_focus: bool,
+    /// inside a hovered node (or it): set while painting its subtree
+    in_hover: bool,
+    /// styles other nodes lay over themselves, by name (`style_of`), for this frame
+    remote: HashMap<String, Vec<StyleRefinement>>,
+    /// nodes whose `enter_once` animation has played
+    entered: &'a mut HashSet<NodeKey>,
     anims: &'a mut HashMap<NodeKey, NodeAnim>,
     keyframes: &'a mut HashMap<NodeKey, KfState>,
     /// boxes gliding to a new place (`layout_transition`)
@@ -1269,6 +1505,12 @@ struct PaintCx<'a> {
     clip: Option<Rect>,
     seen: &'a mut HashSet<NodeKey>,
     scroll: &'a HashMap<NodeKey, ScrollState>,
+    /// `text_on_glass`: whether each node last chose its dark-backdrop color
+    auto_dark: &'a mut HashMap<NodeKey, bool>,
+    /// the color a `text_on_glass` ancestor chose, for themed text below it
+    auto_color: Option<Color>,
+    /// the scrollbar (node, axis) the pointer is on or drags
+    bar_hot: Option<(NodeKey, u8)>,
     /// sum of ancestors' scroll offsets
     offset: (f32, f32),
     animating: bool,
@@ -1335,14 +1577,22 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         h: node.rect.h,
     };
     let in_focus = cx.in_focus || cx.focused == Some(node.key);
+    let hovered = cx.hover.contains(&node.key);
+    let in_hover = cx.in_hover || hovered;
     let st = StyleState {
-        hover: cx.hover.contains(&node.key),
+        hover: hovered,
+        group_hover: in_hover,
         active: cx.active.contains(&node.key),
         focus: cx.focused == Some(node.key),
         focus_inside: in_focus,
         disabled: node.disabled,
     };
-    let resolved = node.style.resolve(&st);
+    let mut resolved = node.style.resolve(&st);
+    if let Some(rs) = node.focus_name.as_ref().and_then(|n| cx.remote.get(n)) {
+        for r in rs {
+            resolved.refine(r);
+        }
+    }
     let target = Visual::of(&resolved);
     let mut v = match resolved.transition_ms {
         Some(ms) if ms > 0.0 => cx.animate(
@@ -1357,7 +1607,8 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     let mut spin = 0.0;
     let mut shift = (0.0f32, 0.0f32);
     let mut scale = 1.0f32;
-    if let Some(a) = &node.anim {
+    let skip_anim = node.anim_once && cx.entered.contains(&node.key);
+    if let Some(a) = node.anim.as_ref().filter(|_| !skip_anim) {
         let now = cx.now;
         cx.seen.insert(node.key);
         let manual = node.anim_manual;
@@ -1381,6 +1632,12 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
                 slot.pos = e.clamp(0.0, slot.span());
                 slot.since = now;
                 slot.playing = false;
+                if node.anim_once {
+                    if cx.entered.len() >= 8192 {
+                        cx.entered.clear(); // bounded: worst case a few cells replay
+                    }
+                    cx.entered.insert(node.key);
+                }
             }
             if slot.playing {
                 cx.animating = true;
@@ -1432,8 +1689,38 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
 
     let prev_alpha = cx.alpha;
     let prev_text = cx.text_color;
+    let prev_auto = cx.auto_color;
+    if resolved.text_color.is_some() && resolved.text_themed.is_none() {
+        cx.auto_color = None; // an explicit color of its own ends the glass's say below it
+    }
     if resolved.text_color.is_some() || node.anim.is_some() && v.text_color != target.text_color {
         cx.text_color = Some(v.text_color); // icons below pick it up
+    }
+    // text over measured glass: light or dark by the brightness behind it, with hysteresis
+    if let (Some((on_dark, on_light)), Some(g)) = (resolved.text_auto, &resolved.glass) {
+        let tag = if g.tag != 0 {
+            g.tag
+        } else {
+            node.focus_name.as_deref().map_or(0, glass_tag)
+        };
+        let before = cx.auto_dark.get(&node.key).copied();
+        let dark = match (gui_core::backdrop_luma_of(tag), before) {
+            (None, b) => b.unwrap_or(true),
+            (Some(l), Some(true)) => l < AUTO_TEXT_MID + AUTO_TEXT_BAND,
+            (Some(l), Some(false)) => l < AUTO_TEXT_MID - AUTO_TEXT_BAND,
+            (Some(l), None) => l < AUTO_TEXT_MID,
+        };
+        if cx.auto_dark.len() >= 4096 {
+            cx.auto_dark.clear();
+        }
+        cx.auto_dark.insert(node.key, dark);
+        let c = if dark { on_dark } else { on_light };
+        v.text_color = c;
+        cx.text_color = Some(c);
+        cx.auto_color = Some(c);
+    } else if let (Some(k), Some(a)) = (resolved.text_themed, cx.auto_color) {
+        v.text_color = a.mul_alpha(k);
+        cx.text_color = Some(v.text_color);
     }
     let alpha = prev_alpha * v.opacity;
     if alpha <= 0.0 {
@@ -1474,6 +1761,30 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
             color: v.shadow.color.mul_alpha(alpha),
             radius: (v.radius.max() + sp).max(0.0),
             blur: v.shadow.blur,
+        });
+    }
+    if let Some(g) = &resolved.glass
+        && rect.w > 0.0
+        && rect.h > 0.0
+    {
+        let mut look = g.look().sized(rect.w.min(rect.h));
+        if let Some(cap) = g.rim_cap.filter(|c| c.is_finite()) {
+            look.max_bezel = look.max_bezel.min(cap.max(4.0));
+        }
+        cx.out.push(DrawCmd::Glass {
+            rect,
+            radius: v.radius.max().min(rect.w.min(rect.h) / 2.0),
+            look,
+            kind: g.kind,
+            shadow: g.shadow,
+            alpha,
+            desktop: g.desktop,
+            fill: g.fill_window,
+            tag: if g.tag != 0 {
+                g.tag
+            } else {
+                node.focus_name.as_deref().map_or(0, glass_tag)
+            },
         });
     }
     let has_fill = v.gradient.is_some() || v.bg.a > 0.0;
@@ -1544,6 +1855,12 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
 
     if let Kind::Text(s) = &node.kind {
         let size = resolved.text_size.unwrap_or(DEFAULT_TEXT_SIZE);
+        // its own color, else the nearest ancestor's (`.text_color(..)`, `text_on_glass`), else default
+        let text_color = if resolved.text_color.is_some() {
+            v.text_color
+        } else {
+            cx.text_color.unwrap_or(v.text_color)
+        };
         let mut line = |i: usize, t: &str| {
             if !t.is_empty() {
                 cx.out.push(DrawCmd::Text {
@@ -1553,7 +1870,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
                     },
                     text: t.to_string(),
                     size,
-                    color: v.text_color.mul_alpha(alpha),
+                    color: text_color.mul_alpha(alpha),
                     font: node.font,
                 });
             }
@@ -1581,6 +1898,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     let s = scroll_of(cx.scroll, node.key);
     cx.offset = (prev.0 + s.0, prev.1 + s.1);
     let prev_focus = std::mem::replace(&mut cx.in_focus, in_focus);
+    let prev_hover = std::mem::replace(&mut cx.in_hover, in_hover);
     let child_ctx = (
         node.style.direction == Some(Direction::Column),
         node.style.gap.unwrap_or(0.0),
@@ -1591,10 +1909,12 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         paint_node(&node.children[i], cx);
     }
     cx.in_focus = prev_focus;
+    cx.in_hover = prev_hover;
     cx.offset = prev;
     cx.parent = prev_parent;
     if clips {
-        paint_scrollbars(node, rect, s, alpha, cx.out);
+        let hot = cx.bar_hot.filter(|h| h.0 == node.key).map(|h| h.1);
+        paint_scrollbars(node, rect, s, alpha, hot, cx.out);
         cx.out.push(DrawCmd::PopClip);
     }
     cx.clip = prev_clip;
@@ -1636,6 +1956,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     cx.offset = entry_offset;
     cx.alpha = prev_alpha;
     cx.text_color = prev_text;
+    cx.auto_color = prev_auto;
 }
 
 /// A keyframe animation's play state, retained per node.
@@ -1740,6 +2061,7 @@ thread_local! {
 #[derive(Clone, Debug)]
 pub struct AnimHandle(String);
 
+/// The handle for the keyframe animation registered under `name`.
 pub fn animation(name: impl Into<String>) -> AnimHandle {
     AnimHandle(name.into())
 }
@@ -1770,6 +2092,7 @@ impl AnimHandle {
         self.send(AnimCmd::Pause)
     }
 
+    /// Continue a paused animation from where it stopped.
     pub fn resume(&self) {
         self.send(AnimCmd::Resume)
     }
@@ -1938,6 +2261,19 @@ fn scale_cmds(cmds: &mut [DrawCmd], c: Point, k: f32) {
                 pos.y = c.y + (pos.y - c.y) * k;
                 *size *= k;
             }
+            DrawCmd::Glass {
+                rect,
+                radius,
+                shadow,
+                ..
+            } => {
+                sr(rect);
+                *radius *= k;
+                if let Some(s) = shadow {
+                    s.dy *= k;
+                    s.blur *= k;
+                }
+            }
             DrawCmd::PushClip(r) => sr(r),
             DrawCmd::PopClip => {}
         }
@@ -1987,47 +2323,51 @@ fn shade(cmds: &mut [DrawCmd], k: f32, dx: f32, dy: f32) {
                 pos.y += dy;
                 *color = color.mul_alpha(k);
             }
+            DrawCmd::Glass { rect, alpha, .. } => {
+                mv(rect);
+                *alpha *= k;
+            }
             DrawCmd::PushClip(r) => mv(r),
             DrawCmd::PopClip => {}
         }
     }
 }
 
-/// Thin overlay indicators (not draggable yet). `rect` is the node's on-screen rect.
+/// Overlay scrollbars: thin, wider while the pointer is on one or drags it (`hot` is that
+/// axis). `rect` is the node's on-screen rect.
 fn paint_scrollbars<M>(
     node: &Node<M>,
     rect: Rect,
     s: (f32, f32),
     alpha: f32,
+    hot: Option<u8>,
     out: &mut Vec<DrawCmd>,
 ) {
-    let color = Color::WHITE.with_alpha(0.25 * alpha);
-    let (mx, my) = node.max_scroll();
-    let mut bar = |r: Rect| {
+    for bar in bars(node, rect, s).into_iter().flatten() {
+        let is_hot = hot == Some(bar.axis);
+        let w = if is_hot { SCROLLBAR_W_HOT } else { SCROLLBAR_W };
+        let color = Color::WHITE.with_alpha((if is_hot { 0.45 } else { 0.25 }) * alpha);
+        let r = if bar.axis == 1 {
+            Rect {
+                x: rect.x + rect.w - w - 2.0,
+                y: bar.thumb.0,
+                w,
+                h: bar.thumb.1,
+            }
+        } else {
+            Rect {
+                x: bar.thumb.0,
+                y: rect.y + rect.h - w - 2.0,
+                w: bar.thumb.1,
+                h: w,
+            }
+        };
         out.push(DrawCmd::Rect {
             rect: r,
             color,
-            radius: Corners::all(SCROLLBAR_W / 2.0),
+            radius: Corners::all(w / 2.0),
             border_width: 0.0,
             border_color: Color::TRANSPARENT,
-        });
-    };
-    if my > 0.0 {
-        let th = (rect.h * rect.h / node.content.1).max(16.0).min(rect.h);
-        bar(Rect {
-            x: rect.x + rect.w - SCROLLBAR_W - 2.0,
-            y: rect.y + (s.1 / my) * (rect.h - th),
-            w: SCROLLBAR_W,
-            h: th,
-        });
-    }
-    if mx > 0.0 {
-        let tw = (rect.w * rect.w / node.content.0).max(16.0).min(rect.w);
-        bar(Rect {
-            x: rect.x + (s.0 / mx) * (rect.w - tw),
-            y: rect.y + rect.h - SCROLLBAR_W - 2.0,
-            w: tw,
-            h: SCROLLBAR_W,
         });
     }
 }
@@ -2035,8 +2375,13 @@ fn paint_scrollbars<M>(
 /// Result of a paint: the display list, and whether anything is still animating
 /// (the backend should then request another frame).
 pub struct Frame {
+    /// the display list, in paint order
     pub cmds: Vec<DrawCmd>,
+    /// something is still animating: request another frame
     pub animating: bool,
+    /// Nothing is animating, but something (a toast timing out) needs a paint in this many
+    /// milliseconds. Backends with a timer should wait that long instead of redrawing.
+    pub wake_ms: Option<u32>,
 }
 
 /// Owns the app plus framework-side state. Three phases:
@@ -2044,6 +2389,7 @@ pub struct Frame {
 /// * layout (taffy): after build, or when the window size changes
 /// * paint  (display list + transitions): every frame; cheap, never calls `view()`
 pub struct Ui<A: App> {
+    /// the application whose `update` / `view` this drives
     pub app: A,
     scale: f32,
     root: Option<Retained<A::Msg>>,
@@ -2051,13 +2397,24 @@ pub struct Ui<A: App> {
     layout_size: (f32, f32),
     pointer: Option<Point>,
     hover: HashSet<NodeKey>,
+    /// the hovered keys outermost first (event order for enter / leave)
+    hover_order: Vec<NodeKey>,
     active: HashSet<NodeKey>,
     pressed: Option<NodeKey>,
     focused: Option<NodeKey>,
     /// nodes with `autofocus` in the last build: only newcomers take focus
     autofocus_seen: HashSet<NodeKey>,
+    /// `enter_once` animations that have played
+    entered: HashSet<NodeKey>,
+    toasts: crate::toast::Toasts,
     /// element that receives drag/up events until the button is released
     capture: Option<Capture>,
+    /// `text_on_glass` choices, by node
+    auto_dark: HashMap<NodeKey, bool>,
+    /// a scrollbar thumb being dragged
+    bar_drag: Option<BarDrag>,
+    /// the scrollbar (node, axis) under the pointer
+    bar_hot: Option<(NodeKey, u8)>,
     /// top modal overlay (its root key) and where focus goes when it closes
     modal_key: Option<NodeKey>,
     maximized: bool,
@@ -2108,6 +2465,7 @@ impl<A: App> Ui<A> {
         self.scale = scale.max(0.5);
     }
 
+    /// A UI around `app` at scale 1; nothing is built until the first paint or event.
     pub fn new(app: A) -> Self {
         Self {
             app,
@@ -2117,11 +2475,17 @@ impl<A: App> Ui<A> {
             layout_size: (-1.0, -1.0),
             pointer: None,
             hover: HashSet::new(),
+            hover_order: Vec::new(),
             active: HashSet::new(),
             pressed: None,
             focused: None,
             autofocus_seen: HashSet::new(),
+            entered: HashSet::new(),
+            toasts: Default::default(),
             capture: None,
+            bar_drag: None,
+            auto_dark: HashMap::new(),
+            bar_hot: None,
             modal_key: None,
             maximized: false,
             focus_return: None,
@@ -2156,6 +2520,11 @@ impl<A: App> Ui<A> {
             }
             None => false,
         }
+    }
+
+    /// A message from another thread (see `gui_core::proxy`); true if a redraw is needed.
+    pub fn message(&mut self, msg: A::Msg) -> bool {
+        self.dispatch(Some(msg))
     }
 
     /// A web view called `name` reported `event`; returns true if the app wants a redraw.
@@ -2327,7 +2696,7 @@ impl<A: App> Ui<A> {
     /// Recompute the hovered set (interactive nodes under the pointer and their
     /// interactive ancestors). Returns true if it changed.
     fn refresh_hover(&mut self) -> bool {
-        let new: HashSet<NodeKey> = match self.pointer {
+        let order: Vec<NodeKey> = match self.pointer {
             Some(p) => self
                 .hit(p)
                 .path
@@ -2335,14 +2704,59 @@ impl<A: App> Ui<A> {
                 .filter(|n| n.interactive())
                 .map(|n| n.key)
                 .collect(),
-            None => HashSet::new(),
+            None => Vec::new(),
         };
-        if new != self.hover {
-            self.hover = new;
-            true
-        } else {
-            false
+        let new: HashSet<NodeKey> = order.iter().copied().collect();
+        if new == self.hover {
+            self.hover_order = order;
+            return false;
         }
+        let old = std::mem::replace(&mut self.hover, new);
+        let old_order = std::mem::replace(&mut self.hover_order, order);
+        // mouse_leave (innermost first), then mouse_enter (outermost first)
+        let mut msgs = Vec::new();
+        for k in old_order.iter().rev().filter(|k| !self.hover.contains(k)) {
+            if let Some((_, path)) = self.find(*k) {
+                if let Some(n) = path.last().filter(|n| !n.disabled) {
+                    msgs.extend(n.handlers.mouse_leave.as_ref().and_then(|h| h()));
+                }
+            }
+        }
+        for k in self.hover_order.iter().filter(|k| !old.contains(k)) {
+            if let Some((_, path)) = self.find(*k) {
+                if let Some(n) = path.last().filter(|n| !n.disabled) {
+                    msgs.extend(n.handlers.mouse_enter.as_ref().and_then(|h| h()));
+                }
+            }
+        }
+        for m in msgs {
+            self.dispatch(Some(m));
+        }
+        true
+    }
+
+    /// `on_mouse_move`: the deepest hovered element whose handler answers.
+    fn hover_move(&mut self, p: Point) -> bool {
+        let msg = {
+            let hit = self.hit(p);
+            if hit.blocked {
+                None
+            } else {
+                hit.path.iter().enumerate().rev().find_map(|(i, n)| {
+                    let h = n.handlers.mouse_move.as_ref().filter(|_| !n.disabled)?;
+                    let ev = pointer_event(
+                        &hit.path[..=i],
+                        &self.scroll,
+                        hit.origin,
+                        p,
+                        Modifiers::default(),
+                        0,
+                    )?;
+                    h(&ev)
+                })
+            }
+        };
+        self.dispatch(msg)
     }
 
     /// Returns true if a redraw is needed.
@@ -2355,13 +2769,21 @@ impl<A: App> Ui<A> {
         match e {
             Event::MouseMove(p) => {
                 self.pointer = Some(p);
+                if let Some(d) = self.bar_drag {
+                    let along = if d.axis == 1 { p.y } else { p.x };
+                    return self.drag_bar_to(d, along - d.grab);
+                }
+                let hot_changed = self.refresh_bar_hot();
                 let msg = self.captured_msg(p, None, |h| h.pointer_drag.as_ref());
                 let dragged = self.dispatch(msg);
-                self.refresh_hover() || dragged
+                let hover = self.refresh_hover();
+                let moved = self.hover_move(p);
+                hover || dragged || hot_changed || moved
             }
             Event::MouseLeave => {
                 self.pointer = None;
-                self.refresh_hover()
+                let hot = self.bar_hot.take().is_some();
+                self.refresh_hover() || hot
             }
             Event::MouseDown {
                 pos,
@@ -2383,6 +2805,7 @@ impl<A: App> Ui<A> {
             Event::Char(c) => self.char_input(c),
             Event::WindowFocus(focused) => {
                 if !focused {
+                    self.bar_drag = None;
                     self.cancel_capture();
                     self.pressed = None;
                     self.active.clear();
@@ -2390,6 +2813,20 @@ impl<A: App> Ui<A> {
                 true
             }
         }
+    }
+
+    /// Update which scrollbar the pointer is on; true if that changed (a repaint is needed).
+    fn refresh_bar_hot(&mut self) -> bool {
+        let new = self.pointer.and_then(|p| {
+            let hit = self.hit(p);
+            if hit.blocked {
+                return None;
+            }
+            self.bar_in(&hit, p).map(|(k, b)| (k, b.axis))
+        });
+        let changed = new != self.bar_hot;
+        self.bar_hot = new;
+        changed
     }
 
     /// Message from the capturing element's handler chosen by `pick`, if any.
@@ -2432,6 +2869,66 @@ impl<A: App> Ui<A> {
         true
     }
 
+    /// The scrollbar thumb a pointer at `pos` is over (within `BAR_GRAB` of the edge of a scroll
+    /// container on the hit path, deepest first), with its container.
+    fn bar_in(&self, hit: &Hit<'_, A::Msg>, pos: Point) -> Option<(NodeKey, Bar)> {
+        for i in (0..hit.path.len()).rev() {
+            let n = hit.path[i];
+            if n.disabled || !n.scrollable() {
+                continue;
+            }
+            let Some(rect) = window_rect(&hit.path[..=i], &self.scroll, hit.origin) else {
+                continue;
+            };
+            let s = scroll_of(&self.scroll, n.key);
+            for bar in bars(n, rect, s).into_iter().flatten() {
+                // only on the thumb itself: the rest of the edge stays clickable
+                let (along, cross, edge) = if bar.axis == 1 {
+                    (pos.y, pos.x, rect.x + rect.w)
+                } else {
+                    (pos.x, pos.y, rect.y + rect.h)
+                };
+                let over = cross >= edge - BAR_GRAB
+                    && cross < edge
+                    && along >= bar.thumb.0
+                    && along < bar.thumb.0 + bar.thumb.1;
+                if over {
+                    return Some((n.key, bar));
+                }
+            }
+        }
+        None
+    }
+
+    /// Scroll `key` so its thumb starts at `thumb_start` (window px along `axis`), without
+    /// easing: the thumb follows the pointer exactly.
+    fn drag_bar_to(&mut self, d: BarDrag, thumb_start: f32) -> bool {
+        let Some((origin, path)) = self.find(d.key) else {
+            return false;
+        };
+        let (Some(rect), Some(node)) = (window_rect(&path, &self.scroll, origin), path.last())
+        else {
+            return false;
+        };
+        let cur = scroll_of(&self.scroll, d.key);
+        let Some(bar) = bars(node, rect, cur)[d.axis as usize] else {
+            return false;
+        };
+        let room = (bar.track.1 - bar.thumb.1).max(1.0);
+        let off = ((thumb_start - bar.track.0) / room).clamp(0.0, 1.0) * bar.max;
+        let mut new = cur;
+        if d.axis == 1 {
+            new.1 = off;
+        } else {
+            new.0 = off;
+        }
+        let st = self.scroll.entry(d.key).or_default();
+        let changed = st.pos != new || st.target != new;
+        st.pos = new;
+        st.target = new;
+        changed
+    }
+
     fn mouse_down(&mut self, pos: Point, mods: Modifiers, now: Instant) -> bool {
         self.pointer = Some(pos);
         self.capture = None; // a stale capture means we missed a release
@@ -2457,6 +2954,21 @@ impl<A: App> Ui<A> {
             self.pressed = None;
             self.active.clear();
             return self.dispatch(dismiss);
+        }
+        // a scrollbar thumb: drag it, keeping the pointer where it grabbed
+        if let Some((key, bar)) = self.bar_in(&hit, pos) {
+            let along = if bar.axis == 1 { pos.y } else { pos.x };
+            let grab = along - bar.thumb.0;
+            let d = BarDrag {
+                key,
+                axis: bar.axis,
+                grab,
+            };
+            self.bar_drag = Some(d);
+            self.pressed = None;
+            self.active.clear();
+            self.drag_bar_to(d, along - grab);
+            return true;
         }
         let (path, origin) = (&hit.path, hit.origin);
 
@@ -2507,6 +3019,11 @@ impl<A: App> Ui<A> {
 
     fn mouse_up(&mut self, pos: Point, mods: Modifiers) -> bool {
         self.pointer = Some(pos);
+        if self.bar_drag.take().is_some() {
+            self.bar_hot = None;
+            self.refresh_bar_hot();
+            return true;
+        }
         let up = self.captured_msg(pos, Some(mods), |h| h.pointer_up.as_ref());
         self.capture = None;
         let pressed = self.pressed.take();
@@ -2518,7 +3035,7 @@ impl<A: App> Ui<A> {
                 .path
                 .iter()
                 .find(|n| n.key == pk && !n.disabled)
-                .and_then(|n| n.handlers.click.as_ref().map(|h| h()))
+                .and_then(|n| n.handlers.click.as_ref().and_then(|h| h()))
         });
         let a = self.dispatch(up);
         let b = self.dispatch(msg);
@@ -2623,7 +3140,7 @@ impl<A: App> Ui<A> {
                     if n.disabled {
                         return None;
                     }
-                    n.handlers.click.as_ref().map(|h| h())
+                    n.handlers.click.as_ref().and_then(|h| h())
                 });
                 self.dispatch(msg)
             }
@@ -2719,6 +3236,11 @@ impl<A: App> Ui<A> {
                 let m = f();
                 self.dispatch(Some(m));
             }
+            Action::Chain(list) => {
+                for a in list {
+                    self.run_action(a);
+                }
+            }
         }
     }
 
@@ -2749,7 +3271,7 @@ impl<A: App> Ui<A> {
                 return None;
             }
             (
-                n.handlers.click.as_ref().map(|h| h()),
+                n.handlers.click.as_ref().and_then(|h| h()),
                 n.virt
                     .as_ref()
                     .is_some_and(|v| v.spec.on_activate.is_some()),
@@ -3137,6 +3659,12 @@ impl<A: App> Ui<A> {
         let mut relayout = std::mem::take(&mut self.relayout_next);
         let mut rebuilt = false;
 
+        // toasts queued by `update` / dismissed / timed out change the view
+        let (toasts_changed, toast_wake) = self.toasts.update(now, self.pointer);
+        if toasts_changed {
+            self.needs_rebuild = true;
+        }
+
         // `view()` can depend on the window size (responsive layouts)
         if (w, h) != self.layout_size {
             self.needs_rebuild = true;
@@ -3150,6 +3678,7 @@ impl<A: App> Ui<A> {
             // widgets that measure text while building (text fields) reach it through this
             let app = &self.app;
             let el = gui_core::scope_text_measure(&mut *text, || app.view(&vcx));
+            let el = self.toasts.attach(el);
             let r = Retained::build(el, text);
             rebuilt = true;
             self.virt_cursor.clear(); // the app has had its say since the keys moved it
@@ -3286,12 +3815,34 @@ impl<A: App> Ui<A> {
         let mut exit_now: HashMap<NodeKey, ExitCapture> = HashMap::new();
         let mut alive: HashSet<NodeKey> = HashSet::new();
         alive.insert(NodeKey::ROOT);
+        let mut remote = HashMap::new();
+        if let Some(r) = self.root.as_ref() {
+            collect_remote(
+                &r.node,
+                &self.hover,
+                &self.active,
+                self.focused,
+                &mut remote,
+            );
+            for l in &r.overlays {
+                collect_remote(
+                    &l.node,
+                    &self.hover,
+                    &self.active,
+                    self.focused,
+                    &mut remote,
+                );
+            }
+        }
         let mut cx = PaintCx {
             now,
+            remote,
+            entered: &mut self.entered,
             hover: &self.hover,
             active: &self.active,
             focused: self.focused,
             in_focus: false,
+            in_hover: false,
             anims: &mut self.anims,
             keyframes: &mut self.keyframes,
             layout: &mut self.layout_anims,
@@ -3303,9 +3854,12 @@ impl<A: App> Ui<A> {
             clip: None,
             seen: &mut seen,
             scroll: &self.scroll,
+            auto_dark: &mut self.auto_dark,
+            bar_hot: self.bar_drag.map(|d| (d.key, d.axis)).or(self.bar_hot),
             offset: (0.0, 0.0),
             animating: false,
             alpha: 1.0,
+            auto_color: None,
             text_color: None,
             scale: self.scale,
             index: 0,
@@ -3403,6 +3957,23 @@ impl<A: App> Ui<A> {
             self.relayout_next = true;
             animating = true;
         }
+        // GUI_DEBUG_BOXES=1: an outline in its own colour around every element
+        if debug_boxes_on()
+            && let Some(r) = &self.root
+        {
+            let mut idx = 0u32;
+            for i in 0..=r.overlays.len() {
+                let (root, origin) = if i == 0 {
+                    (&r.node, Point { x: 0.0, y: 0.0 })
+                } else {
+                    (
+                        &r.overlays[i - 1].node,
+                        layer_origin(r, &self.scroll, (w, h), i),
+                    )
+                };
+                debug_walk(root, origin, (0.0, 0.0), &self.scroll, &mut idx, &mut out);
+            }
+        }
         self.anims.retain(|k, _| seen.contains(k));
         self.keyframes.retain(|k, _| seen.contains(k));
         self.layout_anims.retain(|k, _| seen.contains(k));
@@ -3410,6 +3981,7 @@ impl<A: App> Ui<A> {
         Frame {
             cmds: out,
             animating,
+            wake_ms: toast_wake,
         }
     }
 }

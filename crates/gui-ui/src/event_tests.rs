@@ -332,6 +332,72 @@ fn local_position_accounts_for_scroll() {
     assert_eq!(h.log(), ["row 2 y 8"]);
 }
 
+// -------------------------------------------------------------- scrollbar drag
+
+/// 100 x 50 box with five 30 px rows: 100 px of scroll, thumb 16.7 px long in a 50 px track.
+fn bar_view(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .w_px(100.0)
+            .h_px(50.0)
+            .flex_col()
+            .overflow_y_scroll()
+            .children((0..5).map(|i| {
+                div()
+                    .id(i)
+                    .w_px(100.0)
+                    .h_px(30.0)
+                    .on_pointer_down(move |e| Some(format!("row {i} y {:.0}", e.local.y)))
+            })),
+    )
+}
+
+#[test]
+fn dragging_the_thumb_scrolls_the_content_and_swallows_the_press() {
+    let mut h = H::new(bar_view);
+    h.down(95.0, 5.0); // on the thumb (x within 10 px of the right edge, y within 0..16.7)
+    assert!(
+        h.log().is_empty(),
+        "a press on a thumb is not a press on the row"
+    );
+    h.mv(95.0, 60.0); // far past the end of the track
+    h.up(95.0, 60.0);
+    h.settle();
+    h.down(10.0, 25.0); // content y = 100 + 25: row 4 starts at 120
+    assert_eq!(h.log(), ["row 4 y 5"]);
+}
+
+#[test]
+fn the_thumb_follows_the_pointer_without_easing() {
+    let mut h = H::new(bar_view);
+    h.down(95.0, 5.0);
+    // half way down the track: (50 - 16.7) / 2 = 16.7 px of thumb travel = 50 px of scroll
+    h.mv(95.0, 5.0 + (50.0 - 50.0 * 50.0 / 150.0) / 2.0);
+    // no h.settle(): a drag lands at once. content y = 50 + 10 = 60 is the start of row 2
+    h.up(10.0, 10.0);
+    h.down(10.0, 10.0);
+    assert_eq!(h.log(), ["row 2 y 0"]);
+}
+
+#[test]
+fn the_rest_of_the_edge_still_clicks_through() {
+    let mut h = H::new(bar_view);
+    h.down(95.0, 40.0); // below the thumb: the row there gets the press (content y = 40)
+    assert_eq!(h.log(), ["row 1 y 10"]);
+}
+
+#[test]
+fn releasing_ends_the_drag() {
+    let mut h = H::new(bar_view);
+    h.down(95.0, 5.0);
+    h.up(95.0, 5.0);
+    assert!(h.ui.bar_drag.is_none());
+    h.mv(95.0, 60.0); // no longer dragging
+    h.settle();
+    h.down(10.0, 10.0);
+    assert_eq!(h.log(), ["row 0 y 10"]);
+}
+
 // ------------------------------------------------------------- multi-click
 
 fn count_view(_: &Probe) -> Element<String> {
@@ -1714,6 +1780,526 @@ fn rect_of_reports_a_named_elements_window_rect() {
     assert!(crate::rect_of("nope").is_none());
 }
 
+fn glass_view(_: &Probe) -> Element<String> {
+    div().w_px(300.0).h_px(200.0).bg(Color::WHITE).child(
+        div()
+            .w_px(120.0)
+            .h_px(60.0)
+            .rounded(4.0)
+            .glass()
+            .name("pane")
+            .child(div().w_px(40.0).h_px(20.0).lens()),
+    )
+}
+
+#[test]
+fn glass_and_lens_make_glass_draw_commands_in_paint_order() {
+    use gui_core::GlassKind;
+    let mut h = H::new(glass_view);
+    let now = h.now();
+    let f = h.ui.paint(300.0, 200.0, &mut Fixed, now);
+    let glass: Vec<_> = f
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Glass {
+                rect,
+                kind,
+                radius,
+                tag,
+                ..
+            } => Some((rect.w, rect.h, *kind, *radius, *tag)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glass.len(), 2);
+    assert_eq!(
+        (glass[0].0, glass[0].1, glass[0].2),
+        (120.0, 60.0, GlassKind::Pane)
+    );
+    assert_eq!(glass[0].3, 16.0, "rounded(4) = 16 px");
+    assert_eq!(glass[0].4, crate::glass_tag("pane"));
+    assert_eq!(
+        glass[1].2,
+        GlassKind::Lens,
+        "the child lens comes after its pane"
+    );
+    assert_eq!(glass[1].4, 0, "unnamed glass is not measured");
+    // what the renderer measures is readable by name
+    gui_core::publish_backdrop_luma(crate::glass_tag("pane"), 0.8);
+    assert_eq!(crate::backdrop_luma("pane"), Some(0.8));
+}
+
+fn auto_text_view(_: &Probe) -> Element<String> {
+    div().w_px(300.0).h_px(200.0).child(
+        div()
+            .w_px(120.0)
+            .h_px(60.0)
+            .glass()
+            .name("auto")
+            .text_on_glass(Color::hex(0xff0000), Color::hex(0x0000ff))
+            .child(text("hello")),
+    )
+}
+
+#[test]
+fn text_on_glass_follows_the_measured_backdrop_with_hysteresis() {
+    let tag = crate::glass_tag("auto");
+    let mut h = H::new(auto_text_view);
+    let color = |h: &mut H| {
+        h.ms += 16;
+        let now = h.now();
+        let f = h.ui.paint(300.0, 200.0, &mut Fixed, now);
+        f.cmds.iter().find_map(|c| match c {
+            DrawCmd::Text { color, .. } => Some(*color),
+            _ => None,
+        })
+    };
+    let (red, blue) = (Color::hex(0xff0000), Color::hex(0x0000ff));
+    gui_core::publish_backdrop_luma(tag, 0.1);
+    assert_eq!(color(&mut h), Some(red), "dark backdrop: the first color");
+    gui_core::publish_backdrop_luma(tag, 0.52);
+    assert_eq!(
+        color(&mut h),
+        Some(red),
+        "inside the band: keeps the choice"
+    );
+    gui_core::publish_backdrop_luma(tag, 0.8);
+    assert_eq!(
+        color(&mut h),
+        Some(blue),
+        "light backdrop: the second color"
+    );
+    gui_core::publish_backdrop_luma(tag, 0.48);
+    assert_eq!(
+        color(&mut h),
+        Some(blue),
+        "inside the band: keeps the choice"
+    );
+    gui_core::publish_backdrop_luma(tag, 0.3);
+    assert_eq!(color(&mut h), Some(red), "dark again");
+}
+
+fn themed_text_view(_: &Probe) -> Element<String> {
+    let theme = Color::hex(0x00ff00);
+    div().w_px(300.0).h_px(200.0).child(
+        div()
+            .w_px(160.0)
+            .h_px(80.0)
+            .glass()
+            .name("themed")
+            .text_on_glass(Color::hex(0xff0000), Color::hex(0x0000ff))
+            .child(text("themed").text_color_themed(theme, 1.0))
+            .child(text("faint").text_color_themed(theme, 0.5))
+            .child(text("own").text_color(Color::hex(0xffffff))),
+    )
+}
+
+#[test]
+fn themed_text_follows_the_glass_but_explicit_color_wins() {
+    gui_core::publish_backdrop_luma(crate::glass_tag("themed"), 0.1);
+    let mut h = H::new(themed_text_view);
+    h.ms += 16;
+    let now = h.now();
+    let f = h.ui.paint(300.0, 200.0, &mut Fixed, now);
+    let colors: Vec<Color> = f
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Text { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(colors.len(), 3);
+    assert_eq!(colors[0], Color::hex(0xff0000), "themed: the glass color");
+    assert_eq!(
+        colors[1],
+        Color::hex(0xff0000).mul_alpha(0.5),
+        "scaled by strength"
+    );
+    assert_eq!(colors[2], Color::hex(0xffffff), "explicit color is kept");
+}
+
+fn grid_panel_view(_: &Probe) -> Element<String> {
+    div().w_px(400.0).h_px(600.0).child(
+        div()
+            .flex_col()
+            .gap(3.0)
+            .w_full()
+            .h_full()
+            .items_center()
+            .justify_between()
+            .child(div().w_full().h_px(30.0))
+            .child(
+                crate::virtual_grid(600, 112.0, 132.0, |_| div().w_px(50.0).h_px(50.0))
+                    .name("g1")
+                    .w_full()
+                    .flex_1()
+                    .cell_gap(8.0, 8.0)
+                    .cell_stretch(true),
+            )
+            .child(div().w_full().h_px(20.0)),
+    )
+}
+
+#[test]
+fn a_flex_1_grid_in_a_column_fills_the_free_height() {
+    let mut h = H::new(grid_panel_view);
+    let now = h.now();
+    h.ui.paint(400.0, 600.0, &mut Fixed, now);
+    let now = h.now();
+    h.ui.paint(400.0, 600.0, &mut Fixed, now);
+    let r = crate::rect_of("g1").expect("measured");
+    assert!(r.h > 500.0, "grid height {}", r.h);
+}
+
+fn group_hover_view(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .w_px(100.0)
+            .h_px(100.0)
+            .on_click("card".to_string())
+            .child(
+                div()
+                    .w_px(20.0)
+                    .h_px(20.0)
+                    .bg(red())
+                    .opacity(0.0)
+                    .group_hover(|s| s.opacity(1.0)),
+            ),
+    )
+}
+
+#[test]
+fn group_hover_shows_a_child_while_the_parent_is_hovered() {
+    let mut h = H::new(group_hover_view);
+    let visible = |h: &mut H| red_rects(&cmds_of(h)).iter().any(|r| r.2 > 0.5);
+    assert!(!visible(&mut h), "hidden before hover");
+    h.mv(90.0, 90.0); // on the card, away from the child
+    assert!(visible(&mut h), "shown while the card is hovered");
+    h.mv(150.0, 150.0);
+    assert!(!visible(&mut h), "hidden again after the pointer leaves");
+    h.key(Key::Tab); // keyboard focus on the card does not reveal it
+    assert!(!visible(&mut h), "keyboard focus does not trigger it");
+}
+
+fn remote_style_view(_: &Probe) -> Element<String> {
+    root().child(
+        div().name("card").w_px(100.0).h_px(100.0).child(
+            div()
+                .w_px(20.0)
+                .h_px(20.0)
+                .hover_of("card", |s| s.bg(red())),
+        ),
+    )
+}
+
+#[test]
+fn a_child_can_style_a_named_ancestor_while_it_is_hovered() {
+    let mut h = H::new(remote_style_view);
+    let tall = |h: &mut H| red_rects(&cmds_of(h)).iter().any(|r| r.1 == 100.0);
+    assert!(!tall(&mut h), "plain card before hover");
+    h.mv(10.0, 10.0); // over the child
+    assert!(tall(&mut h), "card turns red while the child is hovered");
+    h.mv(90.0, 90.0); // on the card, off the child
+    assert!(
+        !tall(&mut h),
+        "and back when the pointer moves off the child"
+    );
+}
+
+#[test]
+fn a_chain_runs_its_actions_in_order() {
+    fn keys() -> Keymap<String> {
+        Keymap::new()
+            .bind("/", Action::focus("search"))
+            .bind_typing(
+                "down",
+                Action::chain([Action::Blur, Action::msg("after-blur".to_string())]),
+            )
+    }
+    let mut h = H::with_keys(typing_view, keys);
+    h.key(Key::Char('/'));
+    assert!(h.ui.focused.is_some());
+    h.key(Key::Down);
+    assert!(h.ui.focused.is_none(), "the field lost focus");
+    assert_eq!(h.log(), ["after-blur"]);
+}
+
+#[test]
+fn an_invalid_hotkey_is_skipped_not_a_panic() {
+    fn keys() -> Keymap<String> {
+        Keymap::new()
+            .bind("ctrl+nonsense", Action::msg("never".to_string()))
+            .bind("alt+right", Action::msg("next".to_string()))
+    }
+    fn view(_: &Probe) -> Element<String> {
+        root().child(
+            div()
+                .w_px(50.0)
+                .h_px(20.0)
+                .hotkey("bogus+key+")
+                .on_click("x".to_string()),
+        )
+    }
+    let mut h = H::with_keys(view, keys);
+    h.key_mods(Key::Right, alt());
+    assert_eq!(h.log(), ["next"]);
+}
+
+// ---------------------------------------------------------------- components / cascade
+
+fn probe_w(name: &'static str) -> Element<String> {
+    // a widget whose width reports what it inherited: density*100 + text size
+    crate::component(move |cx| {
+        div()
+            .w_px(cx.density() as f32 * 100.0 + cx.text_size().unwrap_or(0.0) + 300.0)
+            .h_px(10.0)
+            .name(name)
+    })
+}
+
+fn cascade_view(_: &Probe) -> Element<String> {
+    root().density(1).text_size(20.0).child(probe_w("a")).child(
+        div()
+            .density(-1)
+            .child(probe_w("b"))
+            .child(probe_w("c").density(2).text_size(7.0)),
+    )
+}
+
+#[test]
+fn a_component_sees_what_its_ancestors_cascade_and_the_nearest_one_wins() {
+    let h = H::new(cascade_view);
+    let w = |n: &str| crate::rect_of(n).map(|r| r.w);
+    assert_eq!(
+        w("a"),
+        Some(300.0 + 100.0 + 20.0),
+        "root's density and text size"
+    );
+    assert_eq!(
+        w("b"),
+        Some(300.0 - 100.0 + 20.0),
+        "a nearer density wins, text size still inherited"
+    );
+    assert_eq!(
+        w("c"),
+        Some(300.0 + 200.0 + 7.0),
+        "the widget's own values win"
+    );
+    drop(h);
+}
+
+#[test]
+fn what_the_caller_sets_on_a_component_wins_and_provided_values_reach_it() {
+    fn view(_: &Probe) -> Element<String> {
+        root().provide(5u32).child(
+            div().provide(9u32).child(
+                crate::component(|cx| {
+                    let n = *cx.get::<u32>().expect("provided");
+                    div().w_px(n as f32).h_px(10.0).bg(red())
+                })
+                .h_px(33.0) // the caller's size wins over the widget's
+                .name("p"),
+            ),
+        )
+    }
+    let _h = H::new(view);
+    let r = crate::rect_of("p").expect("named by the caller");
+    assert_eq!((r.w, r.h), (9.0, 33.0), "nearest provider, caller's height");
+}
+
+#[test]
+fn a_component_keeps_its_clickability_and_identity_across_rebuilds() {
+    fn view(_: &Probe) -> Element<String> {
+        root().child(crate::component(|_| div().w_px(40.0).h_px(20.0)).on_click("hit".to_string()))
+    }
+    let mut h = H::new(view);
+    h.click(10.0, 10.0);
+    h.ui.invalidate();
+    h.frame();
+    h.click(10.0, 10.0);
+    assert_eq!(h.log(), ["hit", "hit"]);
+}
+
+// ---------------------------------------------------------------- toasts
+
+fn toast_page(_: &Probe) -> Element<String> {
+    root().child(div().w_px(50.0).h_px(20.0))
+}
+
+fn paint_at(h: &mut H, ms: u64) -> Frame {
+    h.ms = ms;
+    let now = h.now();
+    h.ui.paint(800.0, 600.0, &mut Fixed, now)
+}
+
+#[test]
+fn a_toast_appears_bottom_right_and_times_out() {
+    let mut h = H::new(toast_page);
+    crate::toast(crate::Toast::new("Saved").duration(1000.0));
+    paint_at(&mut h, 0);
+    paint_at(&mut h, 16); // laid out
+    let r = crate::rect_of("__toast1").expect("toast is on screen");
+    assert!(
+        r.x + r.w > 780.0 && r.y + r.h > 570.0,
+        "bottom-right: {r:?}"
+    );
+    // idle but timed: the backend is told when to come back, not asked for frames
+    let f = paint_at(&mut h, 600);
+    assert!(
+        f.wake_ms.is_some_and(|ms| ms <= 400),
+        "wake {:?}",
+        f.wake_ms
+    );
+    paint_at(&mut h, 1100); // out of time: view rebuilt without it
+    paint_at(&mut h, 3000); // exit animation and the grace period are over
+    paint_at(&mut h, 3016);
+    assert!(crate::rect_of("__toast1").is_none());
+}
+
+#[test]
+fn a_keyed_toast_is_replaced_in_place_and_can_be_dismissed() {
+    let mut h = H::new(toast_page);
+    crate::toast(crate::Toast::new("Saving 1/3").key("save").sticky());
+    paint_at(&mut h, 0);
+    crate::toast(crate::Toast::new("Saving 2/3").key("save").sticky());
+    paint_at(&mut h, 16);
+    paint_at(&mut h, 32);
+    assert!(crate::rect_of("__toast1").is_some());
+    assert!(crate::rect_of("__toast2").is_none(), "no second toast");
+    crate::dismiss_toast("save");
+    paint_at(&mut h, 48);
+    paint_at(&mut h, 3000);
+    paint_at(&mut h, 3016);
+    assert!(crate::rect_of("__toast1").is_none());
+}
+
+#[test]
+fn the_toast_timer_pauses_while_the_pointer_is_over_the_stack() {
+    let mut h = H::new(toast_page);
+    crate::toast(crate::Toast::new("hover me").duration(500.0));
+    paint_at(&mut h, 0);
+    paint_at(&mut h, 16);
+    let r = crate::rect_of("__toast1").unwrap();
+    h.ms = 100;
+    let now = h.now();
+    h.ui.event_at(
+        Event::MouseMove(Point {
+            x: r.x + 10.0,
+            y: r.y + 10.0,
+        }),
+        now,
+    );
+    paint_at(&mut h, 120);
+    let f = paint_at(&mut h, 2000); // way past 500 ms, but held
+    assert!(
+        crate::rect_of("__toast1").is_some(),
+        "still there while hovered"
+    );
+    assert_eq!(f.wake_ms, None, "no timer runs while paused");
+}
+
+#[test]
+fn clicking_a_toast_dismisses_it_and_its_action_sends_the_message() {
+    let mut h = H::new(toast_page);
+    crate::toast(
+        crate::Toast::new("Deleted")
+            .action("Undo", "undo".to_string())
+            .sticky(),
+    );
+    crate::toast(crate::Toast::new("Plain").sticky());
+    paint_at(&mut h, 0);
+    paint_at(&mut h, 400);
+    let plain = crate::rect_of("__toast2").unwrap();
+    let c = Point {
+        x: plain.x + 20.0,
+        y: plain.y + plain.h / 2.0,
+    };
+    h.ms = 410;
+    let now = h.now();
+    h.ui.event_at(
+        Event::MouseDown {
+            pos: c,
+            button: MouseButton::Left,
+            mods: NO_MODS,
+        },
+        now,
+    );
+    h.ui.event_at(
+        Event::MouseUp {
+            pos: c,
+            button: MouseButton::Left,
+            mods: NO_MODS,
+        },
+        now,
+    );
+    paint_at(&mut h, 420);
+    paint_at(&mut h, 3000);
+    paint_at(&mut h, 3016);
+    assert!(
+        crate::rect_of("__toast2").is_none(),
+        "clicked toast is gone"
+    );
+    // the other one has an action button on its right edge
+    let first = crate::rect_of("__toast1").expect("still shown");
+    let p = Point {
+        x: first.x + first.w - 30.0,
+        y: first.y + first.h / 2.0,
+    };
+    h.ms = 3100;
+    let now = h.now();
+    h.ui.event_at(
+        Event::MouseDown {
+            pos: p,
+            button: MouseButton::Left,
+            mods: NO_MODS,
+        },
+        now,
+    );
+    h.ui.event_at(
+        Event::MouseUp {
+            pos: p,
+            button: MouseButton::Left,
+            mods: NO_MODS,
+        },
+        now,
+    );
+    assert_eq!(h.log(), ["undo"]);
+}
+
+#[test]
+fn enter_once_plays_the_first_time_only() {
+    fn view(p: &Probe) -> Element<String> {
+        let shown = p.log.len() % 2 == 0;
+        root().child(if shown {
+            div()
+                .id("cell")
+                .w_px(40.0)
+                .h_px(40.0)
+                .bg(red())
+                .enter_once(Animation::fade_in(100.0).easing(gui_style::Easing::Linear))
+        } else {
+            div().w_px(1.0).h_px(1.0)
+        })
+    }
+    let mut h = H::new(view);
+    let faded = |h: &mut H| red_rects(&cmds_of(h)).iter().any(|r| r.2 < 0.99);
+    h.ms += 50;
+    assert!(faded(&mut h), "fades in the first time");
+    h.ms += 500;
+    h.frame();
+    assert!(!faded(&mut h), "settled");
+    h.ui.app.update("gone".into());
+    h.ui.invalidate();
+    h.frame();
+    h.ui.app.update("back".into());
+    h.ui.invalidate();
+    h.ms += 16;
+    h.frame();
+    assert!(!faded(&mut h), "no replay when it comes back");
+}
+
 // ---------------------------------------------------------------- virtual lists / grids
 
 thread_local! {
@@ -2143,5 +2729,94 @@ fn enter_through_the_keymap_activates_the_cursor_cell() {
         h.log().iter().any(|l| l.starts_with("go:")),
         "{:?}",
         h.log()
+    );
+}
+
+#[test]
+fn text_takes_the_color_of_the_nearest_ancestor_that_set_one() {
+    fn v(_: &Probe) -> Element<String> {
+        div()
+            .w_px(100.0)
+            .h_px(50.0)
+            .text_color(Color::hex(0xff0000))
+            .child(text("x"))
+    }
+    let mut h = H::new(v);
+    let now = h.now();
+    let f = h.ui.paint(100.0, 50.0, &mut Fixed, now);
+    let c = f.cmds.iter().find_map(|c| match c {
+        DrawCmd::Text { color, .. } => Some(*color),
+        _ => None,
+    });
+    assert_eq!(c, Some(Color::hex(0xff0000)));
+}
+
+#[test]
+fn a_text_color_of_its_own_beats_the_inherited_one() {
+    fn v(_: &Probe) -> Element<String> {
+        div()
+            .w_px(100.0)
+            .h_px(50.0)
+            .text_color(Color::hex(0xff0000))
+            .child(div().text_color(Color::hex(0x00ff00)).child(text("a")))
+            .child(text("b").text_color(Color::hex(0x0000ff)))
+    }
+    let mut h = H::new(v);
+    let now = h.now();
+    let f = h.ui.paint(100.0, 50.0, &mut Fixed, now);
+    let colors: Vec<_> = f
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            DrawCmd::Text { text, color, .. } => Some((text.clone(), *color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        colors,
+        [
+            ("a".to_string(), Color::hex(0x00ff00)),
+            ("b".to_string(), Color::hex(0x0000ff))
+        ]
+    );
+}
+
+fn hover_view(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .w_px(100.0)
+            .h_px(40.0)
+            .on_mouse_enter("enter parent".to_string())
+            .on_mouse_leave("leave parent".to_string())
+            .child(
+                div()
+                    .w_px(50.0)
+                    .h_px(40.0)
+                    .on_mouse_enter("enter a".to_string())
+                    .on_mouse_leave("leave a".to_string())
+                    .on_mouse_move(|e| Some(format!("move a {:.0}", e.local.x))),
+            )
+            .child(div().w_px(50.0).h_px(40.0).on_mouse_enter("enter b".to_string())),
+    )
+}
+
+#[test]
+fn mouse_enter_and_leave_follow_the_hovered_path() {
+    let mut h = H::new(hover_view);
+    h.mv(10.0, 10.0);
+    h.mv(20.0, 10.0);
+    h.mv(70.0, 10.0); // a sibling: the parent stays entered
+    h.mv(300.0, 10.0);
+    assert_eq!(
+        h.log(),
+        [
+            "enter parent",
+            "enter a",
+            "move a 10",
+            "move a 20",
+            "leave a",
+            "enter b",
+            "leave parent"
+        ]
     );
 }

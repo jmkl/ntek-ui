@@ -37,42 +37,67 @@ pub trait WindowControl {
     fn size(&self) -> (f32, f32) {
         (0.0, 0.0)
     }
+    /// Resize the client area, logical px.
     fn set_size(&self, _w: f32, _h: f32) {}
     /// top-left of the window frame on the virtual screen, logical px
     fn position(&self) -> (f32, f32) {
         (0.0, 0.0)
     }
+    /// Move the window frame to `_x`, `_y` on the virtual screen, logical px.
     fn set_position(&self, _x: f32, _y: f32) {}
+    /// Center on the monitor the window is on.
     fn center(&self) {}
+    /// Keep the window above all non-topmost windows (or stop doing so).
     fn set_topmost(&self, _on: bool) {}
+    /// Whether the window is topmost.
     fn is_topmost(&self) -> bool {
         false
     }
+    /// Set the title bar / taskbar text.
     fn set_title(&self, _title: &str) {}
     /// the system drop shadow of a frameless window
     fn set_undecorated_shadow(&self, _on: bool) {}
+    /// Whether the system shadow is on.
     fn has_undecorated_shadow(&self) -> bool {
         false
     }
+    /// Minimize to the taskbar.
     fn minimize(&self) {}
+    /// Maximize the window.
     fn maximize(&self) {}
+    /// Restore from minimized or maximized.
     fn restore(&self) {}
+    /// Close like the X button.
     fn close(&self) {}
     /// Really exit, even when `set_close_hides` is on.
     fn quit(&self) {}
+    /// Show or hide the window (it stays alive).
     fn set_visible(&self, _on: bool) {}
+    /// Whether the window is visible.
     fn is_visible(&self) -> bool {
         true
     }
+    /// Make the X button / `close` hide the window instead of ending the app.
     fn set_close_hides(&self, _on: bool) {}
+    /// Whether the window is maximized.
     fn is_maximized(&self) -> bool {
         false
     }
+    /// Switch the backdrop material; `false` if that isn't possible.
     fn set_backdrop(&self, _b: Backdrop) -> bool {
         false
     }
+    /// The active backdrop material.
     fn backdrop(&self) -> Backdrop {
         Backdrop::Opaque
+    }
+    /// Glass over the desktop: capture what is behind the window and hand it to `Glass::desktop()` elements.
+    fn set_desktop_glass(&self, _on: bool) -> bool {
+        false
+    }
+    /// Whether glass over the desktop is on.
+    fn desktop_glass(&self) -> bool {
+        false
     }
     /// Dark title bar / dark backdrop material.
     fn set_dark_mode(&self, _on: bool) {}
@@ -83,6 +108,7 @@ thread_local! {
     static TRANSLUCENT: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Install the backend's window control.
 pub fn set_window_control(c: Box<dyn WindowControl>) {
     WINDOW.with(|w| *w.borrow_mut() = Some(c));
 }
@@ -93,6 +119,7 @@ pub fn set_translucent(on: bool) {
     TRANSLUCENT.with(|t| t.set(on));
 }
 
+/// Whether a non-opaque backdrop is active.
 pub fn translucent() -> bool {
     TRANSLUCENT.with(|t| t.get())
 }
@@ -101,6 +128,7 @@ pub fn translucent() -> bool {
 #[derive(Clone, Copy, Debug)]
 pub struct Window;
 
+/// The handle to the application window.
 pub fn window() -> Window {
     Window
 }
@@ -113,6 +141,7 @@ fn with<R>(default: R, f: impl FnOnce(&dyn WindowControl) -> R) -> R {
 }
 
 impl Window {
+    /// Client area size `(w, h)`, logical px; `(0, 0)` without a window.
     pub fn size(&self) -> (f32, f32) {
         with((0.0, 0.0), |w| w.size())
     }
@@ -120,9 +149,11 @@ impl Window {
     pub fn set_size(&self, w: f32, h: f32) {
         with((), |c| c.set_size(w, h))
     }
+    /// Top-left of the window frame on the virtual screen, logical px.
     pub fn position(&self) -> (f32, f32) {
         with((0.0, 0.0), |w| w.position())
     }
+    /// Move the window frame to `x`, `y` on the virtual screen, logical px.
     pub fn set_position(&self, x: f32, y: f32) {
         with((), |c| c.set_position(x, y))
     }
@@ -134,6 +165,7 @@ impl Window {
     pub fn set_topmost(&self, on: bool) {
         with((), |c| c.set_topmost(on))
     }
+    /// Whether the window is topmost.
     pub fn is_topmost(&self) -> bool {
         with(false, |w| w.is_topmost())
     }
@@ -143,18 +175,23 @@ impl Window {
     pub fn set_undecorated_shadow(&self, on: bool) {
         with((), |c| c.set_undecorated_shadow(on))
     }
+    /// Whether the frameless-window shadow is on.
     pub fn has_undecorated_shadow(&self) -> bool {
         with(false, |w| w.has_undecorated_shadow())
     }
+    /// Set the window title.
     pub fn set_title(&self, title: &str) {
         with((), |c| c.set_title(title))
     }
+    /// Minimize to the taskbar.
     pub fn minimize(&self) {
         with((), |c| c.minimize())
     }
+    /// Maximize the window.
     pub fn maximize(&self) {
         with((), |c| c.maximize())
     }
+    /// Restore from minimized or maximized.
     pub fn restore(&self) {
         with((), |c| c.restore())
     }
@@ -171,6 +208,7 @@ impl Window {
     pub fn set_visible(&self, on: bool) {
         with((), |c| c.set_visible(on))
     }
+    /// Whether the window is visible.
     pub fn is_visible(&self) -> bool {
         with(true, |w| w.is_visible())
     }
@@ -179,6 +217,7 @@ impl Window {
     pub fn set_close_hides(&self, on: bool) {
         with((), |c| c.set_close_hides(on))
     }
+    /// Whether the window is maximized.
     pub fn is_maximized(&self) -> bool {
         with(false, |w| w.is_maximized())
     }
@@ -186,13 +225,25 @@ impl Window {
     pub fn set_backdrop(&self, b: Backdrop) -> bool {
         with(false, |c| c.set_backdrop(b))
     }
+    /// The active backdrop material.
     pub fn backdrop(&self) -> Backdrop {
         with(Backdrop::Opaque, |w| w.backdrop())
+    }
+    /// Turn glass over the desktop on or off (the window must have been created `transparent`, or with
+    /// `desktop_glass`). The window is then left out of screen captures (screenshots, recordings), as it has to
+    /// be for the glass not to see itself. False if it can't be done.
+    pub fn set_desktop_glass(&self, on: bool) -> bool {
+        with(false, |c| c.set_desktop_glass(on))
+    }
+    /// Whether glass over the desktop is on.
+    pub fn desktop_glass(&self) -> bool {
+        with(false, |w| w.desktop_glass())
     }
     /// A non-opaque backdrop is showing: leave your root background transparent.
     pub fn is_translucent(&self) -> bool {
         translucent()
     }
+    /// Use the dark title bar and dark backdrop material (`true`) or the light ones.
     pub fn set_dark_mode(&self, on: bool) {
         with((), |c| c.set_dark_mode(on))
     }

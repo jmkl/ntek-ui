@@ -1,0 +1,77 @@
+# Styling
+
+Every element and every widget takes the `Styled` methods, so there is one way to style
+anything:
+
+```rust
+div().p(4.0).rounded(2.0).bg(t::surface()).border(1.0).border_color(t::border())
+```
+
+## States
+
+```rust
+div()
+    .bg(t::surface())
+    .hover(|s| s.bg(t::surface_hi()))
+    .active(|s| s.bg(t::surface_deep()))
+    .focus(|s| s.border(2.0).border_color(t::focus()))
+    .transition(120.0)                      // ms: state changes ease instead of jumping
+```
+
+## Styling from the other side
+
+* `.group_hover(|s| ..)` applies while the pointer is over **this element or any ancestor**:
+  a hovered card shows its buttons. Pair it with a base `.opacity(0.0)` and `.transition(..)`.
+* `.hover_of("card", |s| ..)`, `.active_of(..)` and `.focus_of(..)` are set on a *child* and
+  style the element named `"card"` (a parent, a sibling, a distant panel) while the child is
+  hovered, pressed or focused. `.style_of(target, Trigger::.., f)` is the general form.
+  Visual properties only (colors, border, opacity, shadow, glass); layout does not change.
+
+```rust
+div().name("card").transition(140.0)
+    .child(icon_button(icon, Msg::Edit)
+        .hover_of("card", |s| s.bg(t::accent().with_alpha(0.2))))
+```
+
+### Showing something on hover, hiding it when the pointer leaves the parent
+
+Three tools, from simplest:
+
+1. `.group_hover(..)` on the revealed child: visible while the pointer is anywhere in the
+   parent (the parent is the group). Base `.opacity(0.0)`, group style `.opacity(1.0)`.
+2. `.hover_of("target", ..)` on a **sibling**: the sibling's hover styles another named
+   element. Put it on the parent too and the target stays visible while the pointer is
+   anywhere inside the parent:
+
+   ```rust
+   div().name("row").child(
+       div().child(text("Hover me").hover_of("tools", |s| s.opacity(1.0)))   // sibling
+            .child(div().name("tools").opacity(0.0).transition(120.0))      // revealed
+   )
+   .hover_of("tools", |s| s.opacity(1.0))   // stays while inside the parent
+   ```
+3. Events, when the app needs to know: `on_mouse_enter(msg)` on the sibling sets a flag and
+   `on_mouse_leave(msg)` on the **parent** clears it (see below), so the revealed element can
+   even be built conditionally.
+
+## Mouse events on every element
+
+Any `div()` or widget takes: `on_mouse_enter(msg)` / `on_mouse_enter_with(f)`,
+`on_mouse_leave(msg)` / `on_mouse_leave_with(f)` and `on_mouse_move(|e| Some(msg))`
+(`e.local` relative to the element). Enter and leave behave like DOM `mouseenter` /
+`mouseleave`: they fire once for an element and its whole subtree, not when moving between its
+children, leave comes innermost first, enter outermost first, and leaving the window sends
+leave. `on_mouse_move` goes to the deepest hovered element that answers `Some`. The existing
+`on_click`, `on_pointer_down/drag/up/cancel` and `on_wheel` complete the set. Disabled
+elements get none.
+
+## Classes
+
+`theme::define_class("chip", || StyleRefinement::default()..)` registers a reusable style that
+is re-evaluated against the active theme every time it is used:
+`element.apply(&theme::class("chip"))`.
+
+## Colors
+
+Use theme accessors (`t::accent()`, `t::text()`, `t::muted()`, ...) rather than literals so
+that switching themes recolors everything.

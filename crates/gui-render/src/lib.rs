@@ -2,12 +2,17 @@
 //! textures, scissor clipping.
 //! This file is the only place that touches wgpu 30 API shapes.
 
+#![warn(missing_docs)]
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::num::NonZeroIsize;
 use std::ops::Range;
 
-use gui_core::{Color, DrawCmd, Rect};
+mod glass;
+
+use glass::{GlassGpu, GlassU};
+use gui_core::{Color, DrawCmd, GlassKind, Rect};
 use gui_text::{TextSystem, quantize};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 
@@ -78,6 +83,10 @@ type TextKey = (String, u32, gui_core::FontId);
 
 enum Kind {
     Quads,
+    /// copy what is drawn so far into the glass backdrop (index: the group of glass pieces it serves)
+    Capture(usize),
+    /// glass draw number i
+    Glass(usize, GlassKind, bool),
     Text(TextKey),
     Image(u64),
 }
@@ -180,6 +189,14 @@ pub struct Gpu {
     bind_group: wgpu::BindGroup,
     inst_buf: wgpu::Buffer,
     inst_cap: usize,
+    glass: GlassGpu,
+    /// the surface can be copied from (needed to capture the backdrop); else glass falls back to a tinted box
+    glass_ok: bool,
+    /// the newest picture of the desktop behind the window, not yet uploaded: BGRA, w, h
+    desktop_pending: Option<(Vec<u8>, u32, u32)>,
+    /// size of the desktop snapshot (pending or uploaded), and where the window's top left is in it (device px)
+    desktop_size: Option<(u32, u32)>,
+    desktop_origin: (f32, f32),
 }
 
 /// Re-exported so backends don't need their own raw-window-handle dependency.
@@ -292,6 +309,10 @@ impl Gpu {
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or_else(|| GpuError("surface not supported by the adapter".into()))?;
         config.format = format;
+        let glass_ok = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+        if glass_ok {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         config.present_mode = wgpu::PresentMode::Fifo;
         config.alpha_mode = alpha_mode;
         surface.configure(&device, &config);
@@ -390,6 +411,7 @@ impl Gpu {
         let inst_cap = 1024;
         let inst_buf = make_inst_buf(&device, inst_cap);
 
+        let glass = GlassGpu::new(&device, format);
         Ok(Self {
             instance,
             display,
@@ -413,6 +435,11 @@ impl Gpu {
             bind_group,
             inst_buf,
             inst_cap,
+            glass,
+            glass_ok,
+            desktop_pending: None,
+            desktop_size: None,
+            desktop_origin: (0.0, 0.0),
         })
     }
 
@@ -542,6 +569,57 @@ impl Gpu {
         Some((w, h))
     }
 
+    /// Read the copied frame back and write it as a PNG (blocks until the GPU is done).
+    fn save_screenshot(
+        &self,
+        path: &std::path::Path,
+        buf: &wgpu::Buffer,
+        bpr: u32,
+        w: u32,
+        h: u32,
+    ) {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            if r.is_ok() {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if !done.load(std::sync::atomic::Ordering::Acquire) {
+            eprintln!("screenshot: could not read the frame back");
+            return;
+        }
+        let bgra = matches!(
+            self.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        {
+            let Ok(view) = buf.slice(..).get_mapped_range() else {
+                return;
+            };
+            for y in 0..h as usize {
+                let row = &view[y * bpr as usize..y * bpr as usize + w as usize * 4];
+                for px in row.chunks_exact(4) {
+                    let (r, g, b) = if bgra {
+                        (px[2], px[1], px[0])
+                    } else {
+                        (px[0], px[1], px[2])
+                    };
+                    // the swapchain may carry alpha for system backdrops; a screenshot is opaque
+                    rgba.extend_from_slice(&[r, g, b, 255]);
+                }
+            }
+        }
+        buf.unmap();
+        let png = gui_core::png::encode_rgba(w, h, &rgba);
+        match std::fs::write(path, png) {
+            Ok(()) => eprintln!("screenshot saved: {}", path.display()),
+            Err(e) => eprintln!("screenshot: cannot write {}: {e}", path.display()),
+        }
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -568,6 +646,18 @@ impl Gpu {
             self.config.desired_maximum_frame_latency = latency;
             self.surface.configure(&self.device, &self.config);
         }
+    }
+
+    /// A snapshot of the whole desktop (BGRA, `w` x `h` device px), drawn under `Glass::desktop()` panels from the
+    /// next frame on.
+    pub fn set_desktop(&mut self, bgra: Vec<u8>, w: u32, h: u32) {
+        self.desktop_size = Some((w, h));
+        self.desktop_pending = Some((bgra, w, h));
+    }
+
+    /// Where the window's top left is in the desktop snapshot, device px. Moving the window only changes this.
+    pub fn set_desktop_origin(&mut self, x: f32, y: f32) {
+        self.desktop_origin = (x, y);
     }
 
     /// Returns false if no frame was presented (caller should request another redraw).
@@ -636,9 +726,103 @@ impl Gpu {
         let mut batches: Vec<Batch> = Vec::new();
         let mut clips: Vec<Rect> = vec![full];
         let mut start = 0u32;
+        // glass: draws, the groups of pieces that share one capture, whether anything was drawn since the last capture
+        let mut glass_u: Vec<GlassU> = Vec::new();
+        let mut groups: Vec<Vec<(u64, Rect)>> = Vec::new();
+        let mut desk_items: Vec<(u64, Rect)> = Vec::new();
+        let mut dirty = true;
+        self.glass.poll_luma(&self.device);
 
         for cmd in cmds {
+            if !matches!(
+                cmd,
+                DrawCmd::Glass { .. } | DrawCmd::PushClip(_) | DrawCmd::PopClip
+            ) {
+                dirty = true;
+            }
             match cmd {
+                DrawCmd::Glass {
+                    rect,
+                    radius,
+                    look,
+                    kind,
+                    shadow,
+                    alpha,
+                    tag,
+                    desktop,
+                    fill,
+                } => {
+                    if !self.glass_ok {
+                        // no way to read the backdrop: a plain tinted box
+                        let (x, y, w, h) = snap(rect, scale);
+                        let t = look.tint;
+                        instances.push(Instance {
+                            pos: [x, y],
+                            size: [w, h],
+                            color: [t[0], t[1], t[2], (t[3] + 0.35).min(0.9) * alpha],
+                            border_color: [0.0; 4],
+                            radius: radius * scale,
+                            border_width: 0.0,
+                            color2: [0.0; 4],
+                            params: [0.0; 4],
+                            radii: [radius * scale; 4],
+                        });
+                        dirty = true;
+                        continue;
+                    }
+                    let clip = *clips.last().unwrap();
+                    flush(&instances, &mut batches, &mut start, clip);
+                    // over the desktop picture, when there is one: the frame is not its backdrop, so no capture
+                    let on_desktop =
+                        *desktop && (self.glass.has_desktop() || self.desktop_pending.is_some());
+                    if dirty && !on_desktop {
+                        batches.push(Batch {
+                            clip: full,
+                            range: 0..0,
+                            kind: Kind::Capture(groups.len()),
+                        });
+                        groups.push(Vec::new());
+                        dirty = false;
+                    }
+                    let reach = GlassU::reach(*kind, look, shadow, scale);
+                    let dev = Rect {
+                        x: rect.x * scale,
+                        y: rect.y * scale,
+                        w: rect.w * scale,
+                        h: rect.h * scale,
+                    };
+                    let area = Rect {
+                        x: dev.x - reach,
+                        y: dev.y - reach,
+                        w: dev.w + 2.0 * reach,
+                        h: dev.h + 2.0 * reach,
+                    };
+                    if on_desktop && *tag != 0 {
+                        desk_items.push((
+                            *tag,
+                            Rect {
+                                x: dev.x + self.desktop_origin.0,
+                                y: dev.y + self.desktop_origin.1,
+                                ..dev
+                            },
+                        ));
+                    } else if let Some(g) = groups.last_mut()
+                        && *tag != 0
+                    {
+                        g.push((*tag, dev));
+                    }
+                    let mut u =
+                        GlassU::draw(rect, *radius, look, shadow, *alpha, scale, (w, h), *fill);
+                    if on_desktop && let Some(sz) = self.desktop_size {
+                        u = u.on_snapshot(sz, self.desktop_origin);
+                    }
+                    batches.push(Batch {
+                        clip: clip.intersect(&area),
+                        range: 0..0,
+                        kind: Kind::Glass(glass_u.len(), *kind, on_desktop),
+                    });
+                    glass_u.push(u);
+                }
                 DrawCmd::Rect {
                     rect,
                     color,
@@ -801,6 +985,19 @@ impl Gpu {
             }),
         );
 
+        // --- glass: constants and backdrop texture ---
+        if !glass_u.is_empty() {
+            self.glass.prepare(
+                &self.device,
+                &self.queue,
+                w,
+                h,
+                glass_u.len(),
+                self.desktop_size,
+            );
+            self.glass.upload(&self.queue, &glass_u);
+        }
+
         // --- draw ---
         let view = frame
             .texture
@@ -810,7 +1007,63 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        if !glass_u.is_empty()
+            && let Some((data, dw, dh)) = self.desktop_pending.take()
         {
+            let bgr = matches!(
+                self.config.format,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+            );
+            if bgr {
+                self.glass
+                    .upload_desktop(&self.queue, &mut enc, &data, dw, dh);
+            } else {
+                // an RGBA surface: swap red and blue
+                let mut d = data;
+                for px in d.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+                self.glass.upload_desktop(&self.queue, &mut enc, &d, dw, dh);
+            }
+        }
+        let mut asked_luma = false;
+        if !desk_items.is_empty() && self.glass.has_desktop() {
+            self.glass
+                .request_luma(&self.device, &mut enc, desk_items, true);
+            asked_luma = true;
+        }
+        // the frame is drawn in segments: each capture of the backdrop ends one pass and starts the next (which loads what was drawn)
+        let mut bounds = vec![0usize];
+        for (i, b) in batches.iter().enumerate() {
+            if matches!(b.kind, Kind::Capture(_)) {
+                bounds.push(i);
+            }
+        }
+        bounds.push(batches.len());
+        for si in 0..bounds.len() - 1 {
+            let (mut lo, hi) = (bounds[si], bounds[si + 1]);
+            if si > 0 {
+                if let Kind::Capture(g) = batches[lo].kind {
+                    self.glass.capture(&mut enc, &frame.texture);
+                    if !asked_luma && let Some(items) = groups.get(g) {
+                        let items = items.clone();
+                        self.glass
+                            .request_luma(&self.device, &mut enc, items, false);
+                        asked_luma = true;
+                    }
+                }
+                lo += 1;
+            }
+            let load = if si == 0 {
+                wgpu::LoadOp::Clear(wgpu::Color {
+                    r: clear.r as f64,
+                    g: clear.g as f64,
+                    b: clear.b as f64,
+                    a: clear.a as f64,
+                })
+            } else {
+                wgpu::LoadOp::Load
+            };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ui"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -818,12 +1071,7 @@ impl Gpu {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear.r as f64,
-                            g: clear.g as f64,
-                            b: clear.b as f64,
-                            a: clear.a as f64,
-                        }),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -833,7 +1081,7 @@ impl Gpu {
                 multiview_mask: None,
             });
             pass.set_vertex_buffer(0, self.inst_buf.slice(..));
-            for b in &batches {
+            for b in &batches[lo..hi] {
                 let clip = &b.clip;
                 let x = clip.x.max(0.0).floor() as u32;
                 let y = clip.y.max(0.0).floor() as u32;
@@ -844,6 +1092,12 @@ impl Gpu {
                 }
                 pass.set_scissor_rect(x, y, cw, ch);
                 match &b.kind {
+                    Kind::Capture(_) => continue,
+                    Kind::Glass(i, kind, desk) => {
+                        self.glass.draw(&mut pass, *i, *kind, *desk);
+                        pass.set_vertex_buffer(0, self.inst_buf.slice(..));
+                        continue;
+                    }
                     Kind::Quads => {
                         pass.set_pipeline(&self.pipeline);
                         pass.set_bind_group(0, &self.bind_group, &[]);
@@ -868,7 +1122,49 @@ impl Gpu {
                 pass.draw(0..4, b.range.clone());
             }
         }
+        // a screenshot was asked for (F12): copy this frame out before it is presented
+        let shot = if self.glass_ok {
+            gui_core::take_screenshot().map(|path| {
+                let bpr = (w * 4).div_ceil(256) * 256;
+                let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("screenshot"),
+                    size: (bpr * h) as u64,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                enc.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &frame.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buf,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(bpr),
+                            rows_per_image: Some(h),
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                (path, buf, bpr)
+            })
+        } else {
+            None
+        };
         self.queue.submit([enc.finish()]);
+        if let Some((path, buf, bpr)) = shot {
+            self.save_screenshot(&path, &buf, bpr, w, h);
+        }
+        if asked_luma {
+            self.glass.map_luma();
+        }
         self.queue.present(frame);
         if reconfigure {
             self.surface.configure(&self.device, &self.config);

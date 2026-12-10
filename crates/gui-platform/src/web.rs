@@ -514,16 +514,33 @@ mod ffi {
             Ok(reg) => host.retain(reg),
             Err(e) => eprintln!("gui: web view message handler failed: {e:?}"),
         }
-        let inner = inner.clone();
-        let source = gui_core::init_script_source(options);
-        let submitted = wv.add_script_to_execute_on_document_created(&source, move |r| {
-            if let Err(e) = r {
-                eprintln!("gui: web view ipc script failed: {e:?}");
+        // the bridge, then each application script as its own registration (they run in this
+        // order, and a script that doesn't parse only loses itself); the view starts when the
+        // last one is in
+        let scripts = gui_core::init_scripts(options);
+        let last = scripts.len() - 1;
+        let mut submitted = Ok(());
+        for (i, source) in scripts.iter().enumerate() {
+            let (inner2, em2) = (inner.clone(), em.clone());
+            let r = wv.add_script_to_execute_on_document_created(source, move |r| {
+                if let Err(e) = r {
+                    eprintln!("gui: web view script {i} failed: {e:?}");
+                }
+                if i == last {
+                    bootstrapped(&inner2, key, &em2);
+                }
+            });
+            if let Err(e) = &r {
+                eprintln!("gui: web view script {i} failed: {e:?}");
+                if i == 0 {
+                    submitted = r.map(|_| ());
+                    break;
+                }
+                if i == last {
+                    // its callback will never run: don't leave the view waiting
+                    bootstrapped(&inner, key, &em);
+                }
             }
-            bootstrapped(&inner, key, &em);
-        });
-        if let Err(e) = &submitted {
-            eprintln!("gui: web view ipc script failed: {e:?}");
         }
         submitted.is_ok()
     }

@@ -15,16 +15,37 @@ use std::rc::Rc;
 
 use gui_core::Hotkey;
 
+/// An unparsable hotkey is skipped, not fatal: a typo in a shortcut must not crash the app.
+/// It is reported once per spec on stderr (`keys()` runs on every key press).
+pub(crate) fn warn_bad_hotkey(spec: &str) {
+    thread_local! {
+        static SEEN: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    }
+    if SEEN.with(|s| s.borrow_mut().insert(spec.to_string())) {
+        eprintln!(
+            "gui: ignoring invalid hotkey {spec:?} (examples: \"ctrl+k\", \"alt+right\", \"/\")"
+        );
+    }
+}
+
 /// Where the cursor of a virtual list / grid should go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
+    /// one cell left
     Left,
+    /// one cell right
     Right,
+    /// one row up
     Up,
+    /// one row down (onto the last cell if the last row is short)
     Down,
+    /// one page of rows up
     PageUp,
+    /// one page of rows down
     PageDown,
+    /// the first cell
     Home,
+    /// the last cell
     End,
     /// run the list's `on_cell_activate` for the cursor cell
     Activate,
@@ -43,26 +64,37 @@ pub enum Action<M> {
     Msg(Rc<dyn Fn() -> M>),
     /// Take focus away from the focused element.
     Blur,
+    /// Several actions in order (`Action::chain([Action::Blur, Action::msg(Msg::Go)])`).
+    Chain(Vec<Action<M>>),
 }
 
 impl<M> Action<M> {
+    /// Move keyboard focus to the element named `name`.
     pub fn focus(name: impl Into<String>) -> Self {
         Action::Focus(name.into())
     }
 
+    /// Click the element named `name`.
     pub fn press(name: impl Into<String>) -> Self {
         Action::Press(name.into())
     }
 
+    /// Move the cursor of the virtual list / grid named `name`.
     pub fn nav(name: impl Into<String>, nav: Nav) -> Self {
         Action::Nav(name.into(), nav)
     }
 
+    /// Send `m` (cloned each time the shortcut fires).
     pub fn msg(m: M) -> Self
     where
         M: Clone + 'static,
     {
         Action::Msg(Rc::new(move || m.clone()))
+    }
+
+    /// Run these actions one after another, e.g. blur the text field, then send a message.
+    pub fn chain(actions: impl IntoIterator<Item = Action<M>>) -> Self {
+        Action::Chain(actions.into_iter().collect())
     }
 
     /// Like `msg` for messages that aren't `Clone`.
@@ -93,14 +125,16 @@ impl<M> Default for Keymap<M> {
 }
 
 impl<M> Keymap<M> {
+    /// An empty keymap.
     pub fn new() -> Self {
         Self::default()
     }
 
     fn push(mut self, spec: &str, action: Action<M>, typing: bool, repeat: bool) -> Self {
-        let hotkey = Hotkey::parse(spec).unwrap_or_else(|| {
-            panic!("invalid hotkey {spec:?} (examples: \"ctrl+k\", \"alt+right\", \"/\")")
-        });
+        let Some(hotkey) = Hotkey::parse(spec) else {
+            warn_bad_hotkey(spec);
+            return self;
+        };
         self.binds.push(Bind {
             hotkey,
             action,
@@ -113,8 +147,8 @@ impl<M> Keymap<M> {
     /// Bind a combination. Plain keys (no ctrl / alt) are ignored while a text field has
     /// focus, so `"/"` can focus the search box without being typed into it. Earlier binds win.
     ///
-    /// # Panics
-    /// If `spec` isn't a valid key combination (see `gui_core::Hotkey`).
+    /// A `spec` that isn't a valid key combination (see `gui_core::Hotkey`) is skipped, with
+    /// one warning on stderr, instead of panicking.
     pub fn bind(self, spec: &str, action: Action<M>) -> Self {
         self.push(spec, action, false, false)
     }

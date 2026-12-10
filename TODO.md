@@ -23,6 +23,18 @@
 [x] enter/exit animations for shown/hidden elements (`.enter(..)`, `.exit(..)`, `Animation::slide_in/slide_out`; translate is visual only; dialogs and menus use them)
 [x] animation: scale (Keyframe::scale, pop_in/pop_out/grow), exit that holds/collapses layout space (ExitSpace), layout_transition (boxes glide), tweened icon rotation, subtle default motion on every widget
 [x] animation: spring easing, automatic sibling layout, start/stop/seek/reverse/speed control from Rust
+[x] hyperglass round 1 (in-app glass): `.glass()` / `.glass_with(Glass::pane().frost(..).tint(..).refraction(..).saturation(..).shadow(..))`, `.lens()`, `gui::ui::backdrop_luma(name)`. gui-render/src/glass.{rs,wgsl}; WGSL checked in Chromium WebGPU, Rust side unverified (Windows).
+[x] hyperglass round 2: `WindowOptions{desktop_glass:true}` / `window().set_desktop_glass(on)` + `Glass::pane().desktop()` / `Glass::lens().desktop()`; one GDI snapshot of the whole desktop on activation (+ optional `desktop_refresh_ms`); moving/resizing only moves the crop (gui-platform/src/desktop.rs); `Glass::fill_window()` leaves corners to Windows, window excluded from capture; example `hyperglass` (verify on Windows)
+[x] toast: `gui::toast("..")` / `Toast::new(..).success().detail().action("Undo", Msg).key(..).sticky()` from update; bottom-right stack, themed, timed, hover-pause, click-dismiss, `dismiss_toast(key)`; `Frame.wake_ms` + `Host::request_redraw_after` so a timeout wakes the window without continuous frames (Windows: SetTimer, untested)
+[x] animation: allocation-free sampling, `Animation::stagger(i, ms)` (capped), `Element::enter_once` (no replay when a virtual cell scrolls back), `on_click_opt`, `Placement::Aligned(x, y, margin)`
+[x] `Action::chain([..])` runs actions in order (e.g. Blur then a message); invalid hotkey specs are skipped with one stderr warning instead of panicking
+[x] toast widget (could surface warnings like bad hotkeys, in-app)
+[x] `.hover_of("name", |s| ..)` / `.active_of` / `.focus_of` / `.style_of(name, Trigger, ..)`: an element restyles another element by `.name(..)` while its own state holds (child styles its parent); visual properties only
+[x] `.group_hover(|s| ..)`: a child restyles while the pointer is over it or any ancestor (hover-revealed card buttons); pointer only, never keyboard
+[x] glass widgets (v1): `theme::apply("glass")` / `"glass-light"` (or `ThemeDef.glass = Some(params)`): menus, select dropdowns, dialogs and toasts become frosted glass, tab bars a pane with the selected tab as a lens; `theme::glass_surface(el)` for your own popups
+[ ] glass widgets (later): sliding lens (needs a measured pill, like hyperglass), segmented / list / menu-hover as lenses, glass for inline cards (each costs a backdrop copy)
+[ ] glass later: WGC is default now (GDI 40 ms vs WGC 15 ms; still one full CPU readback: share the texture with wgpu, or copy a region plus guard band, NOT a bare region: it lags while the window moves), skip capture while the window is fully covered, lens slot manager, dock-style shapes
+[x] debug: `GUI_DEBUG_BOXES=1` outlines every element in its own colour (layout debugging)
 [x] text optically centered: `TextSystem::cap_shift` nudges text so capitals sit mid line box (verify on Windows)
 [x] `gui::ui::rect_of(name)`: getBoundingClientRect-like lookup of a named element
 [x] color_name (base on daisyui): `theme::color::*()`, `ColorName`, `ButtonKind::Tonal(ColorName)`
@@ -53,7 +65,8 @@
 - [x] custom fonts: gui::font::load/load_file (TTF/OTF, process-private via AddFontMemResourceEx), font_family/font_weight/italic styles (inherited), TextInput.font_family; gallery Fonts page. Not yet: variable fonts, per-run font fallback chains, DirectWrite shaping
 
 - [x] virtualized list/grid: virtual_list / virtual_grid (fixed cells, only visible rows built, 200k cells ~0.1 ms/frame in the offline harness); gallery "Big grid" page (3000 thumbnails + name filter)
-- [ ] virtual lists: draggable scrollbar thumb, variable row heights, keyboard cell navigation, overlays inside cells
+- [x] draggable scrollbar thumb on every scroll container (hover widens it; the rest of the edge still clicks through)
+- [ ] virtual lists: variable row heights, keyboard cell navigation, overlays inside cells
 
 ## Keyboard & tray (done this round)
 - `App::keys()` -> `Keymap` (bind / bind_typing / bind_repeat); actions Focus / Press / Nav / Msg / Blur on elements named with `.name(..)`; `Element::hotkey("ctrl+k")`; virtual lists: `active_cell`, `on_cell_active`, `on_cell_activate`.
@@ -72,3 +85,60 @@
 - `animation(name).seek(ms) / speed(f) / reverse()`; negative speed plays backwards, finished ones rest at either end.
 - `rect_of(name) -> Option<Rect>`: window logical px, scroll applied, last laid-out frame (not the mid-transition draw position).
 - Open: layout animation of virtual-list cells (skipped: cells are realized after layout).
+
+## Widget API redesign (out70)
+- [x] Built<W,M> builders for every widget; positional arg lists gone; `.disabled()` everywhere
+- [x] Cascade: font, text size/color, density (`.density(n)` / `.sized(Size)`), disabled inherit parent→child, child wins
+- [x] Components + context (`component`, `Element::provide`, `cx.get::<T>()`), user-space `Widget` trait + `WidgetExt::build`
+- [x] One `Tone`/`Variant`; removed button_kind/icon_label_button/separator_v/webview_named/sm()/lg()/Size::of
+- [x] `gui::prelude` carries Tone, Variant, Size, Built, Widget, WidgetCx, component and all widget constructors
+- [x] Rect helpers (left/top/right/bottom/center/relative_to/inflate/intersects)
+- [x] `#![warn(missing_docs)]` per crate, all items documented
+- [x] mdBook (docs/book), rustdoc, Pages workflow (.github/workflows/docs.yml), gallery Shots page + tools/screenshots.ps1
+- [ ] Run tools/screenshots.ps1 on Windows and commit the PNGs; replace OWNER/REPO in docs/book/book.toml
+- [ ] Verify on Windows: gallery visuals after the port (nothing here has been run on a GPU)
+
+## Web views (out72-74)
+- [x] `WebView` widget keeps its `WebOptions`; `web_init_script` / `web_allow_origin` / `web_allow_navigation` / `web_no_context_menu` / `web_dev_tools` / `web_options` live on the widget (the first port silently dropped them)
+- [x] init scripts: plain source in a function + try (no `eval`, so page CSP can't block them), one registration per script, each carrying the bridge (order-independent)
+- [x] examples/gpt: ChatGPT image bridge (script + Rust caller + base64)
+- [ ] `web(name).add_script(js)` / `remove_script(id)` at runtime (registers for later loads and runs in the current page)
+- [ ] scrollbar: track click (page jump), horizontal drag test, avoid the extra hit test per mouse move (reuse the one `refresh_hover` makes)
+
+## Glass text (out76)
+- [x] `.text_on_glass(on_dark, on_light)`: text/icon color from the measured backdrop brightness of a named glass element, with hysteresis
+- [x] plain `text(..)` now inherits `.text_color(..)` from ancestors (it never did; docs said it did)
+- [x] `table` fills its parent's width (percentage columns had nothing to divide)
+- [x] theme widgets following `text_on_glass` via `.text_color_themed(c, strength)` (label/muted, checkbox/radio labels, ghost button, nav tabs, chevrons); explicit `.text_color` still wins (test in gui-ui)
+- [ ] still theme-colored on glass: select/menu/dialog text, text fields, range slider labels, titlebar, table headers (convert with `text_color_themed` as needed)
+
+## Windows.Graphics.Capture (out77)
+- [x] `wgc` feature, default on (gui-platform/src/wgc.rs), `GUI_CAPTURE=gdi` forces GDI, GDI fallback, `desktop capture:` / `desktop snapshot N ms` in `GUI_TRACE` log; documented in concepts/glass.md
+- [x] verified on Windows: compiles, 15 ms vs 40 ms
+
+## Gallery (out80)
+- [x] Glass page: "Glass over the desktop" toggle with a desktop pane using `text_on_glass` and themed widgets (verify on Windows)
+- [x] gallery Window page: Backdrop row Opaque / Mica / Acrylic / Mica Alt / HyperGlass (full-window desktop glass with `text_on_glass`); window composited by default (`GUI_TRANSPARENT=0` turns it off)
+- [x] `ThemeDef::surface_alpha` / `.translucent(a)`: translucent surfaces for glass windows; gallery HyperGlass derives `hyper-<theme>` (tune alpha 0.4 on Windows; select/menu text, text fields still use solid ink)
+
+## HyperGlass style set (out83)
+- [x] `widgets::hyper`: own style set (theme gives only tint + text color), Regular/Clear variants (`Glass::variant/clear/tint_color/dim`, `GlassLook::clear/tinted/dimmed`), materials, vibrancy levels, prominent buttons, capsule controls, concentric helper; gallery HyperGlass uses it (replaces the translucent-theme sync); Glass page shows the variants
+- [ ] knobs (slider/toggle) become glass while pressed; press scale/shimmer on controls
+- [ ] glass morphing container (`GlassEffectContainer`): merge nearby glass shapes in the renderer
+- [ ] scroll edge effect under bars; background extension under sidebars
+- [ ] Reduce Transparency / Increase Contrast / Reduce Motion fallbacks from Windows settings
+- [ ] verify on Windows: clear variant looks (blur 0.3x, lum 1.0, tint 0.15x are first guesses), prominent tint, specular border, text contrast in hyper palette
+
+## Threads (out84)
+- [x] `gui::proxy::<Msg>()` / `Proxy::send`, `send_after`: update app state from worker threads through `update` (gui-core/src/proxy.rs, WM_PROXY in the platform); book recipe "Background work"
+- [ ] verify on Windows (message pump path is compile-checked only); async/await executor integration and cancellation tokens if wanted; per-window proxies with multi-window
+- [x] HyperGlass v2: tint strength owned by the set (`Glass::tint_alpha`), rounder radii (`theme::radius_*` follow the set), sheen gradients + lit edges on buttons/cards, glass-bead knobs, gallery enables the set directly (the window command had not run yet when it was read back)
+- [x] corrected: cards/panels are content layer (plain material + hairline, no sheen or lit edge); sheen only on controls. TODO: real glass for buttons (lens per control) instead of the gradient approximation, once performance allows
+- [x] reference look (user image): glass cards/panels (`HyperSet::glass_cards`), glossy solid buttons with glow, white glass neutral buttons, glass checkbox/radio/rails, gallery "Liquid Glass" page
+- [ ] reference widgets missing: stepper, search field (clear button), tooltip, notification banner, date picker, color well, half/full sheet, action sheet, sidebar selected pill, toolbar capsule groups
+- [x] F12 screenshot (renderer readback, gui-core png encoder), widgets stepper/tab_bar/toolbar/banner/tooltip/disclosure_row, sidebar pill, capsule tabs/menus/fields; Liquid Glass page follows the reference layout
+- [ ] still missing from the reference: search field with clear button, circular progress ring, date picker, color well, half/full sheets, action sheet, nav bar (back + title + actions), glass knob while pressed, toggle knob as wide pill
+- [x] HyperGlass v3 (user list): buttons are lens glass (no outline, no gradient), flat white pill knobs, green toggle, flatter menu/dialog corners and no outline; range slider stops + step union; `on_mouse_enter/leave/move` on every element; `WindowOptions::transparent` clears to transparent (no root background); styling docs for hover-reveal
+- [ ] verify HyperGlass v3 on Windows with F12 screenshots (button lens tint strengths, knob size 1.6:1, toggle track width)
+- [x] HyperGlass v3.1: range-slider pill handles, text area / accordion corners, stronger solid button tint, gallery paints opaque root when no material is active
+- [x] gallery Window page 'Clear' backdrop (no root background) to show a fully transparent window

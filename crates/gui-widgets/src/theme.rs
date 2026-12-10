@@ -21,7 +21,8 @@
 //! t::apply("brand");
 //! ```
 //!
-//! Built in: `dark`, `light`, `ocean` (dark), `sand` (light). The flat accessors
+//! Built in: `dark`, `light`, `ocean` (dark), `sand` (light), `glass` / `glass-light` (popups,
+//! toasts and selected tabs are frosted glass). The flat accessors
 //! (`theme::surface()`, `theme::muted()`, `theme::accent()` = primary, `theme::danger()` =
 //! error, ...) are derived from the tokens for the widgets' own use and still work.
 
@@ -33,13 +34,21 @@ use gui_style::StyleRefinement;
 /// The 20 DaisyUI semantic colors.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
+    /// main brand color: primary actions, focus, selection
     pub primary: Color,
+    /// text and icons on `primary`
     pub primary_content: Color,
+    /// second brand color
     pub secondary: Color,
+    /// text and icons on `secondary`
     pub secondary_content: Color,
+    /// third brand color, for highlights
     pub accent: Color,
+    /// text and icons on `accent`
     pub accent_content: Color,
+    /// neutral dark (or light) color for non-colored controls
     pub neutral: Color,
+    /// text and icons on `neutral`
     pub neutral_content: Color,
     /// the page
     pub base_100: Color,
@@ -49,13 +58,21 @@ pub struct Tokens {
     pub base_300: Color,
     /// text on the base colors
     pub base_content: Color,
+    /// informational messages
     pub info: Color,
+    /// text and icons on `info`
     pub info_content: Color,
+    /// success and confirmation
     pub success: Color,
+    /// text and icons on `success`
     pub success_content: Color,
+    /// warnings and caution
     pub warning: Color,
+    /// text and icons on `warning`
     pub warning_content: Color,
+    /// errors and destructive actions
     pub error: Color,
+    /// text and icons on `error`
     pub error_content: Color,
 }
 
@@ -149,21 +166,46 @@ impl Default for Metrics {
     }
 }
 
+/// A complete theme: name, light/dark flag, colors, metrics, shadow and optional glass. Register with `define`, activate with `apply`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeDef {
+    /// the name `apply` takes
     pub name: String,
     /// dark themes get a dark title bar, and lighten (not darken) hover shades
     pub dark: bool,
+    /// the semantic colors
     pub colors: Tokens,
+    /// radii, control height, border width, text size
     pub metrics: Metrics,
     /// shadow color of elevated surfaces
     pub shadow: Color,
+    /// `Some`: popups (menus, dropdowns, dialogs), toasts and selected tabs are frosted glass
+    /// with these settings instead of solid surfaces (`glass()`, `glass_surface`). Pick
+    /// readable tokens for what shows through; the theme's `dark` picks the glass tint.
+    pub glass: Option<gui_core::GlassParams>,
+    /// `Some(a)`: the surfaces (cards, panels, inputs, wells, borders, hover shades) are drawn
+    /// translucent, `a` (0..=1) being how much of the base color shows, so a window that is
+    /// glass over the desktop shows through its own widgets. Use with `Glass::..desktop()` /
+    /// `fill_window()` on the root; see `ThemeDef::translucent`.
+    pub surface_alpha: Option<f32>,
 }
 
 impl ThemeDef {
+    /// This theme with translucent surfaces (`surface_alpha`) and glass popups, for a window
+    /// that is itself glass. `alpha` about 0.35 .. 0.6 reads well; give it a new `name` before
+    /// `define` if the original should stay registered.
+    pub fn translucent(mut self, alpha: f32) -> ThemeDef {
+        self.surface_alpha = Some(alpha.clamp(0.0, 1.0));
+        self.glass
+            .get_or_insert_with(gui_core::GlassParams::default);
+        self
+    }
+    /// The built-in `dark` theme.
     pub fn dark() -> ThemeDef {
         ThemeDef {
             name: "dark".into(),
+            glass: None,
+            surface_alpha: None,
             dark: true,
             colors: Tokens::dark(),
             metrics: Metrics::default(),
@@ -175,9 +217,12 @@ impl ThemeDef {
             },
         }
     }
+    /// The built-in `light` theme.
     pub fn light() -> ThemeDef {
         ThemeDef {
             name: "light".into(),
+            glass: None,
+            surface_alpha: None,
             dark: false,
             colors: Tokens::light(),
             metrics: Metrics::default(),
@@ -189,9 +234,29 @@ impl ThemeDef {
             },
         }
     }
+    /// Dark frosted glass popups over the dark palette.
+    fn glass_dark() -> ThemeDef {
+        ThemeDef {
+            name: "glass".into(),
+            glass: Some(gui_core::GlassParams::default()),
+            surface_alpha: None,
+            ..ThemeDef::dark()
+        }
+    }
+    /// Light frosted glass popups over the light palette.
+    fn glass_light() -> ThemeDef {
+        ThemeDef {
+            name: "glass-light".into(),
+            glass: Some(gui_core::GlassParams::default()),
+            surface_alpha: None,
+            ..ThemeDef::light()
+        }
+    }
     fn ocean() -> ThemeDef {
         ThemeDef {
             name: "ocean".into(),
+            glass: None,
+            surface_alpha: None,
             dark: true,
             colors: Tokens {
                 primary: rgb(0x22d3ee),
@@ -223,6 +288,8 @@ impl ThemeDef {
     fn sand() -> ThemeDef {
         ThemeDef {
             name: "sand".into(),
+            glass: None,
+            surface_alpha: None,
             dark: false,
             colors: Tokens {
                 primary: rgb(0xc2410c),
@@ -255,8 +322,10 @@ impl ThemeDef {
 /// The two original themes, kept for `set` / `toggle` / `current` callers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Theme {
+    /// dark palette
     #[default]
     Dark,
+    /// light palette
     Light,
 }
 
@@ -272,7 +341,14 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new({
         let cur = ThemeDef::dark();
         State {
-            themes: vec![ThemeDef::dark(), ThemeDef::light(), ThemeDef::ocean(), ThemeDef::sand()],
+            themes: vec![
+                ThemeDef::dark(),
+                ThemeDef::light(),
+                ThemeDef::ocean(),
+                ThemeDef::sand(),
+                ThemeDef::glass_dark(),
+                ThemeDef::glass_light(),
+            ],
             palette: Palette::derive(&cur),
             current: cur,
         }
@@ -318,8 +394,13 @@ pub fn apply(name: &str) -> bool {
     found.is_some()
 }
 
+/// Re-derive the palette and tell the window (the theme or the HyperGlass switch changed).
+pub(crate) fn refresh() {
+    apply_current();
+}
+
 fn apply_current() {
-    let (bg, dark) = STATE.with(|s| {
+    let (bg, dark, toast) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         // re-derive: `define` may have replaced the current theme's definition
         let cur = s.themes.iter().find(|t| t.name == s.current.name).cloned();
@@ -327,12 +408,53 @@ fn apply_current() {
             s.current = c;
         }
         s.palette = Palette::derive(&s.current);
-        (s.palette.bg, s.current.dark)
+        let (c, m) = (s.current.colors, s.current.metrics);
+        let toast = gui_ui::ToastTheme {
+            bg: c.base_200,
+            fg: c.base_content,
+            border: c.base_300,
+            info: c.info,
+            success: c.success,
+            warning: c.warning,
+            error: c.error,
+            radius: m.radius_box,
+            shadow: gui_core::Color::hex(0x000000),
+            glass: s
+                .current
+                .glass
+                .map(|p| gui_style::Glass::pane().params(p).dark(s.current.dark)),
+        };
+        (s.palette.bg, s.current.dark, toast)
     });
+    gui_ui::set_toast_theme(toast);
     EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
     gui_core::set_clear_color(bg);
     // title bar and system backdrop follow
     gui_core::window().set_dark_mode(dark);
+}
+
+/// The glass the current theme asks for (`ThemeDef::glass`), `None` for solid themes.
+pub fn glass() -> Option<gui_style::Glass> {
+    if crate::hyper::active() {
+        return Some(crate::hyper::pane());
+    }
+    STATE.with(|s| {
+        let s = s.borrow();
+        s.current
+            .glass
+            .map(|p| gui_style::Glass::pane().params(p).dark(s.current.dark))
+    })
+}
+
+/// A popup / panel surface: frosted glass when the theme is a glass theme (no solid fill),
+/// otherwise `el` as it is (keep its `bg`). Each glass surface under another costs the
+/// renderer a backdrop copy, so use it for the few things that float, not for every box.
+pub fn glass_surface<M>(el: gui_ui::Element<M>) -> gui_ui::Element<M> {
+    use gui_style::Styled;
+    match glass() {
+        Some(g) => el.glass_with(g).bg(Color::TRANSPARENT),
+        None => el,
+    }
 }
 
 /// The current theme's definition.
@@ -340,6 +462,7 @@ pub fn current_def() -> ThemeDef {
     STATE.with(|s| s.borrow().current.clone())
 }
 
+/// The name of the current theme.
 pub fn current_name() -> String {
     STATE.with(|s| s.borrow().current.name.clone())
 }
@@ -381,6 +504,7 @@ pub mod color {
     use super::*;
     macro_rules! tokens {
         ($($name:ident),* $(,)?) => { $(
+            /// The current theme's color of this name.
             #[inline]
             pub fn $name() -> Color {
                 STATE.with(|s| s.borrow().current.colors.$name)
@@ -414,29 +538,50 @@ pub mod color {
 /// A DaisyUI color name, for choosing colors by value instead of by function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColorName {
+    /// `Tokens::primary`
     Primary,
+    /// `Tokens::primary_content`
     PrimaryContent,
+    /// `Tokens::secondary`
     Secondary,
+    /// `Tokens::secondary_content`
     SecondaryContent,
+    /// `Tokens::accent`
     Accent,
+    /// `Tokens::accent_content`
     AccentContent,
+    /// `Tokens::neutral`
     Neutral,
+    /// `Tokens::neutral_content`
     NeutralContent,
+    /// `Tokens::base_100`
     Base100,
+    /// `Tokens::base_200`
     Base200,
+    /// `Tokens::base_300`
     Base300,
+    /// `Tokens::base_content`
     BaseContent,
+    /// `Tokens::info`
     Info,
+    /// `Tokens::info_content`
     InfoContent,
+    /// `Tokens::success`
     Success,
+    /// `Tokens::success_content`
     SuccessContent,
+    /// `Tokens::warning`
     Warning,
+    /// `Tokens::warning_content`
     WarningContent,
+    /// `Tokens::error`
     Error,
+    /// `Tokens::error_content`
     ErrorContent,
 }
 
 impl ColorName {
+    /// Every name, in `Tokens` field order.
     pub const ALL: [ColorName; 20] = [
         ColorName::Primary,
         ColorName::PrimaryContent,
@@ -486,6 +631,7 @@ impl ColorName {
         }
     }
 
+    /// The color for a name like `"primary"` or `"base-100"`, if it is one.
     pub fn parse(name: &str) -> Option<ColorName> {
         ColorName::ALL.into_iter().find(|c| c.name() == name)
     }
@@ -495,6 +641,7 @@ impl ColorName {
         STATE.with(|s| self.in_theme(&s.borrow().current))
     }
 
+    /// The color in the given theme rather than the current one.
     pub fn in_theme(self, t: &ThemeDef) -> Color {
         let c = &t.colors;
         match self {
@@ -548,10 +695,12 @@ pub fn mix(a: Color, b: Color, k: f32) -> Color {
     a.lerp(b, k.clamp(0.0, 1.0))
 }
 
+/// `c` mixed `k` (0..1) of the way toward white.
 pub fn lighten(c: Color, k: f32) -> Color {
     mix(c, Color::WHITE, k)
 }
 
+/// `c` mixed `k` (0..1) of the way toward black.
 pub fn darken(c: Color, k: f32) -> Color {
     mix(c, rgb(0x000000), k)
 }
@@ -581,33 +730,59 @@ pub fn class(name: &str) -> StyleRefinement {
 
 macro_rules! metrics {
     ($($name:ident),* $(,)?) => { $(
+        /// The current theme's metric of this name (see `Metrics`).
         #[inline]
         pub fn $name() -> f32 {
             STATE.with(|s| s.borrow().current.metrics.$name)
         }
     )* };
 }
-metrics!(
-    radius_box,
-    radius_field,
-    radius_selector,
-    border_width,
-    field_h,
-    text_base
-);
+metrics!(border_width, field_h, text_base);
+
+/// Corner radius of cards, panels and dialogs (HyperGlass: rounder).
+#[inline]
+pub fn radius_box() -> f32 {
+    if crate::hyper::active() {
+        return crate::hyper::set().radius_box;
+    }
+    STATE.with(|s| s.borrow().current.metrics.radius_box)
+}
+
+/// Corner radius of fields and controls (HyperGlass: rounder).
+#[inline]
+pub fn radius_field() -> f32 {
+    if crate::hyper::active() {
+        return crate::hyper::set().radius_field;
+    }
+    STATE.with(|s| s.borrow().current.metrics.radius_field)
+}
+
+/// Corner radius of selectors: checkboxes, toggles, radios, badges (HyperGlass: capsule).
+#[inline]
+pub fn radius_selector() -> f32 {
+    if crate::hyper::active() {
+        return crate::hyper::set().radius_field;
+    }
+    STATE.with(|s| s.borrow().current.metrics.radius_selector)
+}
 
 // ------------------------------------------------------------------ sizes
 
 /// Control size, like Tailwind / daisyUI's `xs sm md lg xl`. `Md` is the theme's own size.
-/// Widgets read the ambient size: wrap their construction in `Size::Sm.of(|| ..)` (or
-/// `sm(|| ..)`); text inputs and range sliders also take `.size(..)` directly.
+/// Set it for a whole subtree with `.sized(Size::Lg)` (the density cascades down; a
+/// descendant's own value wins).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Size {
+    /// smallest: two steps below `Md`
     Xs,
+    /// one step below `Md`
     Sm,
+    /// the theme's own size (default)
     #[default]
     Md,
+    /// one step above `Md`
     Lg,
+    /// largest: two steps above `Md`
     Xl,
 }
 
@@ -623,12 +798,20 @@ impl Size {
         }
     }
 
-    /// Run `f` (which builds widgets) with this as the ambient size.
-    pub fn of<R>(self, f: impl FnOnce() -> R) -> R {
-        let prev = SIZE.with(|s| s.replace(self));
-        let r = f();
-        SIZE.with(|s| s.set(prev));
-        r
+    /// The size for a density step (-2 ..= 2, clamped).
+    pub fn from_step(step: i8) -> Size {
+        match step {
+            i8::MIN..=-2 => Size::Xs,
+            -1 => Size::Sm,
+            0 => Size::Md,
+            1 => Size::Lg,
+            _ => Size::Xl,
+        }
+    }
+
+    /// The density step of this size (what `.density(..)` takes).
+    pub fn density(self) -> i8 {
+        self.step() as i8
     }
 
     /// Measurements of this size under the current theme.
@@ -638,41 +821,28 @@ impl Size {
     }
 }
 
-/// `xs(|| ..)` .. `xl(|| ..)`: shorthands for `Size::Xs.of(..)`.
-pub fn xs<R>(f: impl FnOnce() -> R) -> R {
-    Size::Xs.of(f)
-}
-pub fn sm<R>(f: impl FnOnce() -> R) -> R {
-    Size::Sm.of(f)
-}
-pub fn md<R>(f: impl FnOnce() -> R) -> R {
-    Size::Md.of(f)
-}
-pub fn lg<R>(f: impl FnOnce() -> R) -> R {
-    Size::Lg.of(f)
-}
-pub fn xl<R>(f: impl FnOnce() -> R) -> R {
-    Size::Xl.of(f)
+/// The measurements a widget in this place uses: the theme's metrics at the density that
+/// cascaded down to it (`.density(..)` on an ancestor; the nearest one wins).
+pub fn spec(cx: &gui_ui::WidgetCx) -> SizeSpec {
+    Size::from_step(cx.density()).spec()
 }
 
-thread_local! {
-    static SIZE: Cell<Size> = const { Cell::new(Size::Md) };
+/// Body text size in this place: the text size an ancestor set, else the theme's for the
+/// density.
+pub fn body_size(cx: &gui_ui::WidgetCx) -> f32 {
+    cx.text_size().unwrap_or_else(|| spec(cx).text)
 }
 
-/// The ambient size (see `Size::of`).
-pub fn size() -> Size {
-    SIZE.with(|s| s.get())
-}
-
-/// The measurements of the ambient size.
-pub fn sz() -> SizeSpec {
-    size().spec()
+/// Small text size (badges, pips) in this place: 85% of the body size.
+pub fn small_size(cx: &gui_ui::WidgetCx) -> f32 {
+    body_size(cx) * 0.85
 }
 
 /// Everything a widget measures, for one `Size`. Lengths named `*_u` are in scale units
 /// (4 px) like `.h(..)`; the rest are px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SizeSpec {
+    /// the size these measurements are for
     pub size: Size,
     /// buttons, selects, inputs
     pub field_h: f32,
@@ -692,6 +862,7 @@ pub struct SizeSpec {
     pub row_h: f32,
     /// toggle track
     pub track_w: f32,
+    /// toggle track height, scale units
     pub track_h: f32,
     /// slider / toggle thumb
     pub thumb: f32,
@@ -702,6 +873,7 @@ pub struct SizeSpec {
 }
 
 impl SizeSpec {
+    /// The measurements of `size` under metrics `m`: lengths scale by `1 + step * size_scale`, text 60% as fast.
     pub fn new(m: &Metrics, size: Size) -> SizeSpec {
         let step = size.step() as f32;
         let k = (1.0 + step * m.size_scale).max(0.3);
@@ -732,42 +904,73 @@ impl SizeSpec {
 /// The shades the widgets use, derived from the tokens of a theme.
 #[derive(Clone, Copy)]
 pub struct Palette {
+    /// page background (`base_100`)
     pub bg: Color,
+    /// raised surfaces (`base_200`)
     pub surface: Color,
+    /// more raised surfaces, strong fills (`base_300`)
     pub surface_hi: Color,
+    /// surface under the pointer
     pub surface_hover: Color,
+    /// between page and surface
     pub surface_lo: Color,
+    /// sunken areas such as inputs and wells
     pub surface_deep: Color,
+    /// normal border (`base_300`)
     pub border: Color,
+    /// stronger border
     pub border_hi: Color,
+    /// main text
     pub text: Color,
+    /// secondary text
     pub muted: Color,
+    /// text of disabled controls
     pub disabled_text: Color,
+    /// accent (`primary`)
     pub accent: Color,
+    /// accent when hovered
     pub accent_hi: Color,
+    /// accent when pressed
     pub accent_lo: Color,
+    /// focus ring
     pub focus: Color,
+    /// danger (`error`)
     pub danger: Color,
+    /// danger when hovered
     pub danger_hi: Color,
+    /// danger when pressed
     pub danger_lo: Color,
+    /// success color
     pub success: Color,
+    /// warning color
     pub warning: Color,
+    /// shadow color
     pub shadow: Color,
 }
 
 impl Palette {
+    /// The shades for theme `t`: surfaces from the base colors, accent and danger with hover and pressed variants.
     pub fn derive(t: &ThemeDef) -> Palette {
+        if crate::hyper::active() {
+            return crate::hyper::derive(t);
+        }
         let c = &t.colors;
         let black = rgb(0x000000);
+        // translucent surfaces: each shade keeps `k` of its alpha (k = 1 when opaque)
+        let a = t.surface_alpha;
+        let fade = |c: Color, k: f32| match a {
+            Some(a) => c.with_alpha((a * k).clamp(0.0, 1.0)),
+            None => c,
+        };
         Palette {
-            bg: c.base_100,
-            surface: c.base_200,
-            surface_hi: c.base_300,
-            surface_hover: mix(c.base_300, c.base_content, 0.15),
-            surface_lo: mix(c.base_100, c.base_200, 0.5),
-            surface_deep: mix(c.base_100, black, if t.dark { 0.3 } else { 0.06 }),
-            border: c.base_300,
-            border_hi: mix(c.base_300, c.base_content, 0.3),
+            bg: fade(c.base_100, 0.5),
+            surface: fade(c.base_200, 1.0),
+            surface_hi: fade(c.base_300, 1.3),
+            surface_hover: fade(mix(c.base_300, c.base_content, 0.15), 1.5),
+            surface_lo: fade(mix(c.base_100, c.base_200, 0.5), 0.7),
+            surface_deep: fade(mix(c.base_100, black, if t.dark { 0.3 } else { 0.06 }), 1.0),
+            border: fade(c.base_300, 1.5),
+            border_hi: fade(mix(c.base_300, c.base_content, 0.3), 1.8),
             text: c.base_content,
             muted: mix(c.base_content, c.base_100, 0.35),
             disabled_text: mix(c.base_content, c.base_100, 0.55),
@@ -785,12 +988,14 @@ impl Palette {
     }
 }
 
+/// The current theme's palette.
 pub fn palette() -> Palette {
     STATE.with(|s| s.borrow().palette)
 }
 
 macro_rules! accessors {
     ($($name:ident),* $(,)?) => { $(
+        /// The current palette's shade of this name.
         #[inline]
         pub fn $name() -> Color {
             palette().$name
@@ -825,6 +1030,74 @@ accessors!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_themes_fade_the_surfaces_but_not_the_text() {
+        let solid = Palette::derive(&ThemeDef::dark());
+        let glassy = Palette::derive(&ThemeDef::dark().translucent(0.4));
+        assert_eq!(solid.surface.a, 1.0);
+        assert!((glassy.surface.a - 0.4).abs() < 1e-5);
+        assert!(
+            glassy.surface_hi.a > glassy.surface.a,
+            "raised shades stay stronger"
+        );
+        assert!(glassy.bg.a < glassy.surface.a);
+        assert_eq!(glassy.text, solid.text, "text keeps its color");
+        assert_eq!(glassy.accent, solid.accent);
+        assert!(
+            ThemeDef::dark().translucent(0.4).glass.is_some(),
+            "popups become glass too"
+        );
+    }
+
+    #[test]
+    fn glass_themes_turn_popups_and_tabs_into_glass() {
+        use gui_ui::Element;
+        let glass_cmds = |el: Element<()>| -> usize {
+            let mut ui = gui_ui::Ui::new(One(std::cell::RefCell::new(Some(el))));
+            let t0 = std::time::Instant::now();
+            ui.paint(400.0, 300.0, &mut M, t0);
+            // past the pop-in: a node at zero opacity is skipped
+            let f = ui.paint(
+                400.0,
+                300.0,
+                &mut M,
+                t0 + std::time::Duration::from_millis(200),
+            );
+            f.cmds
+                .iter()
+                .filter(|c| matches!(c, gui_core::DrawCmd::Glass { .. }))
+                .count()
+        };
+        assert!(apply("dark"));
+        assert!(glass().is_none());
+        assert_eq!(glass_cmds(crate::menu(Vec::<Element<()>>::new()).into()), 0);
+        assert!(apply("glass"));
+        assert!(glass().is_some());
+        assert_eq!(
+            glass_cmds(crate::menu(Vec::<Element<()>>::new()).into()),
+            1,
+            "menu is a pane"
+        );
+        // a tab bar: the pane, plus a lens under the selected tab
+        assert_eq!(glass_cmds(crate::tabs(["a", "b"], 1, |_| ()).into()), 2);
+        assert!(apply("dark"));
+    }
+
+    struct M;
+    impl gui_core::TextMeasure for M {
+        fn measure(&mut self, _: &str, _: f32) -> (f32, f32) {
+            (10.0, 10.0)
+        }
+    }
+    struct One(std::cell::RefCell<Option<gui_ui::Element<()>>>);
+    impl gui_ui::App for One {
+        type Msg = ();
+        fn update(&mut self, _: ()) {}
+        fn view(&self, _: &gui_ui::ViewCx) -> gui_ui::Element<()> {
+            self.0.borrow_mut().take().unwrap_or_else(gui_ui::div)
+        }
+    }
 
     #[test]
     fn switching_changes_every_accessor_and_the_clear_color() {

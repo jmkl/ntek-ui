@@ -9,6 +9,9 @@ license.workspace = true
 # Embedded web pages (WebView2) through windows-rs's `windows-webview`.
 webview = ["dep:windows-webview", "dep:windows-core"]
 
+# Windows.Graphics.Capture for the desktop glass (`GUI_CAPTURE=gdi` forces GDI), else GDI.
+wgc = ["dep:windows"]
+
 [dependencies]
 gui-core.workspace = true
 gui-ui.workspace = true
@@ -17,3 +20,4 @@ gui-runtime.workspace = true
 windows-window.workspace = true
 windows-webview = { workspace = true, optional = true }
 windows-core = { workspace = true, optional = true }
+windows = { workspace = true, optional = true }

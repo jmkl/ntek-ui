@@ -3,6 +3,8 @@
 //! Spacing methods use a 4px scale like Tailwind: `.p(4.0)` = 16px, `.gap(2.0)` = 8px.
 //! Use the `*_px` variants for raw pixels.
 
+#![warn(missing_docs)]
+
 use gui_core::{Color, Corners};
 
 mod anim;
@@ -12,9 +14,13 @@ pub use anim::{Animation, Easing, ExitSpace, Keyframe, Repeat, Sample};
 /// `f32` converts to all sides, `(x, y)` to horizontal and vertical.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edges {
+    /// Left, in 4px scale units.
     pub l: f32,
+    /// Top, in 4px scale units.
     pub t: f32,
+    /// Right, in 4px scale units.
     pub r: f32,
+    /// Bottom, in 4px scale units.
     pub b: f32,
 }
 
@@ -32,6 +38,7 @@ impl From<Edges> for Corners {
     }
 }
 
+/// Shorthand for the same value on every side: `equal(2.0)` is `Edges::from(2.0)`.
 pub fn equal(n: f32) -> Edges {
     Edges::from(n)
 }
@@ -81,39 +88,56 @@ impl From<[f32; 4]> for Edges {
     }
 }
 
+/// A size along one axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
+    /// Raw logical px.
     Px(f32),
     /// Fraction of parent, 1.0 = 100%.
     Percent(f32),
+    /// Sized by content / layout.
     Auto,
 }
 
+/// Main axis of a flex container.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Direction {
+    /// Children side by side, left to right.
     Row,
+    /// Children stacked, top to bottom.
     Column,
 }
 
+/// Cross-axis alignment of children (`align-items`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Align {
+    /// At the start of the cross axis.
     Start,
+    /// Centered on the cross axis.
     Center,
+    /// At the end of the cross axis.
     End,
+    /// Stretched to fill the cross axis.
     Stretch,
 }
 
+/// Main-axis distribution of children (`justify-content`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Justify {
+    /// Packed at the start (default).
     Start,
+    /// Packed in the center.
     Center,
+    /// Packed at the end.
     End,
+    /// First child at the start, last at the end, the free space split between the others.
     SpaceBetween,
 }
 
 /// What happens to children that extend past the element's box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
+    /// Content is not clipped and may draw outside the box.
     Visible,
     /// Clipped to the box.
     Hidden,
@@ -130,24 +154,30 @@ pub enum Overscroll {
     Contain,
 }
 
+/// Pixels per spacing unit (4): `.p(2.0)` = 8px.
 pub const SCALE: f32 = 4.0;
 
 /// Drop shadow behind the box (CSS `box-shadow` without `inset`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
+    /// Horizontal offset, px (positive = right).
     pub dx: f32,
+    /// Vertical offset, px (positive = down).
     pub dy: f32,
     /// soft edge width in px
     pub blur: f32,
     /// grows (or shrinks, if negative) the shadow box on every side
     pub spread: f32,
+    /// Shadow color, including its opacity.
     pub color: Color,
 }
 
 /// Two-stop linear gradient replacing the flat `bg`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gradient {
+    /// Color at the start of the gradient.
     pub from: Color,
+    /// Color at the end of the gradient.
     pub to: Color,
     /// CSS angle: 0 = to top, 90 = to right, 180 = to bottom (default for `gradient_y`)
     pub angle_deg: f32,
@@ -161,52 +191,255 @@ impl Gradient {
     }
 }
 
+/// A glass panel or lens in place of a plain background (see `gui_core::GlassLook`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glass {
+    /// Panel or lens.
+    pub kind: gui_core::GlassKind,
+    /// The four user-adjustable settings (each 0..=100).
+    pub params: gui_core::GlassParams,
+    /// dark or light glass (the tint and dimming follow the theme)
+    pub dark: bool,
+    /// cap the rim band at this many px (thin edge for small panels)
+    pub rim_cap: Option<f32>,
+    /// Optional soft shadow outside the panel.
+    pub shadow: Option<gui_core::GlassShadow>,
+    /// names the glass for `backdrop_luma` (hash of `.name`), 0 = unnamed
+    pub tag: u64,
+    /// the picture behind it is the desktop (needs a window with `desktop_glass`), not the UI drawn before it
+    pub desktop: bool,
+    /// the glass fills the whole window: its corners are left to the system's own rounding instead of cut here
+    pub fill_window: bool,
+    /// Regular (legible, default) or clear (see-through, for small controls over media).
+    pub variant: gui_core::GlassVariant,
+    /// The tint color (r, g, b, 0..1) in place of the shipped dark gray / white; the theme's
+    /// base color or an accent. `None`: the shipped tint.
+    pub tint_rgb: Option<[f32; 3]>,
+    /// A black dimming layer under the glass, 0..1 (Apple suggests 0.35 under clear glass over
+    /// bright content).
+    pub dim: f32,
+    /// Opacity of the tint layer, 0..1, replacing what the tint setting gives (which is much
+    /// weaker for dark glass than for light). `None`: the setting decides.
+    pub tint_alpha: Option<f32>,
+}
+
+impl Glass {
+    /// A frosted panel with the shipped look, dark.
+    pub fn pane() -> Glass {
+        Glass {
+            kind: gui_core::GlassKind::Pane,
+            params: gui_core::GlassParams::DEFAULT,
+            dark: true,
+            rim_cap: None,
+            shadow: None,
+            tag: 0,
+            desktop: false,
+            fill_window: false,
+            variant: gui_core::GlassVariant::Regular,
+            tint_rgb: None,
+            dim: 0.0,
+            tint_alpha: None,
+        }
+    }
+    /// The clear variant: see-through, little blur, no darkening. For small controls over
+    /// photos and video; add `.dim(0.35)` over bright content.
+    pub fn clear() -> Glass {
+        Glass {
+            variant: gui_core::GlassVariant::Clear,
+            ..Glass::pane()
+        }
+    }
+    /// The optical look this glass asks the renderer for.
+    pub fn look(&self) -> gui_core::GlassLook {
+        let mut l = match self.variant {
+            gui_core::GlassVariant::Regular => {
+                gui_core::GlassLook::regular(self.dark, &self.params)
+            }
+            gui_core::GlassVariant::Clear => gui_core::GlassLook::clear(self.dark, &self.params),
+        };
+        if self.kind == gui_core::GlassKind::Lens {
+            // a lens has a tint of its own (the clear piece on a panel)
+            if let Some(c) = self.tint_rgb {
+                l.lens.tint[..3].copy_from_slice(&c);
+            }
+            if let Some(a) = self.tint_alpha {
+                l.lens.tint[3] = a.clamp(0.0, 1.0);
+            }
+        } else {
+            if let Some(c) = self.tint_rgb {
+                l = l.tinted(c);
+            }
+            if let Some(a) = self.tint_alpha {
+                l.tint[3] = a.clamp(0.0, 1.0);
+            }
+        }
+        if self.dim > 0.0 {
+            l = l.dimmed(self.dim);
+        }
+        l
+    }
+    /// Regular or clear.
+    pub fn variant(mut self, v: gui_core::GlassVariant) -> Self {
+        self.variant = v;
+        self
+    }
+    /// Tint color of the glass (alpha comes from the tint setting).
+    pub fn tint_color(mut self, c: Color) -> Self {
+        self.tint_rgb = Some([c.r, c.g, c.b]);
+        self
+    }
+    /// Opacity of the tint layer (0..1) instead of the one the tint setting gives.
+    pub fn tint_alpha(mut self, a: f32) -> Self {
+        self.tint_alpha = Some(a);
+        self
+    }
+    /// A black dimming layer of this opacity under the glass.
+    pub fn dim(mut self, a: f32) -> Self {
+        self.dim = a.clamp(0.0, 1.0);
+        self
+    }
+    /// A clear lens (selection pill) for use inside a pane.
+    pub fn lens() -> Glass {
+        Glass {
+            kind: gui_core::GlassKind::Lens,
+            ..Glass::pane()
+        }
+    }
+    /// Blur amount, 0..=100 (default 52).
+    pub fn frost(mut self, v: f32) -> Self {
+        self.params.frost = v;
+        self
+    }
+    /// How much of the theme tone lies over the picture, 0..=100 (default 50).
+    pub fn tint(mut self, v: f32) -> Self {
+        self.params.tint = v;
+        self
+    }
+    /// Thickness of the bending rim, 0..=100 (default 67).
+    pub fn refraction(mut self, v: f32) -> Self {
+        self.params.refraction = v;
+        self
+    }
+    /// Color saturation of what shows through, 0..=100 (default 62).
+    pub fn saturation(mut self, v: f32) -> Self {
+        self.params.saturation = v;
+        self
+    }
+    /// Set all four settings (frost, tint, refraction, saturation) at once.
+    pub fn params(mut self, p: gui_core::GlassParams) -> Self {
+        self.params = p;
+        self
+    }
+    /// Dark (`true`, default) or light glass.
+    pub fn dark(mut self, dark: bool) -> Self {
+        self.dark = dark;
+        self
+    }
+    /// Glass over the desktop behind the window instead of over the UI (window must have `desktop_glass`).
+    pub fn desktop(mut self) -> Self {
+        self.desktop = true;
+        self
+    }
+    /// For a pane that covers the whole window: do not cut rounded corners (Windows 11 rounds the window itself,
+    /// and two different curves leave a gap). Use with `rounded(0)`.
+    pub fn fill_window(mut self) -> Self {
+        self.fill_window = true;
+        self
+    }
+    /// Cap the rim band at `px` logical px, for a thin edge on small panels.
+    pub fn thin_rim(mut self, px: f32) -> Self {
+        self.rim_cap = Some(px);
+        self
+    }
+    /// A soft shadow outside the panel (opacity 0..1, offset down, reach), drawn in the same pass.
+    pub fn shadow(mut self, opacity: f32, dy: f32, blur: f32) -> Self {
+        self.shadow = Some(gui_core::GlassShadow { opacity, dy, blur });
+        self
+    }
+}
+
 /// A partial style: only the `Some` fields override.
 #[derive(Clone, Debug, Default)]
 pub struct StyleRefinement {
     // layout
+    /// Width: px, fraction of the parent or auto.
     pub width: Option<Length>,
+    /// Height: px, fraction of the parent or auto.
     pub height: Option<Length>,
+    /// Main axis of the children (row or column).
     pub direction: Option<Direction>,
+    /// Space between children, px.
     pub gap: Option<f32>,
     /// top, right, bottom, left
     pub padding: [Option<f32>; 4],
+    /// Cross-axis alignment of children.
     pub align_items: Option<Align>,
+    /// Main-axis distribution of children.
     pub justify: Option<Justify>,
+    /// Share of the free main-axis space this element takes (0 = none).
     pub flex_grow: Option<f32>,
+    /// Share of the overflow this element gives up when the line is too short.
     pub flex_shrink: Option<f32>,
     /// initial main size before grow/shrink (`0` + grow 1 = "share the free space")
     pub basis: Option<Length>,
+    /// Children wrap onto further lines when they do not fit.
     pub flex_wrap: Option<bool>,
     /// top, right, bottom, left
     pub margin: [Option<f32>; 4],
+    /// Minimum width.
     pub min_width: Option<Length>,
+    /// Minimum height.
     pub min_height: Option<Length>,
+    /// Maximum width.
     pub max_width: Option<Length>,
+    /// Maximum height.
     pub max_height: Option<Length>,
     /// Out of flow: positioned by `inset` relative to the parent, ignored by siblings' layout.
     pub absolute: Option<bool>,
     /// top, right, bottom, left (only meaningful with `absolute`)
     pub inset: [Option<f32>; 4],
+    /// Horizontal overflow handling.
     pub overflow_x: Option<Overflow>,
+    /// Vertical overflow handling.
     pub overflow_y: Option<Overflow>,
+    /// What the wheel does when this scroll container hits its end.
     pub overscroll: Option<Overscroll>,
     // visual
+    /// Background fill.
     pub bg: Option<Color>,
+    /// Border thickness, px.
     pub border_width: Option<f32>,
+    /// Border color.
     pub border_color: Option<Color>,
+    /// Corner radii, px.
     pub radius: Option<Corners>,
+    /// Drop shadow behind the box.
     pub shadow: Option<Shadow>,
+    /// Gradient fill replacing the flat `bg`.
     pub gradient: Option<Gradient>,
     /// 0..=1, multiplies the alpha of this element and everything inside it. Not inherited.
     pub opacity: Option<f32>,
     /// Paint (and hit-test) order among siblings; higher is on top, ties keep tree order.
     pub z_index: Option<i32>,
+    /// Text color for this element and below (inherited).
     pub text_color: Option<Color>,
+    /// On a named glass element: the text color for its subtree on a dark backdrop and on a
+    /// light one, chosen from the measured brightness behind it (see `text_on_glass`).
+    pub text_auto: Option<(Color, Color)>,
+    /// Marks `text_color` as the theme's own choice with this strength (1 = full, less = a
+    /// fainter role like muted or disabled): under a `text_on_glass` ancestor the glass's
+    /// color replaces it, scaled by the strength. See `text_color_themed`.
+    pub text_themed: Option<f32>,
+    /// Font size in px for text in this element.
     pub text_size: Option<f32>,
+    /// Density step -2..=2 for this element and below (inherited); widgets scale their
+    /// heights, paddings and text with it. 0 is the theme's normal size.
+    pub density: Option<i8>,
     /// Face of the text in this element and below (inherited): family, weight, italic.
     pub font_family: Option<gui_core::FamilyId>,
+    /// Font weight, 100..=900 (400 normal, 700 bold); inherited.
     pub font_weight: Option<u16>,
+    /// Italic text; inherited.
     pub font_italic: Option<bool>,
     /// Text stays on one line (buttons, badges, tabs) instead of wrapping at the box width.
     pub nowrap: Option<bool>,
@@ -224,22 +457,37 @@ pub struct StyleRefinement {
     /// The curve of `transition` and `layout_transition` (default: ease-out). A spring gives
     /// them a little overshoot.
     pub ease: Option<Easing>,
+    /// Glass instead of a plain background: frosts and bends what is drawn behind it.
+    pub glass: Option<Glass>,
     // state variants (layered over the base style, see `resolve`)
+    /// Layer applied while the pointer is over this node.
     pub hover: Option<Box<StyleRefinement>>,
+    /// Applies while the pointer is over this node or any ancestor of it (`.group_hover(..)`).
+    pub group_hover: Option<Box<StyleRefinement>>,
+    /// Layer applied while this node is pressed.
     pub active: Option<Box<StyleRefinement>>,
+    /// Layer applied while this node is keyboard-focused.
     pub focus: Option<Box<StyleRefinement>>,
+    /// Layer applied while this node is, or contains, the keyboard-focused element.
     pub focus_inside: Option<Box<StyleRefinement>>,
+    /// Layer applied while this node or an ancestor is disabled.
     pub disabled: Option<Box<StyleRefinement>>,
 }
 
 /// Which state layers apply to a node right now.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StyleState {
+    /// the pointer is over this node
     pub hover: bool,
+    /// the pointer is over this node or one of its ancestors
+    pub group_hover: bool,
+    /// the node is pressed
     pub active: bool,
+    /// the node is keyboard-focused
     pub focus: bool,
     /// the node is, or sits inside, the keyboard-focused element
     pub focus_inside: bool,
+    /// the node or an ancestor is disabled
     pub disabled: bool,
 }
 
@@ -255,7 +503,7 @@ impl StyleRefinement {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
                flex_shrink, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, shadow, gradient, opacity, z_index, text_color, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, layout_transition_ms, ease);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, layout_transition_ms, ease, glass, density);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -284,6 +532,7 @@ impl StyleRefinement {
             }
         }
         layer(&mut self.hover, &o.hover);
+        layer(&mut self.group_hover, &o.group_hover);
         layer(&mut self.active, &o.active);
         layer(&mut self.focus, &o.focus);
         layer(&mut self.focus_inside, &o.focus_inside);
@@ -299,6 +548,7 @@ impl StyleRefinement {
         // every field except the variant boxes is `Copy`, so this stays correct as fields are added
         let mut out = StyleRefinement {
             hover: None,
+            group_hover: None,
             active: None,
             focus: None,
             focus_inside: None,
@@ -310,6 +560,11 @@ impl StyleRefinement {
                 out.refine(d);
             }
         } else {
+            if st.group_hover {
+                if let Some(g) = &self.group_hover {
+                    out.refine(g);
+                }
+            }
             if st.hover {
                 if let Some(h) = &self.hover {
                     out.refine(h);
@@ -337,6 +592,7 @@ impl StyleRefinement {
 
 /// Implement `style_mut` and you get the whole Tailwind-like API.
 pub trait Styled: Sized {
+    /// Access to the style being built; the one method an element implements.
     fn style_mut(&mut self) -> &mut StyleRefinement;
 
     /// Lay a prepared style over this element's: reusable "classes" built with
@@ -347,10 +603,12 @@ pub trait Styled: Sized {
     }
 
     // ---- layout ----
+    /// Lay children out left to right.
     fn flex_row(mut self) -> Self {
         self.style_mut().direction = Some(Direction::Row);
         self
     }
+    /// Lay children out top to bottom.
     fn flex_col(mut self) -> Self {
         self.style_mut().direction = Some(Direction::Column);
         self
@@ -362,7 +620,8 @@ pub trait Styled: Sized {
         s.overflow_y = Some(Overflow::Hidden);
         self
     }
-    /// Clip and scroll vertically.
+    /// Clip and scroll vertically: mouse wheel, touch pad, PageUp/PageDown and a draggable
+    /// scrollbar thumb at the right edge (thin; wider while hovered or dragged).
     fn overflow_y_scroll(mut self) -> Self {
         self.style_mut().overflow_y = Some(Overflow::Scroll);
         self
@@ -378,10 +637,12 @@ pub trait Styled: Sized {
         self.style_mut().overscroll = Some(Overscroll::Chain);
         self
     }
+    /// Keep the wheel in this container when it hits its end (the default, see `Overscroll`).
     fn overscroll_contain(mut self) -> Self {
         self.style_mut().overscroll = Some(Overscroll::Contain);
         self
     }
+    /// Clip and scroll on both axes.
     fn overflow_scroll(self) -> Self {
         self.overflow_x_scroll().overflow_y_scroll()
     }
@@ -393,6 +654,7 @@ pub trait Styled: Sized {
         s.basis = Some(Length::Px(0.0));
         self
     }
+    /// Take free space in proportion 1 (`flex_grow(1.0)`), without changing shrink or basis.
     fn grow(mut self) -> Self {
         self.style_mut().flex_grow = Some(1.0);
         self
@@ -413,22 +675,27 @@ pub trait Styled: Sized {
         self.style_mut().basis = Some(Length::Px(n * SCALE));
         self
     }
+    /// Let children wrap onto further lines when they don't fit.
     fn flex_wrap(mut self) -> Self {
         self.style_mut().flex_wrap = Some(true);
         self
     }
+    /// Minimum width, scale units.
     fn min_w(mut self, n: f32) -> Self {
         self.style_mut().min_width = Some(Length::Px(n * SCALE));
         self
     }
+    /// Minimum height, scale units.
     fn min_h(mut self, n: f32) -> Self {
         self.style_mut().min_height = Some(Length::Px(n * SCALE));
         self
     }
+    /// Maximum width, scale units.
     fn max_w(mut self, n: f32) -> Self {
         self.style_mut().max_width = Some(Length::Px(n * SCALE));
         self
     }
+    /// Maximum height, scale units.
     fn max_h(mut self, n: f32) -> Self {
         self.style_mut().max_height = Some(Length::Px(n * SCALE));
         self
@@ -438,6 +705,7 @@ pub trait Styled: Sized {
         self.style_mut().width = Some(Length::Percent(f));
         self
     }
+    /// Fraction of the parent's height, `0.5` = half.
     fn h_frac(mut self, f: f32) -> Self {
         self.style_mut().height = Some(Length::Percent(f));
         self
@@ -449,22 +717,27 @@ pub trait Styled: Sized {
         self.style_mut().absolute = Some(true);
         self
     }
+    /// Distance from the parent's top edge (scale units); needs `absolute`.
     fn top(mut self, n: f32) -> Self {
         self.style_mut().inset[0] = Some(n * SCALE);
         self
     }
+    /// Distance from the parent's right edge (scale units); needs `absolute`.
     fn right(mut self, n: f32) -> Self {
         self.style_mut().inset[1] = Some(n * SCALE);
         self
     }
+    /// Distance from the parent's bottom edge (scale units); needs `absolute`.
     fn bottom(mut self, n: f32) -> Self {
         self.style_mut().inset[2] = Some(n * SCALE);
         self
     }
+    /// Distance from the parent's left edge (scale units); needs `absolute`.
     fn left(mut self, n: f32) -> Self {
         self.style_mut().inset[3] = Some(n * SCALE);
         self
     }
+    /// Same distance (scale units) from all four edges of the parent; needs `absolute`.
     fn inset(mut self, n: f32) -> Self {
         self.style_mut().inset = [Some(n * SCALE); 4];
         self
@@ -476,107 +749,132 @@ pub trait Styled: Sized {
         self.style_mut().margin = e.into().sides();
         self
     }
+    /// Left and right margin, scale units.
     fn mx(mut self, n: f32) -> Self {
         let s = self.style_mut();
         s.margin[1] = Some(n * SCALE);
         s.margin[3] = Some(n * SCALE);
         self
     }
+    /// Top and bottom margin, scale units.
     fn my(mut self, n: f32) -> Self {
         let s = self.style_mut();
         s.margin[0] = Some(n * SCALE);
         s.margin[2] = Some(n * SCALE);
         self
     }
+    /// Top margin, scale units.
     fn mt(mut self, n: f32) -> Self {
         self.style_mut().margin[0] = Some(n * SCALE);
         self
     }
+    /// Right margin, scale units.
     fn mr(mut self, n: f32) -> Self {
         self.style_mut().margin[1] = Some(n * SCALE);
         self
     }
+    /// Bottom margin, scale units.
     fn mb(mut self, n: f32) -> Self {
         self.style_mut().margin[2] = Some(n * SCALE);
         self
     }
+    /// Left margin, scale units.
     fn ml(mut self, n: f32) -> Self {
         self.style_mut().margin[3] = Some(n * SCALE);
         self
     }
+    /// Top padding, scale units.
     fn pt(mut self, n: f32) -> Self {
         self.style_mut().padding[0] = Some(n * SCALE);
         self
     }
+    /// Right padding, scale units.
     fn pr(mut self, n: f32) -> Self {
         self.style_mut().padding[1] = Some(n * SCALE);
         self
     }
+    /// Bottom padding, scale units.
     fn pb(mut self, n: f32) -> Self {
         self.style_mut().padding[2] = Some(n * SCALE);
         self
     }
+    /// Left padding, scale units.
     fn pl(mut self, n: f32) -> Self {
         self.style_mut().padding[3] = Some(n * SCALE);
         self
     }
+    /// Align children to the start of the cross axis.
     fn items_start(mut self) -> Self {
         self.style_mut().align_items = Some(Align::Start);
         self
     }
+    /// Center children on the cross axis.
     fn items_center(mut self) -> Self {
         self.style_mut().align_items = Some(Align::Center);
         self
     }
+    /// Align children to the end of the cross axis.
     fn items_end(mut self) -> Self {
         self.style_mut().align_items = Some(Align::End);
         self
     }
+    /// Center children on the main axis.
     fn justify_center(mut self) -> Self {
         self.style_mut().justify = Some(Justify::Center);
         self
     }
+    /// Spread children along the main axis with the free space between them.
     fn justify_between(mut self) -> Self {
         self.style_mut().justify = Some(Justify::SpaceBetween);
         self
     }
+    /// Pack children at the end of the main axis.
     fn justify_end(mut self) -> Self {
         self.style_mut().justify = Some(Justify::End);
         self
     }
+    /// Space between children, scale units.
     fn gap(mut self, n: f32) -> Self {
         self.style_mut().gap = Some(n * SCALE);
         self
     }
 
     // ---- sizing ----
+    /// Width, scale units (`.w(4.0)` = 16px).
     fn w(mut self, n: f32) -> Self {
         self.style_mut().width = Some(Length::Px(n * SCALE));
         self
     }
+    /// Height, scale units (`.h(4.0)` = 16px).
     fn h(mut self, n: f32) -> Self {
         self.style_mut().height = Some(Length::Px(n * SCALE));
         self
     }
+    /// Width and height, both `n` scale units.
     fn size(self, n: f32) -> Self {
         self.w(n).h(n)
     }
+    /// Width in raw px.
     fn w_px(mut self, px: f32) -> Self {
         self.style_mut().width = Some(Length::Px(px));
         self
     }
+    /// Height in raw px.
     fn h_px(mut self, px: f32) -> Self {
         self.style_mut().height = Some(Length::Px(px));
         self
     }
+    /// Width 100% of the parent.
     fn w_full(mut self) -> Self {
         self.style_mut().width = Some(Length::Percent(1.0));
         self
     }
+    /// Height 100% of the parent.
     fn h_full(mut self) -> Self {
         self.style_mut().height = Some(Length::Percent(1.0));
         self
     }
+    /// Width and height 100% of the parent.
     fn size_full(self) -> Self {
         self.w_full().h_full()
     }
@@ -588,12 +886,14 @@ pub trait Styled: Sized {
         self.style_mut().padding = e.into().sides();
         self
     }
+    /// Left and right padding, scale units.
     fn px(mut self, n: f32) -> Self {
         let s = self.style_mut();
         s.padding[1] = Some(n * SCALE);
         s.padding[3] = Some(n * SCALE);
         self
     }
+    /// Top and bottom padding, scale units.
     fn py(mut self, n: f32) -> Self {
         let s = self.style_mut();
         s.padding[0] = Some(n * SCALE);
@@ -602,14 +902,17 @@ pub trait Styled: Sized {
     }
 
     // ---- visual ----
+    /// Background color.
     fn bg(mut self, c: Color) -> Self {
         self.style_mut().bg = Some(c);
         self
     }
+    /// Border thickness in raw px.
     fn border(mut self, px: f32) -> Self {
         self.style_mut().border_width = Some(px);
         self
     }
+    /// Border color.
     fn border_color(mut self, c: Color) -> Self {
         self.style_mut().border_color = Some(c);
         self
@@ -637,6 +940,7 @@ pub trait Styled: Sized {
         });
         self
     }
+    /// Grow (or shrink, if negative) the shadow box by `spread` px on every side; needs a `shadow` first.
     fn shadow_spread(mut self, spread: f32) -> Self {
         if let Some(sh) = &mut self.style_mut().shadow {
             sh.spread = spread;
@@ -647,6 +951,7 @@ pub trait Styled: Sized {
     fn shadow_sm(self) -> Self {
         self.shadow(0.0, 1.0, 4.0, Color::BLACK.with_alpha(0.30))
     }
+    /// Preset: medium elevation.
     fn shadow_md(self) -> Self {
         self.shadow(0.0, 4.0, 12.0, Color::BLACK.with_alpha(0.35))
     }
@@ -654,6 +959,7 @@ pub trait Styled: Sized {
     fn shadow_lg(self) -> Self {
         self.shadow(0.0, 10.0, 28.0, Color::BLACK.with_alpha(0.45))
     }
+    /// Remove the shadow.
     fn shadow_none(mut self) -> Self {
         self.style_mut().shadow = None;
         self
@@ -667,9 +973,11 @@ pub trait Styled: Sized {
         });
         self
     }
+    /// Vertical gradient from `top` to `bottom`.
     fn gradient_y(self, top: Color, bottom: Color) -> Self {
         self.gradient(top, bottom, 180.0)
     }
+    /// Horizontal gradient from `left` to `right`.
     fn gradient_x(self, left: Color, right: Color) -> Self {
         self.gradient(left, right, 90.0)
     }
@@ -678,16 +986,35 @@ pub trait Styled: Sized {
         self.style_mut().opacity = Some(o.clamp(0.0, 1.0));
         self
     }
+    /// Paint order among siblings; higher is on top.
     fn z_index(mut self, z: i32) -> Self {
         self.style_mut().z_index = Some(z);
         self
     }
+    /// Text color for this element and below (inherited).
     fn text_color(mut self, c: Color) -> Self {
         self.style_mut().text_color = Some(c);
         self
     }
+    /// The theme's own text color, for widgets: like `text_color(c)`, but inside a
+    /// `text_on_glass` ancestor the color chosen for the glass is used instead (multiplied by
+    /// `strength`: 1.0 for body text, about 0.65 for muted, 0.4 for disabled). Anything you set
+    /// with plain `text_color` is never replaced.
+    fn text_color_themed(mut self, c: Color, strength: f32) -> Self {
+        let s = self.style_mut();
+        s.text_color = Some(c);
+        s.text_themed = Some(strength);
+        self
+    }
+    /// Font size in raw px.
     fn text_size(mut self, px: f32) -> Self {
         self.style_mut().text_size = Some(px);
+        self
+    }
+    /// Density for this element and everything below it (inherited; a descendant's own
+    /// value wins): -2 extra small .. 0 normal .. 2 extra large. Widgets scale with it.
+    fn density(mut self, step: i8) -> Self {
+        self.style_mut().density = Some(step.clamp(-2, 2));
         self
     }
     /// Font family for the text in this element and below: a loaded font (`gui::font::load`)
@@ -702,25 +1029,32 @@ pub trait Styled: Sized {
         self.style_mut().font_weight = Some(w.clamp(1, 1000));
         self
     }
+    /// Font weight 300.
     fn font_light(self) -> Self {
         self.font_weight(300)
     }
+    /// Font weight 400.
     fn font_normal(self) -> Self {
         self.font_weight(400)
     }
+    /// Font weight 500.
     fn font_medium(self) -> Self {
         self.font_weight(500)
     }
+    /// Font weight 600.
     fn font_semibold(self) -> Self {
         self.font_weight(600)
     }
+    /// Font weight 700.
     fn font_bold(self) -> Self {
         self.font_weight(700)
     }
+    /// Italic text.
     fn italic(mut self) -> Self {
         self.style_mut().font_italic = Some(true);
         self
     }
+    /// Upright text.
     fn not_italic(mut self) -> Self {
         self.style_mut().font_italic = Some(false);
         self
@@ -731,6 +1065,15 @@ pub trait Styled: Sized {
     fn hover(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
         let r = f(StyleRefinement::default());
         self.style_mut().hover = Some(Box::new(r));
+        self
+    }
+
+    /// While the pointer is over this element or any ancestor (a hovered card shows its
+    /// buttons): `.group_hover(|s| s.opacity(1.0))`. Pointer only, keyboard focus never
+    /// triggers it. Pair with a base `.opacity(0.0)` and `.transition(..)`.
+    fn group_hover(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
+        let r = f(StyleRefinement::default());
+        self.style_mut().group_hover = Some(Box::new(r));
         self
     }
 
@@ -788,6 +1131,36 @@ pub trait Styled: Sized {
 
     /// The curve of `.transition(..)` and `.layout_transition(..)`: `Easing::spring(0.3)` for a
     /// springy settle, `Easing::Linear`, ...
+    /// Make this box a glass panel (frosts and bends what is drawn behind it).
+    fn glass(mut self) -> Self {
+        self.style_mut().glass = Some(Glass::pane());
+        self
+    }
+    /// A glass panel with your own settings.
+    fn glass_with(mut self, g: Glass) -> Self {
+        self.style_mut().glass = Some(g);
+        self
+    }
+    /// Text color for everything inside this glass element that picks one up from its
+    /// ancestors (text and icons without a color of their own), chosen by how bright the
+    /// picture behind the glass is: `on_dark` over a dark backdrop, `on_light` over a light one.
+    /// The glass must be named (`.name("dock")`) so the renderer measures it; unnamed glass
+    /// counts as dark. The choice has a small hysteresis so text doesn't flicker around the
+    /// middle. Built-in widgets (labels, buttons without a solid fill, icons, nav text) follow it too.
+    ///
+    /// ```ignore
+    /// div().glass().name("dock").text_on_glass(rgb(0xffffff), rgb(0x0f172a)).child(text("Dock"))
+    /// ```
+    fn text_on_glass(mut self, on_dark: Color, on_light: Color) -> Self {
+        self.style_mut().text_auto = Some((on_dark, on_light));
+        self
+    }
+    /// A clear, sharp piece of glass (a selection pill); put it inside a `.glass()` panel.
+    fn lens(mut self) -> Self {
+        self.style_mut().glass = Some(Glass::lens());
+        self
+    }
+    /// Set the curve of `.transition(..)` and `.layout_transition(..)` (default: ease-out).
     fn ease(mut self, e: Easing) -> Self {
         self.style_mut().ease = Some(e);
         self
@@ -923,6 +1296,7 @@ mod tests {
         let s = styled();
         let st = StyleState {
             hover: true,
+            group_hover: true,
             active: true,
             focus: true,
             focus_inside: true,

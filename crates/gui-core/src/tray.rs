@@ -22,10 +22,16 @@ pub enum TrayIcon {
     Image(Image),
     /// An SVG drawn in one color (the tray has no light / dark variant: pick a color that
     /// reads on both taskbars, or switch icons yourself).
-    Svg { svg: String, color: Color },
+    Svg {
+        /// the SVG source text
+        svg: String,
+        /// the color it is drawn in
+        color: Color,
+    },
 }
 
 impl TrayIcon {
+    /// An SVG icon drawn in `color`.
     pub fn svg(svg: impl Into<String>, color: Color) -> Self {
         TrayIcon::Svg {
             svg: svg.into(),
@@ -33,6 +39,7 @@ impl TrayIcon {
         }
     }
 
+    /// A colored bitmap icon.
     pub fn image(img: Image) -> Self {
         TrayIcon::Image(img)
     }
@@ -42,14 +49,20 @@ impl TrayIcon {
 /// ids are 1 and up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayItem {
+    /// id returned in `TrayEvent::Menu` (1 and up; 0 for a separator)
     pub id: u16,
+    /// text of the menu line
     pub label: String,
+    /// show a check mark
     pub checked: bool,
+    /// greyed out and not selectable
     pub disabled: bool,
+    /// a divider line instead of an item
     pub separator: bool,
 }
 
 impl TrayItem {
+    /// A menu item with `id` (clamped to at least 1) and `label`, enabled and unchecked.
     pub fn new(id: u16, label: impl Into<String>) -> Self {
         TrayItem {
             id: id.max(1),
@@ -60,6 +73,7 @@ impl TrayItem {
         }
     }
 
+    /// A divider line.
     pub fn separator() -> Self {
         TrayItem {
             id: 0,
@@ -70,11 +84,13 @@ impl TrayItem {
         }
     }
 
+    /// Show or hide the check mark.
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = on;
         self
     }
 
+    /// Grey the item out (`true`) or enable it.
     pub fn disabled(mut self, on: bool) -> Self {
         self.disabled = on;
         self
@@ -84,6 +100,7 @@ impl TrayItem {
 /// Everything the tray shows.
 #[derive(Clone, Debug)]
 pub struct TraySpec {
+    /// picture shown in the tray
     pub icon: TrayIcon,
     /// shown on hover (Windows keeps the first 127 characters)
     pub tooltip: String,
@@ -92,6 +109,7 @@ pub struct TraySpec {
 }
 
 impl TraySpec {
+    /// A tray icon with `icon` and `tooltip` and no menu.
     pub fn new(icon: TrayIcon, tooltip: impl Into<String>) -> Self {
         TraySpec {
             icon,
@@ -100,6 +118,7 @@ impl TraySpec {
         }
     }
 
+    /// Set the right-click menu items.
     pub fn menu(mut self, items: Vec<TrayItem>) -> Self {
         self.menu = items;
         self
@@ -111,7 +130,9 @@ impl TraySpec {
 pub enum TrayEvent {
     /// left click
     Click,
+    /// left double click
     DoubleClick,
+    /// middle click
     MiddleClick,
     /// right click (the menu, if any, was shown first)
     RightClick,
@@ -132,6 +153,7 @@ thread_local! {
     static SPEC: RefCell<Option<TraySpec>> = const { RefCell::new(None) };
 }
 
+/// Install the backend's tray implementation, applying an icon requested earlier.
 pub fn set_tray_control(c: Box<dyn TrayControl>) {
     // an icon asked for before the window existed (in `main`) appears now
     if let Some(spec) = SPEC.with(|s| s.borrow().clone()) {
@@ -145,6 +167,7 @@ pub fn set_tray_control(c: Box<dyn TrayControl>) {
 #[derive(Clone, Copy, Debug)]
 pub struct Tray;
 
+/// The handle to the tray icon.
 pub fn tray() -> Tray {
     Tray
 }
@@ -177,6 +200,7 @@ impl Tray {
         self.apply(None);
     }
 
+    /// Whether the icon is currently shown.
     pub fn is_visible(&self) -> bool {
         SPEC.with(|s| s.borrow().is_some())
     }
@@ -187,10 +211,12 @@ impl Tray {
         self.edit(|s| s.tooltip = t);
     }
 
+    /// Replace the icon.
     pub fn set_icon(&self, icon: TrayIcon) {
         self.edit(|s| s.icon = icon);
     }
 
+    /// Replace the right-click menu.
     pub fn set_menu(&self, items: Vec<TrayItem>) {
         self.edit(|s| s.menu = items);
     }

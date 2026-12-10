@@ -1036,6 +1036,16 @@ pub fn call_proc(prev: isize, hwnd: *mut c_void, msg: u32, wparam: usize, lparam
 /// Private message: "run the queued window commands".
 pub const WM_DRAIN: u32 = 0x8001;
 
+/// Private message: "messages from other threads are waiting" (see `gui_core::proxy`).
+pub const WM_PROXY: u32 = 0x8004;
+
+/// Wake the UI thread; safe from any thread (the window handle travels as an integer).
+pub fn post_proxy(hwnd: usize) {
+    unsafe {
+        PostMessageW(hwnd as *mut c_void, WM_PROXY, 0, 0);
+    }
+}
+
 /// Private message: "a web view reported something" (see `web.rs`).
 pub const WM_WEB: u32 = 0x8002;
 

@@ -5,8 +5,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod shots;
+
 use gui::prelude::*;
-use gui::widgets::{self as w, ButtonKind, TextField, theme as t};
+use gui::ui::rect_of;
+use gui::widgets::{self as w, TextField, theme as t};
 
 // ------------------------------------------------------------------- state
 
@@ -26,14 +29,17 @@ enum Page {
     Sizes,
     Ranges,
     Motion,
+    Glass,
+    Liquid,
     Gallery,
     Window,
     Web,
     Responsive,
+    Shots,
 }
 
 impl Page {
-    const ALL: [Page; 18] = [
+    const ALL: [Page; 21] = [
         Page::Layout,
         Page::Controls,
         Page::Inputs,
@@ -48,10 +54,13 @@ impl Page {
         Page::Sizes,
         Page::Ranges,
         Page::Motion,
+        Page::Glass,
+        Page::Liquid,
         Page::Gallery,
         Page::Window,
         Page::Web,
         Page::Responsive,
+        Page::Shots,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -68,11 +77,14 @@ impl Page {
             Page::Sizes => "Sizes",
             Page::Ranges => "Ranges",
             Page::Motion => "Motion",
+            Page::Glass => "Glass",
+            Page::Liquid => "Liquid Glass",
             Page::Gallery => "Big grid",
             Page::Themes => "Themes",
             Page::Window => "Window",
             Page::Web => "Web",
             Page::Responsive => "Responsive",
+            Page::Shots => "Shots",
         }
     }
 }
@@ -80,6 +92,8 @@ impl Page {
 #[derive(Clone)]
 enum Msg {
     Go(Page),
+    Toast(u8),
+    Undo,
     Check(usize, bool),
     Radio(usize),
     Toggle(bool),
@@ -116,6 +130,9 @@ enum Msg {
     Spring,
     SpinCtl(&'static str),
     MotionTab(usize),
+    GlassTab(usize),
+    DesktopGlass(bool),
+    GlassParam(u8, f32),
     Shuffle,
     ItemAdd,
     ItemRemove(u32),
@@ -151,6 +168,10 @@ enum WinAct {
     Topmost(bool),
     Shadow(bool),
     Backdrop(gui::core::Backdrop),
+    /// the whole window as glass over the desktop (the hyperglass look)
+    HyperGlass,
+    /// no window color at all: the desktop shows through wherever the UI paints nothing
+    Clear,
     Title,
     Minimize,
     Maximize,
@@ -173,6 +194,9 @@ const TREE: &[(usize, usize, &str, bool)] = &[
 
 struct Gallery {
     page: Page,
+    /// `GUI_SHOTS=<file>`: open on the Shots page and write the cell rectangles there
+    shots: Option<std::path::PathBuf>,
+    shots_json: RefCell<String>,
     checks: [bool; 3],
     radio: usize,
     toggle: bool,
@@ -186,6 +210,10 @@ struct Gallery {
     spring: bool,
     spin_note: &'static str,
     motion_tab: usize,
+    glass_tab: usize,
+    glass: gui::GlassParams,
+    /// WinAct::Clear: the root paints no background
+    bare: bool,
     shuffle: Vec<u32>,
     /// Big grid page: 3000 named thumbnails, made on first sight
     names: Rc<Vec<String>>,
@@ -302,8 +330,15 @@ fn make_thumb(i: usize) -> gui::core::Image {
 
 impl Gallery {
     fn new() -> Self {
+        let shots = std::env::var_os("GUI_SHOTS").map(std::path::PathBuf::from);
         Self {
-            page: Page::Layout,
+            page: if shots.is_some() {
+                Page::Shots
+            } else {
+                Page::Layout
+            },
+            shots,
+            shots_json: RefCell::default(),
             checks: [true, false, false],
             radio: 0,
             toggle: true,
@@ -313,6 +348,9 @@ impl Gallery {
             spring: false,
             spin_note: "stopped (waiting for Start)",
             motion_tab: 0,
+            glass_tab: 0,
+            glass: gui::GlassParams::DEFAULT,
+            bare: false,
             shuffle: (1..=5).collect(),
             names: Rc::new((0..3000).map(thumb_name).collect()),
             thumbs: Rc::default(),
@@ -408,6 +446,28 @@ impl App for Gallery {
     fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Go(p) => self.page = p,
+            Msg::Toast(k) => match k {
+                0 => gui::toast("Settings saved"),
+                1 => gui::toast(
+                    gui::Toast::new("Exported 128 items")
+                        .success()
+                        .detail("to Downloads"),
+                ),
+                2 => gui::toast(
+                    gui::Toast::new("Low disk space")
+                        .warning()
+                        .detail("1.2 GB left"),
+                ),
+                3 => gui::toast(
+                    gui::Toast::new("Upload failed")
+                        .error()
+                        .detail("connection reset"),
+                ),
+                4 => gui::toast(gui::Toast::new("Deleted 3 items").action("Undo", Msg::Undo)),
+                5 => gui::toast(gui::Toast::new("Syncing…").key("sync").sticky()),
+                _ => gui::dismiss_toast("sync"),
+            },
+            Msg::Undo => gui::toast(gui::Toast::new("Restored").success()),
             Msg::Check(i, v) => self.checks[i] = v,
             Msg::Radio(i) => self.radio = i,
             Msg::Toggle(v) => self.toggle = v,
@@ -436,7 +496,7 @@ impl App for Gallery {
             Msg::Search(f) => self.search = f,
             Msg::Bio(f) => self.bio = f,
             Msg::Site(i) => self.site = i,
-            Msg::Theme => t::toggle(),
+            Msg::Theme => t::toggle(), // HyperGlass stays on: its palette is derived from the theme
             Msg::Panel => self.panel = !self.panel,
             Msg::Sample(f) => self.sample = f,
             Msg::FontSize(v) => self.font_size = (10.0 + v * 38.0).round(),
@@ -515,6 +575,16 @@ impl App for Gallery {
                 };
             }
             Msg::MotionTab(i) => self.motion_tab = i,
+            Msg::GlassTab(i) => self.glass_tab = i,
+            Msg::DesktopGlass(on) => {
+                window().set_desktop_glass(on);
+            }
+            Msg::GlassParam(which, v) => match which {
+                0 => self.glass.frost = v,
+                1 => self.glass.tint = v,
+                2 => self.glass.refraction = v,
+                _ => self.glass.saturation = v,
+            },
             Msg::Glide => self.glide = !self.glide,
             Msg::Focus(name) => gui::ui::set_focus(name),
             Msg::UseTheme(name) => {
@@ -531,8 +601,24 @@ impl App for Gallery {
                     WinAct::Center => win.center(),
                     WinAct::Topmost(on) => win.set_topmost(on),
                     WinAct::Shadow(on) => win.set_undecorated_shadow(on),
+                    WinAct::Clear => {
+                        self.bare = true;
+                        win.set_desktop_glass(false);
+                        win.set_backdrop(gui::core::Backdrop::Opaque);
+                        w::hyper::disable();
+                    }
                     WinAct::Backdrop(b) => {
+                        self.bare = false;
+                        win.set_desktop_glass(false);
                         win.set_backdrop(b);
+                        w::hyper::disable();
+                    }
+                    WinAct::HyperGlass => {
+                        self.bare = false;
+                        win.set_backdrop(gui::core::Backdrop::Opaque);
+                        win.set_desktop_glass(true);
+                        // not read back from the window: its commands run a moment later
+                        w::hyper::enable();
                     }
                     WinAct::Title => {
                         self.title_n += 1;
@@ -572,6 +658,8 @@ impl App for Gallery {
                 Page::Sizes => self.sizes_page(),
                 Page::Ranges => self.ranges_page(),
                 Page::Motion => self.motion_page(),
+                Page::Glass => self.glass_page(),
+                Page::Liquid => self.liquid_page(),
                 Page::Gallery => self.big_grid_page(cx),
                 Page::Themes => self.themes_page(),
                 Page::Window => self.window_page(),
@@ -581,6 +669,7 @@ impl App for Gallery {
                 Page::Data => self.data_page(),
                 Page::Overlays => self.overlays_page(),
                 Page::Responsive => self.responsive_page(cx),
+                Page::Shots => self.shots_page(),
             });
 
         // wide: sidebar. narrow: horizontally scrolling tab strip on top.
@@ -618,11 +707,25 @@ impl App for Gallery {
                 .child(content)
         };
 
-        div()
-            .size_full()
-            .flex_col()
+        let mut root = div().size_full().flex_col();
+        if w::hyper::active() {
+            // HyperGlass (Window page): the whole window frosts and bends the desktop behind it.
+            // Regular glass darkens or lightens the picture itself, so text keeps the theme's
+            // color; `text_on_glass` measures the desktop *behind* the glass and would pick dark
+            // ink on a dark pane over a bright desktop.
+            root = root
+                .glass_with(w::hyper::window().params(self.glass))
+                .name("gallery-glass");
+        }
+        root
             // a system backdrop (Window page) shows through a transparent root
-            .bg(if gui::core::window().is_translucent() {
+            // the window is always cleared to transparent now, so the app paints its own
+            // background unless a material (backdrop, desktop glass, HyperGlass) is meant to show
+            .bg(if self.bare
+                || w::hyper::active()
+                || gui::core::window().backdrop() != gui::core::Backdrop::Opaque
+                || gui::core::window().desktop_glass()
+            {
                 Color::TRANSPARENT
             } else {
                 t::bg()
@@ -631,31 +734,36 @@ impl App for Gallery {
                 w::dialog(
                     "Delete project?",
                     w::muted("This cannot be undone. Esc or a click outside cancels."),
-                    vec![
-                        w::button_kind(ButtonKind::Secondary, "Cancel", Msg::Dialog(false), false),
-                        w::button_kind(ButtonKind::Danger, "Delete", Msg::Dialog(false), false),
-                    ],
                     Msg::Dialog(false),
                 )
+                .action(
+                    w::button("Cancel", Msg::Dialog(false))
+                        .tone(Tone::Neutral)
+                        .soft(),
+                )
+                .action(w::button("Delete", Msg::Dialog(false)).tone(Tone::Error))
+                .into_overlay()
             })
-            .child(w::titlebar(
-                "gui gallery",
-                cx,
-                vec![
-                    w::button_kind(
-                        ButtonKind::Secondary,
-                        if t::current() == t::Theme::Dark {
-                            "Light"
-                        } else {
-                            "Dark"
-                        },
-                        Msg::Theme,
-                        false,
-                    ),
-                    w::muted(format!("{} x {} px", cx.width as i32, cx.height as i32)),
-                    w::badge(format!("{:?}", cx.breakpoint()), t::accent()),
-                ],
-            ))
+            .child(
+                w::titlebar("gui gallery", cx.maximized)
+                    .extra(
+                        w::button(
+                            if t::current() == t::Theme::Dark {
+                                "Light"
+                            } else {
+                                "Dark"
+                            },
+                            Msg::Theme,
+                        )
+                        .tone(Tone::Neutral)
+                        .soft(),
+                    )
+                    .extra(w::muted(format!(
+                        "{} x {} px",
+                        cx.width as i32, cx.height as i32
+                    )))
+                    .extra(w::badge(format!("{:?}", cx.breakpoint())).tone(Tone::Accent)),
+            )
             .child(body)
     }
 }
@@ -689,15 +797,16 @@ impl Gallery {
 }
 
 /// Titled card with a one-line description.
-fn section(title: &str, desc: &str, body: Element<Msg>) -> Element<Msg> {
+fn section(title: &str, desc: &str, body: impl Into<Element<Msg>>) -> Element<Msg> {
     w::card(
         title.to_string(),
         div()
             .flex_col()
             .gap(3.0)
             .child(w::muted(desc.to_string()))
-            .child(body),
+            .child(body.into()),
     )
+    .into()
 }
 
 fn tile(label: &str, color: Color) -> Element<Msg> {
@@ -831,7 +940,7 @@ impl Gallery {
                         .absolute()
                         .top(2.0)
                         .right(2.0)
-                        .child(w::badge("absolute top/right", t::danger())),
+                        .child(w::badge("absolute top/right").tone(Tone::Error)),
                 ),
         );
 
@@ -917,11 +1026,15 @@ impl Gallery {
             .flex_row()
             .flex_wrap()
             .gap(3.0)
-            .child(button(ButtonKind::Primary, "Primary", false))
-            .child(button(ButtonKind::Secondary, "Secondary", false))
-            .child(button(ButtonKind::Ghost, "Ghost", false))
-            .child(button(ButtonKind::Danger, "Danger", false))
-            .child(button(ButtonKind::Primary, "Disabled", true))
+            .child(w::button("Primary", Msg::Clicked))
+            .child(
+                w::button("Secondary", Msg::Clicked)
+                    .tone(Tone::Neutral)
+                    .soft(),
+            )
+            .child(w::button("Ghost", Msg::Clicked).tone(Tone::Neutral).ghost())
+            .child(w::button("Danger", Msg::Clicked).tone(Tone::Error))
+            .child(w::button("Disabled", Msg::Clicked).disabled(true))
             .child(w::muted(format!("clicks: {}", self.clicks)));
 
         let checks = div().flex_col().children(
@@ -941,24 +1054,14 @@ impl Gallery {
         let level = div()
             .flex_col()
             .gap(3.0)
-            .child(w::progress(self.level as f32 / 10.0, t::accent()))
+            .child(w::progress(self.level as f32 / 10.0).tone(Tone::Accent))
             .child(
                 div()
                     .flex_row()
                     .items_center()
                     .gap(3.0)
-                    .child(w::button_kind(
-                        ButtonKind::Secondary,
-                        "-",
-                        Msg::Level(-1),
-                        false,
-                    ))
-                    .child(w::button_kind(
-                        ButtonKind::Secondary,
-                        "+",
-                        Msg::Level(1),
-                        false,
-                    ))
+                    .child(w::button("-", Msg::Level(-1)).tone(Tone::Neutral).soft())
+                    .child(w::button("+", Msg::Level(1)).tone(Tone::Neutral).soft())
                     .child(w::muted(format!("{} / 10", self.level))),
             );
 
@@ -1204,12 +1307,13 @@ impl Gallery {
             .flex_wrap()
             .gap(2.0)
             .children(t::names().into_iter().map(|n| {
-                let kind = if n == current {
-                    ButtonKind::Primary
+                let is_cur = n == current;
+                let b = w::button(n.clone(), Msg::UseTheme(n));
+                if is_cur {
+                    b
                 } else {
-                    ButtonKind::Secondary
-                };
-                w::button_kind(kind, n.clone(), Msg::UseTheme(n), false)
+                    b.tone(Tone::Neutral).soft()
+                }
             }));
         // every DaisyUI color on its own swatch, labeled in its -content color
         let swatch = |n: ColorName| {
@@ -1242,14 +1346,8 @@ impl Gallery {
                 .justify_center()
                 .child(text(n.name()).nowrap().text_size(12.0).text_color(fg))
         };
-        let tonal = |label: &str, n: ColorName| {
-            w::button_kind(
-                ButtonKind::Tonal(n),
-                label.to_string(),
-                Msg::Go(Page::Themes),
-                false,
-            )
-        };
+        let tonal =
+            |label: &str, n: Tone| w::button(label.to_string(), Msg::Go(Page::Themes)).tone(n);
         let m = t::current_def().metrics;
         div()
             .flex_col()
@@ -1275,18 +1373,18 @@ impl Gallery {
             ))
             .child(section(
                 "Buttons by color name",
-                "ButtonKind::Tonal(ColorName::Accent) picks the fill and its -content text color",
+                "Button::tone(Tone::Accent) picks the fill and its -content text color",
                 div()
                     .flex_row()
                     .flex_wrap()
                     .gap(2.0)
-                    .child(tonal("secondary", ColorName::Secondary))
-                    .child(tonal("accent", ColorName::Accent))
-                    .child(tonal("neutral", ColorName::Neutral))
-                    .child(tonal("info", ColorName::Info))
-                    .child(tonal("success", ColorName::Success))
-                    .child(tonal("warning", ColorName::Warning))
-                    .child(w::button_kind(ButtonKind::Danger, "error", Msg::Go(Page::Themes), false)),
+                    .child(tonal("secondary", Tone::Secondary))
+                    .child(tonal("accent", Tone::Accent))
+                    .child(tonal("neutral", Tone::Neutral))
+                    .child(tonal("info", Tone::Info))
+                    .child(tonal("success", Tone::Success))
+                    .child(tonal("warning", Tone::Warning))
+                    .child(w::button("error", Msg::Go(Page::Themes)).tone(Tone::Error)),
             ))
             .child(section(
                 "Metrics and classes",
@@ -1368,15 +1466,15 @@ impl Gallery {
             ))
             .child(section(
                 "Buttons",
-                "icon_button / icon_label_button: the icon recolors with hover, press and disabled",
+                "icon_button / button(..).icon(..): the icon recolors with hover, press and disabled",
                 row()
-                    .child(w::icon_button(ButtonKind::Primary, home.1.clone(), Msg::Go(Page::Icons), false))
-                    .child(w::icon_button(ButtonKind::Secondary, pipette.1.clone(), Msg::Go(Page::Icons), false))
-                    .child(w::icon_button(ButtonKind::Ghost, alert.1.clone(), Msg::Go(Page::Icons), false))
-                    .child(w::icon_button(ButtonKind::Danger, alert.1.clone(), Msg::Go(Page::Icons), false))
-                    .child(w::icon_button(ButtonKind::Secondary, home.1.clone(), Msg::Go(Page::Icons), true))
-                    .child(w::icon_label_button(ButtonKind::Primary, folder.1.clone(), "New folder", Msg::Go(Page::Icons), false))
-                    .child(w::icon_label_button(ButtonKind::Secondary, image.1.clone(), "Add image", Msg::Go(Page::Icons), false)),
+                    .child(w::icon_button(home.1.clone(), Msg::Go(Page::Icons)).tone(Tone::Primary).variant(Variant::Solid))
+                    .child(w::icon_button(pipette.1.clone(), Msg::Go(Page::Icons)).tone(Tone::Neutral).soft())
+                    .child(w::icon_button(alert.1.clone(), Msg::Go(Page::Icons)).tone(Tone::Neutral).ghost())
+                    .child(w::icon_button(alert.1.clone(), Msg::Go(Page::Icons)).tone(Tone::Error))
+                    .child(w::icon_button(home.1.clone(), Msg::Go(Page::Icons)).tone(Tone::Neutral).soft().disabled(true))
+                    .child(w::button("New folder", Msg::Go(Page::Icons)).icon(folder.1.clone()))
+                    .child(w::button("Add image", Msg::Go(Page::Icons)).icon(image.1.clone()).tone(Tone::Neutral).soft()),
             ))
             .child(section(
                 "Animation",
@@ -1408,12 +1506,7 @@ impl Gallery {
                     .flex_col()
                     .gap(3.0)
                     .child(
-                        div().flex_row().child(w::button_kind(
-                            ButtonKind::Secondary,
-                            if self.panel { "Hide" } else { "Show" },
-                            Msg::Panel,
-                            false,
-                        )),
+                        div().flex_row().child(w::button(if self.panel { "Hide" } else { "Show" }, Msg::Panel).tone(Tone::Neutral).soft()),
                     )
                     .child(
                         div().h(24.0).children(self.panel.then(|| {
@@ -1440,18 +1533,28 @@ impl Gallery {
         let (w, h) = win.size();
         let (x, y) = win.position();
         let act = |label: &str, a: WinAct| {
-            w::button_kind(ButtonKind::Secondary, label.to_string(), Msg::Win(a), false)
+            w::button(label.to_string(), Msg::Win(a))
+                .tone(Tone::Neutral)
+                .soft()
+        };
+        let hyper = win.desktop_glass();
+        let now = win.backdrop();
+        // the current choice is drawn solid
+        let pick = |label: &str, a: WinAct, on: bool| {
+            let b = w::button(label.to_string(), Msg::Win(a)).tone(if on {
+                Tone::Primary
+            } else {
+                Tone::Neutral
+            });
+            if on { b } else { b.soft() }
         };
         let tray_btn = |label: &str, a: TrayAct| {
-            w::button_kind(
-                ButtonKind::Secondary,
-                label.to_string(),
-                Msg::Tray(a),
-                false,
-            )
+            w::button(label.to_string(), Msg::Tray(a))
+                .tone(Tone::Neutral)
+                .soft()
         };
         let row = || div().flex_row().flex_wrap().gap(2.0);
-        let capable = std::env::var_os("GUI_TRANSPARENT").is_some();
+        let capable = transparent_enabled();
         div()
             .flex_col()
             .gap(4.0)
@@ -1499,12 +1602,7 @@ impl Gallery {
                     .child(act("Maximize", WinAct::Maximize))
                     .child(act("Restore", WinAct::Restore))
                     .child(act("Set title", WinAct::Title))
-                    .child(w::button_kind(
-                        ButtonKind::Danger,
-                        "Close",
-                        Msg::Win(WinAct::Close),
-                        false,
-                    )),
+                    .child(w::button("Close", Msg::Win(WinAct::Close)).tone(Tone::Error)),
             ))
             .child(section(
                 "Tray icon",
@@ -1521,15 +1619,17 @@ impl Gallery {
             .child(section(
                 "Backdrop",
                 if capable {
-                    "System material behind the window (Windows 11 22H2+). The page background is transparent while one is active."
+                    "What is behind the window (Windows 11 22H2+ for the system materials). Clear paints no window color at all: only the elements themselves show, the desktop is visible everywhere else. HyperGlass frosts and bends the desktop itself, see the Glass page. The page background is transparent while a material is active."
                 } else {
-                    "Needs a composited window: start with GUI_TRANSPARENT=1 (PowerShell: $env:GUI_TRANSPARENT=1) and run again."
+                    "Needs a composited window: the gallery starts with one unless GUI_TRANSPARENT=0 is set (PowerShell: Remove-Item Env:GUI_TRANSPARENT)."
                 },
                 row()
-                    .child(act("Opaque", WinAct::Backdrop(B::Opaque)))
-                    .child(act("Mica", WinAct::Backdrop(B::Mica)))
-                    .child(act("Acrylic", WinAct::Backdrop(B::Acrylic)))
-                    .child(act("Mica Alt", WinAct::Backdrop(B::Tabbed))),
+                    .child(pick("Opaque", WinAct::Backdrop(B::Opaque), !hyper && !self.bare && now == B::Opaque))
+                    .child(pick("Clear", WinAct::Clear, self.bare))
+                    .child(pick("Mica", WinAct::Backdrop(B::Mica), !hyper && !self.bare && now == B::Mica))
+                    .child(pick("Acrylic", WinAct::Backdrop(B::Acrylic), !hyper && now == B::Acrylic))
+                    .child(pick("Mica Alt", WinAct::Backdrop(B::Tabbed), !hyper && now == B::Tabbed))
+                    .child(pick("HyperGlass", WinAct::HyperGlass, hyper)),
             ))
     }
 
@@ -1626,8 +1726,7 @@ impl Gallery {
                         w::text_input(&self.grid_filter, Msg::GridFilter)
                             .placeholder("Filter by name  ( / )")
                             .focus_name("grid-search")
-                            .width(280.0)
-                            .build(),
+                            .width(280.0),
                     )
                     .child(w::muted(format!(
                         "{total} of {} shown, page {}/{pages}{}",
@@ -1641,10 +1740,457 @@ impl Gallery {
             .child(grid)
     }
 
-    fn motion_page(&self) -> Element<Msg> {
-        let btn = |label: &str, msg: Msg| {
-            w::button_kind(ButtonKind::Secondary, label.to_string(), msg, false)
+    /// The Liquid Glass reference: the same groups as the design reference (Buttons, Selection
+    /// & Input, Navigation, Menus & Overlays, Feedback), built from the library's own widgets.
+    /// Switch on HyperGlass (Window page) to see it as intended.
+    fn liquid_page(&self) -> Element<Msg> {
+        macro_rules! ico {
+            ($n:literal) => {
+                gui::icon_svg(include_str!(concat!("../assets/icons/", $n, ".svg")))
+            };
+        }
+        let row = || div().flex_row().flex_wrap().items_center().gap(3.0);
+        let col = || div().flex_col().gap(3.0);
+        let group = |title: &str, sub: &str, body: Element<Msg>| {
+            w::card(
+                title.to_string(),
+                div()
+                    .flex_col()
+                    .gap(3.0)
+                    .child(w::muted(sub.to_string()))
+                    .child(body),
+            )
+            .min_w(70.0)
+            .flex_1()
         };
+        let labeled = |cap: &str, el: Element<Msg>| {
+            col()
+                .items_center()
+                .gap(1.0)
+                .child(el)
+                .child(w::muted(cap.to_string()))
+        };
+        let click = || Msg::Clicked;
+
+        let buttons = group(
+            "Buttons",
+            "Controls that respond with fluid glass, depth, and light.",
+            col()
+                .child(
+                    row()
+                        .child(labeled(
+                            "Filled (Primary)",
+                            w::button("Button", click()).into(),
+                        ))
+                        .child(labeled(
+                            "Tinted",
+                            w::button("Button", click()).soft().into(),
+                        ))
+                        .child(labeled(
+                            "Plain",
+                            w::button("Button", click())
+                                .tone(Tone::Neutral)
+                                .ghost()
+                                .into(),
+                        ))
+                        .child(labeled(
+                            "Icon Only",
+                            w::icon_button(ico!("folder-plus"), click()).into(),
+                        )),
+                )
+                .child(
+                    row()
+                        .child(labeled(
+                            "Destructive",
+                            w::button("Delete", click()).tone(Tone::Error).soft().into(),
+                        ))
+                        .child(labeled(
+                            "Disabled",
+                            w::button("Button", click())
+                                .tone(Tone::Neutral)
+                                .soft()
+                                .disabled(true)
+                                .into(),
+                        ))
+                        .child(labeled(
+                            "Large",
+                            w::button("Button", click())
+                                .tone(Tone::Neutral)
+                                .soft()
+                                .sized(Size::Lg)
+                                .into(),
+                        )),
+                )
+                .into(),
+        );
+
+        let selection = group(
+            "Selection & Input",
+            "Common input controls with Liquid Glass.",
+            col()
+                .child(
+                    row()
+                        .child(labeled("On", w::toggle("", true, |_| Msg::Clicked).into()))
+                        .child(labeled(
+                            "Off",
+                            w::toggle("", self.toggle, Msg::Toggle).into(),
+                        ))
+                        .child(labeled(
+                            "Stepper",
+                            w::stepper(self.level, Msg::Level).range(0, 10).into(),
+                        )),
+                )
+                .child(labeled(
+                    "Slider",
+                    w::slider(self.volume, Msg::Volume).into(),
+                ))
+                .child(labeled(
+                    "Segmented Control",
+                    w::tabs(
+                        ["All", "Photos", "Videos"],
+                        self.glass_tab.min(2),
+                        Msg::GlassTab,
+                    )
+                    .into(),
+                ))
+                .child(
+                    row()
+                        .child(labeled(
+                            "Text Field",
+                            w::text_input(&self.name, Msg::Name).width(150.0).into(),
+                        ))
+                        .child(labeled(
+                            "Search Field",
+                            w::text_input(&self.size_text, Msg::Sample)
+                                .width(150.0)
+                                .into(),
+                        )),
+                )
+                .child(
+                    row()
+                        .child(w::checkbox("Checkbox", true, |_| Msg::Clicked))
+                        .child(w::checkbox("Checkbox", self.checks[1], |v| {
+                            Msg::Check(1, v)
+                        }))
+                        .child(w::radio("Radio", self.radio == 0, Msg::Radio(0)))
+                        .child(w::radio("Radio", self.radio == 1, Msg::Radio(1))),
+                )
+                .into(),
+        );
+
+        let navigation = group(
+            "Navigation",
+            "System navigation built with Liquid Glass, floating above content.",
+            col()
+                .child(labeled(
+                    "Tab Bar",
+                    w::tab_bar(
+                        [
+                            (ico!("house"), "Home"),
+                            (ico!("image-plus"), "Photos"),
+                            (ico!("link-2"), "Links"),
+                            (ico!("pipette"), "Library"),
+                        ],
+                        self.tab.min(3),
+                        Msg::Tab,
+                    )
+                    .into(),
+                ))
+                .child(labeled(
+                    "Toolbar (Actions)",
+                    w::toolbar()
+                        .child(
+                            w::icon_button(ico!("link-2"), click())
+                                .tone(Tone::Neutral)
+                                .ghost(),
+                        )
+                        .child(
+                            w::icon_button(ico!("folder-plus"), click())
+                                .tone(Tone::Neutral)
+                                .ghost(),
+                        )
+                        .child(
+                            w::icon_button(ico!("ellipsis"), click())
+                                .tone(Tone::Neutral)
+                                .ghost(),
+                        )
+                        .into(),
+                ))
+                .child(labeled(
+                    "Sidebar",
+                    w::list_view(
+                        ["All Files", "Recents", "Photos", "Deleted"],
+                        Some(2),
+                        4.0 * 12.0,
+                        |_| Msg::Clicked,
+                    )
+                    .into(),
+                ))
+                .into(),
+        );
+
+        let menus = group(
+            "Menus & Overlays",
+            "Menus, popovers, sheets, and alerts using Liquid Glass.",
+            row()
+                .items_start()
+                .child(labeled(
+                    "Contextual Menu",
+                    w::menu([
+                        w::menu_item("Copy", click()),
+                        w::menu_item("Share...", click()),
+                        w::menu_item("Move to...", click()),
+                        w::menu_item("Delete", click()),
+                    ])
+                    .width(36.0)
+                    .into(),
+                ))
+                .child(labeled(
+                    "Alert Dialog",
+                    w::dialog(
+                        "Delete Photo?",
+                        w::muted("This photo will be permanently deleted from your library."),
+                        click(),
+                    )
+                    .width(64.0)
+                    .action(w::button("Cancel", click()).soft())
+                    .action(w::button("Delete", click()).tone(Tone::Error).soft())
+                    .into(),
+                ))
+                .into(),
+        );
+
+        let feedback = group(
+            "Feedback & Utility",
+            "Status, progress, and auxiliary UI.",
+            col()
+                .child(labeled(
+                    "Progress Bar",
+                    w::progress(self.level as f32 / 10.0).into(),
+                ))
+                .child(
+                    row()
+                        .child(labeled("Spinner", w::spinner().size(8.0).into()))
+                        .child(labeled(
+                            "Badges",
+                            row()
+                                .gap(2.0)
+                                .child(w::badge("New").tone(Tone::Info))
+                                .child(w::badge("12").tone(Tone::Neutral))
+                                .child(w::badge("!").tone(Tone::Error))
+                                .into(),
+                        )),
+                )
+                .child(labeled(
+                    "Notification Banner",
+                    w::banner(
+                        ico!("triangle-alert"),
+                        "Update Available",
+                        "A new version is ready to install.",
+                    )
+                    .on_close(click())
+                    .into(),
+                ))
+                .child(
+                    row()
+                        .child(labeled("Tooltip", w::tooltip("This is a tooltip").into()))
+                        .child(labeled(
+                            "Disclosure Row",
+                            w::disclosure_row("Details", click()).into(),
+                        )),
+                )
+                .into(),
+        );
+
+        div()
+            .flex_col()
+            .gap(4.0)
+            .p(4.0)
+            .child(w::heading("Liquid Glass"))
+            .child(w::muted(
+                "Switch on HyperGlass on the Window page. F12 saves a screenshot (gui-screenshot-N.png).",
+            ))
+            .child(row().items_start().child(buttons).child(selection))
+            .child(row().items_start().child(navigation).child(menus))
+            .child(row().items_start().child(feedback))
+            .into()
+    }
+
+    fn glass_page(&self) -> Element<Msg> {
+        use gui::Glass;
+        let tabs = ["Photos", "Albums", "Shared", "Search"];
+        let tab_w = 26.0; // scale units: 104 px
+        // the picture the glass sits on: a gradient, big shapes and lines of text
+        let mut backdrop = div()
+            .w_full()
+            .h(100.0)
+            .rounded(4.0)
+            .gradient(rgb(0x1d4ed8), rgb(0xf97316), 120.0)
+            .flex_col()
+            .p(5.0)
+            .gap(1.0)
+            .child(
+                text("Frosted glass bends what is behind it")
+                    .text_size(26.0)
+                    .text_color(Color::WHITE),
+            );
+        for i in 0..8 {
+            backdrop = backdrop.child(
+                text(format!(
+                    "Row {i}  lorem ipsum dolor sit amet, consectetur adipiscing"
+                ))
+                .text_size(16.0)
+                .text_color(if i % 2 == 0 {
+                    Color::WHITE
+                } else {
+                    rgb(0xfde047)
+                }),
+            );
+        }
+        let blob = |l: f32, tp: f32, d: f32, c: Color| {
+            div()
+                .absolute()
+                .left(l)
+                .top(tp)
+                .w(d)
+                .h(d)
+                .rounded(d * 2.0)
+                .bg(c)
+        };
+        let g = Glass::pane().params(self.glass).shadow(0.35, 8.0, 24.0);
+        let mut bar = div()
+            .absolute()
+            .left(24.0)
+            .top(12.0)
+            .flex_row()
+            .p(2.0)
+            .rounded(10.0)
+            .glass_with(g)
+            .name("glass-bar")
+            .child(
+                // a clear lens under the selected tab; it glides with a spring, and sits before the labels so they stay sharp
+                div()
+                    .absolute()
+                    .top(2.0)
+                    .left(2.0 + self.glass_tab as f32 * tab_w)
+                    .w(tab_w)
+                    .h(9.0)
+                    .rounded(4.5)
+                    .lens()
+                    .layout_transition(380.0)
+                    .ease(Easing::spring(0.35)),
+            );
+        for (i, n) in tabs.iter().enumerate() {
+            bar = bar.child(
+                div()
+                    .w(tab_w)
+                    .h(9.0)
+                    .items_center()
+                    .justify_center()
+                    .on_click(Msg::GlassTab(i))
+                    .child(text(*n).text_color(Color::WHITE)),
+            );
+        }
+        let panel = div()
+            .absolute()
+            .left(30.0)
+            .top(34.0)
+            .w(70.0)
+            .h(28.0)
+            .rounded(8.0)
+            .glass_with(Glass::pane().params(self.glass).shadow(0.35, 8.0, 24.0))
+            .p(4.0)
+            .child(text("A panel").text_size(20.0).text_color(Color::WHITE));
+        // the variants of Liquid Glass side by side, over the same picture (`widgets::hyper`)
+        let variant = |left: f32, label: &str, g: gui::Glass| {
+            div()
+                .absolute()
+                .left(left)
+                .top(70.0)
+                .w(34.0)
+                .h(20.0)
+                .rounded(5.0)
+                .glass_with(g)
+                .items_center()
+                .justify_center()
+                .child(
+                    text(label.to_string())
+                        .text_size(14.0)
+                        .text_color(Color::WHITE),
+                )
+        };
+        let stage = div()
+            .w_full()
+            .h(100.0)
+            .child(backdrop)
+            .child(variant(110.0, "Regular", w::hyper::pane()))
+            .child(variant(150.0, "Clear", w::hyper::clear()))
+            .child(variant(190.0, "Clear + dim", w::hyper::clear_dimmed()))
+            .child(variant(
+                230.0,
+                "Prominent",
+                w::hyper::prominent(Tone::Primary),
+            ))
+            .child(blob(150.0, 6.0, 20.0, rgb(0x22c55e)))
+            .child(blob(190.0, 40.0, 14.0, rgb(0xef4444)))
+            .child(bar)
+            .child(panel);
+        let slider = |label: &str, which: u8, v: f32| {
+            div()
+                .flex_row()
+                .items_center()
+                .gap(3.0)
+                .child(w::muted(label.to_string()).w(14.0))
+                .child(div().w(60.0).child(w::slider(v / 100.0, move |x| {
+                    Msg::GlassParam(which, x * 100.0)
+                })))
+                .child(w::muted(format!("{v:.0}")))
+        };
+        // glass over the desktop: the window is left out of the screen capture and the pane
+        // below frosts whatever lies behind the window (move the window over something colorful)
+        let on = window().desktop_glass();
+        let desktop =
+            on.then(|| {
+                let g = Glass::pane()
+                    .params(self.glass)
+                    .shadow(0.35, 8.0, 24.0)
+                    .desktop();
+                div()
+                .flex_col()
+                .gap(2.0)
+                .p(4.0)
+                .rounded(8.0)
+                .glass_with(g)
+                .name("desktop-pane")
+                .child(w::heading("Glass over the desktop"))
+                .child(w::muted(
+                    "Text, muted text and the ghost button follow the brightness behind the pane.",
+                ))
+                .child(w::button("Ghost button", Msg::Clicked).tone(Tone::Neutral).ghost())
+            });
+        let lum = gui::ui::backdrop_luma("glass-bar")
+            .map_or("measuring...".to_string(), |l| format!("{l:.2}"));
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Glass"))
+            .child(w::muted(
+                "`.glass()` frosts and bends everything drawn before it (rim refraction, frost, tint, rim light); \
+                 `.lens()` is a clear piece on top, here under the selected tab. Switch on the desktop toggle below to frost what is behind the window.",
+            ))
+            .child(stage)
+            .child(w::toggle("Glass over the desktop (hyperglass)", on, Msg::DesktopGlass))
+            .children(desktop)
+            .child(slider("Frost", 0, self.glass.frost))
+            .child(slider("Tint", 1, self.glass.tint))
+            .child(slider("Refraction", 2, self.glass.refraction))
+            .child(slider("Saturation", 3, self.glass.saturation))
+            .child(w::muted(format!("brightness behind the bar (backdrop_luma): {lum}")))
+    }
+
+    fn motion_page(&self) -> Element<Msg> {
+        let btn =
+            |label: &str, msg: Msg| w::button(label.to_string(), msg).tone(Tone::Neutral).soft();
         let pop = div()
             .flex_row()
             .items_center()
@@ -1695,13 +2241,9 @@ impl Gallery {
                             .exit_space(ExitSpace::Collapse)
                             .child(text(format!("Item {id}")).text_color(t::text()))
                             .child(
-                                w::icon_button(
-                                    ButtonKind::Ghost,
-                                    gui::core::icon_svg(X_SVG),
-                                    Msg::ItemRemove(id),
-                                    false,
-                                )
-                                .h(7.0),
+                                w::icon_button(gui::core::icon_svg(X_SVG), Msg::ItemRemove(id))
+                                    .ghost()
+                                    .h(7.0),
                             )
                     })),
             );
@@ -1881,9 +2423,9 @@ impl Gallery {
 
     fn sizes_page(&self) -> Element<Msg> {
         use gui::widgets::theme::Size;
-        let row = |size: Size, name: &str| {
+        let row = |size: Size, name: &str| -> Element<Msg> {
             let sel = if matches!(size, Size::Md) { 1 } else { 0 };
-            size.of(|| {
+            {
                 div()
                     .flex_row()
                     .flex_wrap()
@@ -1891,32 +2433,27 @@ impl Gallery {
                     .gap(3.0)
                     .child(w::muted(name.to_string()).w(10.0))
                     .child(w::button("Button", Msg::Clicked))
-                    .child(w::button_kind(
-                        ButtonKind::Secondary,
-                        "Secondary",
-                        Msg::Clicked,
-                        false,
-                    ))
                     .child(
-                        w::text_input(&self.size_text, Msg::Sample)
-                            .size(size)
-                            .width(120.0)
-                            .build(),
+                        w::button("Secondary", Msg::Clicked)
+                            .tone(Tone::Neutral)
+                            .soft(),
                     )
-                    .child(w::select(
-                        &["One".to_string(), "Two".to_string()],
-                        sel,
-                        false,
-                        28.0,
-                        Msg::Clicked,
-                        |_| Msg::Clicked,
-                    ))
+                    .child(w::text_input(&self.size_text, Msg::Sample).width(120.0))
+                    .child(
+                        w::select(["One", "Two"])
+                            .selected(sel)
+                            .width(28.0)
+                            .on_toggle(Msg::Clicked)
+                            .on_pick(|_| Msg::Clicked),
+                    )
                     .child(w::checkbox("Check", self.checks[0], |v| Msg::Check(0, v)))
                     .child(w::radio("Radio", self.radio == 0, Msg::Radio(0)))
                     .child(w::toggle("Toggle", self.toggle, Msg::Toggle))
-                    .child(w::badge("badge", t::accent()))
+                    .child(w::badge("badge"))
                     .child(div().w(40.0).child(w::slider(self.volume, Msg::Volume)))
-            })
+                    .sized(size)
+            }
+            .into()
         };
         div()
             .flex_col()
@@ -1925,8 +2462,8 @@ impl Gallery {
             .child(w::muted(
                 "Size::Xs .. Xl scale heights, paddings, boxes and text around the theme's own \
                  size (Metrics::size_scale, default 0.2 per step). Widgets read the ambient \
-                 size: Size::Lg.of(|| w::button(..)) or w::lg(|| ..); text inputs and range \
-                 sliders also take .size(..).",
+                 size: put .sized(Size::Lg) (or .density(1)) on any container, or set it once on \
+                 the root.",
             ))
             .child(section(
                 "Xs - Xl",
@@ -1942,12 +2479,12 @@ impl Gallery {
             ))
             .child(section(
                 "Tabs",
-                "w::sm(|| w::tabs(..)) and w::lg(|| w::tabs(..)).",
+                "tabs(..).sized(Size::Sm) and .sized(Size::Lg); any container can do the same for everything inside it.",
                 div()
                     .flex_col()
                     .gap(2.0)
-                    .child(w::sm(|| w::tabs(&["One", "Two", "Three"], 0, Msg::Tab)))
-                    .child(w::lg(|| w::tabs(&["One", "Two", "Three"], 1, Msg::Tab))),
+                    .child(w::tabs(["One", "Two", "Three"], 0, Msg::Tab).sized(Size::Sm))
+                    .child(w::tabs(["One", "Two", "Three"], 1, Msg::Tab).sized(Size::Lg)),
             ))
     }
 
@@ -1982,8 +2519,7 @@ impl Gallery {
                     .child(
                         range_slider(&r[0], |v| Msg::Range(0, v))
                             .range(0.0, 100.0)
-                            .step(5.0)
-                            .build(),
+                            .step(5.0),
                     )
                     .child(show(&r[0])),
             ))
@@ -2000,8 +2536,7 @@ impl Gallery {
                             .pips(Pips::Labeled)
                             .pip_step(25.0)
                             .float(Float::Always)
-                            .format(|v| format!("{v:.0}%"))
-                            .build(),
+                            .format(|v| format!("{v:.0}%")),
                     )
                     .child(show(&r[1])),
             ))
@@ -2018,8 +2553,7 @@ impl Gallery {
                             .pushy(true)
                             .pips(Pips::Steps)
                             .pip_step(10.0)
-                            .color(rgb(0xf43f5e))
-                            .build(),
+                            .color(rgb(0xf43f5e)),
                     )
                     .child(show(&r[2])),
             ))
@@ -2033,17 +2567,15 @@ impl Gallery {
                         range_slider(&r[3], |v| Msg::Range(3, v))
                             .range(0.0, 10.0)
                             .step(0.5)
-                            .size(Size::Sm)
+                            .sized(Size::Sm)
                             .pips(Pips::Ends)
-                            .format(|v| format!("{v:.1}"))
-                            .build(),
+                            .format(|v| format!("{v:.1}")),
                     )
                     .child(
                         range_slider(&r[4], |v| Msg::Range(4, v))
                             .range(0.0, 100.0)
-                            .size(Size::Lg)
-                            .fill(RangeFill::Max)
-                            .build(),
+                            .sized(Size::Lg)
+                            .fill(RangeFill::Max),
                     ),
             ))
             .child(section(
@@ -2060,8 +2592,7 @@ impl Gallery {
                             .left_color(rgb(0x22c55e))
                             .center_color(rgb(0xf59e0b))
                             .right_color(rgb(0xef4444))
-                            .handle_color(rgb(0xf59e0b))
-                            .build(),
+                            .handle_color(rgb(0xf59e0b)),
                     )
                     .child(show(&r[6])),
             ))
@@ -2071,8 +2602,7 @@ impl Gallery {
                 range_slider(&r[5], |v| Msg::Range(5, v))
                     .range(0.0, 1.0)
                     .step(0.1)
-                    .disabled(true)
-                    .build(),
+                    .disabled(true),
             ))
     }
 
@@ -2151,7 +2681,7 @@ impl Gallery {
                 div()
                     .flex_col()
                     .gap(2.0)
-                    .child(w::text_input(&self.sample, Msg::Sample).width(420.0).build())
+                    .child(w::text_input(&self.sample, Msg::Sample).width(420.0))
                     .child(
                         div()
                             .flex_row()
@@ -2185,8 +2715,7 @@ impl Gallery {
                 "Inputs carry their own font (they measure it for the caret).",
                 w::text_input(&self.sample, Msg::Sample)
                     .font_family("Consolas")
-                    .width(420.0)
-                    .build(),
+                    .width(420.0),
             ))
     }
 
@@ -2213,12 +2742,8 @@ impl Gallery {
                     .flex_wrap()
                     .gap(2.0)
                     .children(SITES.iter().enumerate().map(|(i, (name, _))| {
-                        let kind = if i == self.site {
-                            ButtonKind::Primary
-                        } else {
-                            ButtonKind::Secondary
-                        };
-                        w::button_kind(kind, name.to_string(), Msg::Site(i), false).id(i)
+                        let b = w::button(name.to_string(), Msg::Site(i)).id(i);
+                        if i == self.site { b } else { b.tone(Tone::Neutral).soft() }
                     })),
             )
             .child(w::webview(SITES[self.site].1).w_full().h(120.0))
@@ -2249,21 +2774,18 @@ impl Gallery {
                             .placeholder("Your name")
                             .focus_name("name")
                             .on_submit(Msg::Submit)
-                            .width(320.0)
-                            .build(),
+                            .width(320.0),
                     )
                     .child(w::muted(format!("submitted: {}", self.submitted)))
                     .child(
                         w::text_input(&self.search, Msg::Search)
                             .placeholder("Fills the row")
-                            .focus_name("search")
-                            .build(),
+                            .focus_name("search"),
                     )
                     .child(
                         w::text_input(&TextField::new("read only for now"), |_| Msg::Clicked)
                             .disabled(true)
-                            .width(320.0)
-                            .build(),
+                            .width(320.0),
                     ),
             ))
             .child(section(
@@ -2278,35 +2800,34 @@ impl Gallery {
                             .flex_row()
                             .flex_wrap()
                             .gap(2.0)
-                            .child(w::button_kind(
-                                ButtonKind::Secondary,
-                                if self.focus_demo {
-                                    "Hide field"
-                                } else {
-                                    "Show field"
-                                },
-                                Msg::FocusDemo,
-                                false,
-                            ))
-                            .child(w::button_kind(
-                                ButtonKind::Secondary,
-                                "Focus name field",
-                                Msg::Focus("name"),
-                                false,
-                            ))
-                            .child(w::button_kind(
-                                ButtonKind::Secondary,
-                                "Focus search field",
-                                Msg::Focus("search"),
-                                false,
-                            )),
+                            .child(
+                                w::button(
+                                    if self.focus_demo {
+                                        "Hide field"
+                                    } else {
+                                        "Show field"
+                                    },
+                                    Msg::FocusDemo,
+                                )
+                                .tone(Tone::Neutral)
+                                .soft(),
+                            )
+                            .child(
+                                w::button("Focus name field", Msg::Focus("name"))
+                                    .tone(Tone::Neutral)
+                                    .soft(),
+                            )
+                            .child(
+                                w::button("Focus search field", Msg::Focus("search"))
+                                    .tone(Tone::Neutral)
+                                    .soft(),
+                            ),
                     )
                     .children(self.focus_demo.then(|| {
                         w::text_input(&self.search, Msg::Search)
                             .placeholder("I take focus when shown")
                             .autofocus(true)
                             .width(320.0)
-                            .build()
                     })),
             ))
             .child(section(
@@ -2315,12 +2836,7 @@ impl Gallery {
                 div()
                     .flex_col()
                     .gap(2.0)
-                    .child(
-                        w::text_area(&self.bio, Msg::Bio)
-                            .width(area_w)
-                            .rows(5)
-                            .build(),
-                    )
+                    .child(w::text_area(&self.bio, Msg::Bio).width(area_w).rows(5))
                     .child(w::muted(format!(
                         "{} chars, caret at byte {}",
                         self.bio.text().chars().count(),
@@ -2342,26 +2858,26 @@ impl Gallery {
             .flex_row()
             .flex_wrap()
             .gap(2.0)
-            .child(w::badge("info", t::accent()))
-            .child(w::badge("success", t::success()))
-            .child(w::badge("warning", t::warning()))
-            .child(w::badge("error", t::danger()));
+            .child(w::badge("info").tone(Tone::Info))
+            .child(w::badge("success").tone(Tone::Success))
+            .child(w::badge("warning").tone(Tone::Warning))
+            .child(w::badge("error").tone(Tone::Error));
 
         let avatars = div()
             .flex_row()
             .items_center()
             .gap(3.0)
-            .child(w::avatar("S", 6.0, palette()[0]))
-            .child(w::avatar("MK", 8.0, palette()[1]))
-            .child(w::avatar("JD", 11.0, palette()[2]))
-            .child(w::avatar("XL", 14.0, palette()[3]));
+            .child(w::avatar("S").diameter(6.0).tone(Tone::Accent))
+            .child(w::avatar("MK").diameter(8.0).tone(Tone::Info))
+            .child(w::avatar("JD").diameter(11.0).tone(Tone::Success))
+            .child(w::avatar("XL").diameter(14.0).tone(Tone::Warning));
 
         let bars = div()
             .flex_col()
             .gap(3.0)
-            .child(w::progress(0.2, t::accent()))
-            .child(w::progress(0.55, t::success()))
-            .child(w::progress(0.9, t::warning()));
+            .child(w::progress(0.2).tone(Tone::Accent))
+            .child(w::progress(0.55).tone(Tone::Success))
+            .child(w::progress(0.9).tone(Tone::Warning));
 
         let seps = div().flex_col().gap(3.0).child(w::separator()).child(
             div()
@@ -2370,9 +2886,9 @@ impl Gallery {
                 .items_center()
                 .gap(3.0)
                 .child(w::label("Left"))
-                .child(w::separator_v())
+                .child(w::separator().vertical())
                 .child(w::label("Middle"))
-                .child(w::separator_v())
+                .child(w::separator().vertical())
                 .child(w::label("Right")),
         );
 
@@ -2408,7 +2924,7 @@ impl Gallery {
             .flex_col()
             .gap(3.0)
             .child(w::tabs(
-                &["Overview", "Details", "Settings"],
+                ["Overview", "Details", "Settings"],
                 self.tab,
                 Msg::Tab,
             ))
@@ -2458,7 +2974,7 @@ impl Gallery {
             .children(rows);
 
         let items: Vec<String> = (0..30).map(|i| format!("Item {i}")).collect();
-        let list = w::list_view(&items, self.picked, 40.0, Msg::Pick);
+        let list = w::list_view(items, self.picked, 40.0, Msg::Pick);
 
         div()
             .flex_col()
@@ -2496,11 +3012,9 @@ impl Gallery {
             .child(section(
                 "Table",
                 "Column weights 2:1:1:1. Rows hover; striped.",
-                w::table(
-                    &["Name", "Status", "Score", "Date"],
-                    &rows,
-                    &[2.0, 1.0, 1.0, 1.0],
-                ),
+                w::table(["Name", "Status", "Score", "Date"])
+                    .rows(rows)
+                    .weights([2.0, 1.0, 1.0, 1.0]),
             ))
     }
 
@@ -2516,27 +3030,25 @@ impl Gallery {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let select = w::select(
-            &options,
-            self.select,
-            self.select_open,
-            44.0,
-            Msg::SelectToggle,
-            Msg::SelectPick,
-        );
+        let select = w::select(options)
+            .selected(self.select)
+            .open(self.select_open)
+            .width(44.0)
+            .on_toggle(Msg::SelectToggle)
+            .on_pick(Msg::SelectPick);
 
-        let menu_btn = button(ButtonKind::Secondary, "Actions", false)
+        let menu_btn = w::button("Actions", Msg::Clicked)
+            .tone(Tone::Neutral)
+            .soft()
             .on_click(Msg::MenuToggle)
             .overlay_if(self.menu_open, || {
                 gui::ui::Overlay::new(
-                    w::menu(
-                        36.0,
-                        vec![
-                            w::menu_item("Rename", Msg::MenuPick("rename")),
-                            w::menu_item("Duplicate", Msg::MenuPick("duplicate")),
-                            w::menu_item("Archive", Msg::MenuPick("archive")),
-                        ],
-                    ),
+                    w::menu([
+                        w::menu_item("Rename", Msg::MenuPick("rename")),
+                        w::menu_item("Duplicate", Msg::MenuPick("duplicate")),
+                        w::menu_item("Archive", Msg::MenuPick("archive")),
+                    ])
+                    .width(36.0),
                     gui::ui::Placement::BelowEnd,
                 )
                 .on_dismiss(Msg::MenuToggle)
@@ -2564,7 +3076,22 @@ impl Gallery {
             .child(section(
                 "Dialog",
                 "Modal: dims and blocks the page, traps Tab, returns focus when closed.",
-                button(ButtonKind::Primary, "Open dialog", false).on_click(Msg::Dialog(true)),
+                w::button("Open dialog", Msg::Clicked).on_click(Msg::Dialog(true)),
+            ))
+            .child(section(
+                "Toasts",
+                "gui::toast(..) from update: bottom-right stack, auto-dismiss, pauses on hover, click to dismiss. A keyed toast is replaced in place.",
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(2.0)
+                    .child(w::button("Info", Msg::Clicked).tone(Tone::Neutral).soft().on_click(Msg::Toast(0)))
+                    .child(w::button("Success", Msg::Clicked).tone(Tone::Neutral).soft().on_click(Msg::Toast(1)))
+                    .child(w::button("Warning", Msg::Clicked).tone(Tone::Neutral).soft().on_click(Msg::Toast(2)))
+                    .child(w::button("Error", Msg::Clicked).tone(Tone::Neutral).soft().on_click(Msg::Toast(3)))
+                    .child(w::button("With action", Msg::Clicked).tone(Tone::Neutral).soft().on_click(Msg::Toast(4)))
+                    .child(w::button("Start sync", Msg::Clicked).tone(Tone::Neutral).ghost().on_click(Msg::Toast(5)))
+                    .child(w::button("Stop sync", Msg::Clicked).tone(Tone::Neutral).ghost().on_click(Msg::Toast(6))),
             ))
     }
 
@@ -2576,7 +3103,7 @@ impl Gallery {
             _ => 4,
         };
         let cards: Vec<Element<Msg>> = (0..12)
-            .map(|i| w::card(format!("Card {}", i + 1), w::muted("Breakpoint columns")))
+            .map(|i| w::card(format!("Card {}", i + 1), w::muted("Breakpoint columns")).into())
             .collect();
         // fixed column count chosen from the breakpoint
         let mut it = cards.into_iter();
@@ -2641,11 +3168,9 @@ impl Gallery {
                             .enumerate()
                             .map(|(i, b)| {
                                 let on = cx.at_least(*b);
-                                w::badge(
-                                    format!("{:?}+", b),
-                                    if on { t::success() } else { t::muted() },
-                                )
-                                .id(i)
+                                w::badge(format!("{:?}+", b))
+                                    .tone(if on { Tone::Success } else { Tone::Neutral })
+                                    .id(i)
                             }),
                     ),
             );
@@ -2679,14 +3204,10 @@ impl Gallery {
                     .child(w::label("Always visible"))
                     .children(
                         cx.at_least(Breakpoint::Lg)
-                            .then(|| w::badge("Visible at Lg and up", t::accent())),
+                            .then(|| w::badge("Visible at Lg and up").tone(Tone::Accent)),
                     ),
             ))
     }
-}
-
-fn button(kind: ButtonKind, label: &str, disabled: bool) -> Element<Msg> {
-    w::button_kind(kind, label.to_string(), Msg::Clicked, disabled)
 }
 
 /// Load every .ttf / .otf in assets/fonts (next to this example's sources) before the window
@@ -2720,6 +3241,11 @@ fn tray_spec() -> TraySpec {
     ])
 }
 
+/// The gallery's window is composited unless `GUI_TRANSPARENT=0` (or `false`).
+fn transparent_enabled() -> bool {
+    std::env::var("GUI_TRANSPARENT").map_or(true, |v| !matches!(v.trim(), "0" | "false" | "no"))
+}
+
 fn main() {
     // shown from the start (the Window page can hide / show it again)
     gui::core::tray().show(tray_spec());
@@ -2750,6 +3276,10 @@ fn main() {
             .hover(|s| s.bg(t::lighten(t::color::accent(), 0.2)))
             .transition(120.0)
     });
+    // GUI_THEME=light (any theme name) starts on that theme; the screenshot script uses it
+    if let Ok(name) = std::env::var("GUI_THEME") {
+        t::apply(&name);
+    }
     // frameless: the titlebar above is ours (drag, min/max/close, snap layouts come from the OS)
     run_with(
         "gui gallery",
@@ -2757,8 +3287,8 @@ fn main() {
         WindowOptions {
             frameless: true,
             dark_mode: true,
-            // GUI_TRANSPARENT=1 composites the window so the Window page can switch backdrops
-            transparent: std::env::var_os("GUI_TRANSPARENT").is_some(),
+            // a composited window so the Window page can switch backdrops (GUI_TRANSPARENT=0 turns it off)
+            transparent: transparent_enabled(),
             ..WindowOptions::default()
         },
         Gallery::new(),

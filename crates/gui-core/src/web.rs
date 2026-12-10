@@ -3,7 +3,7 @@
 //! Give a web view a name in the view, then talk to it from anywhere on the UI thread:
 //!
 //! ```ignore
-//! // view:  widgets::webview_named("docs", "https://example.com")
+//! // view:  widgets::webview("https://example.com").web_name("docs")
 //! // update:
 //! Msg::ZoomIn => gui::web("docs").set_zoom_factor(gui::web("docs").zoom_factor() + 0.1),
 //! Msg::Ping => { gui::web("docs").post_message(r#"{"hello":"page"}"#); }
@@ -40,15 +40,28 @@ pub enum WebEvent {
     /// The page called `window.ipc.invoke(command, args)` and waits for the answer: reply with
     /// `web(name).resolve(id, json)` or `.reject(id, message)`. `args` is JSON text.
     Invoke {
+        /// id to answer with `resolve` / `reject`
         id: u32,
+        /// command name the page passed
         command: String,
+        /// arguments as JSON text
         args: String,
     },
     /// The page called `window.ipc.emit(name, payload)`. `payload` is JSON text.
-    Event { name: String, payload: String },
+    Event {
+        /// event name given by the page
+        name: String,
+        /// JSON text of the payload
+        payload: String,
+    },
     /// A security rule stopped something: `what` is `"navigation"`, `"message"`, `"permission"`
     /// or `"download"`, `uri` the page or target involved.
-    Blocked { what: String, uri: String },
+    Blocked {
+        /// which rule fired (`"navigation"`, `"message"`, `"permission"`, `"download"`)
+        what: String,
+        /// the page or target involved
+        uri: String,
+    },
     /// The page asked for a new window (`window.open`, `target=_blank`); none was opened. Open
     /// the link yourself if you want it.
     NewWindow(String),
@@ -57,7 +70,9 @@ pub enum WebEvent {
     Crashed(String),
     /// Result of `execute_script`: the JSON text of the value, or the error text.
     ScriptResult {
+        /// id returned by `execute_script`
         id: u32,
+        /// the JSON text of the value, or the error text
         result: Result<String, String>,
     },
 }
@@ -164,6 +179,7 @@ pub struct WebOptions {
     pub allow_downloads: bool,
     /// Let pages open browser windows. Otherwise `WebEvent::NewWindow(uri)` and nothing opens.
     pub allow_new_windows: bool,
+    /// `User-Agent` string to send; `None` keeps the browser's.
     pub user_agent: Option<String>,
 }
 
@@ -214,6 +230,7 @@ pub struct WebGuard {
 }
 
 impl WebGuard {
+    /// Guard for a view with options `o`, trusting the origin of `initial_url`.
     pub fn new(o: &WebOptions, initial_url: &str) -> WebGuard {
         let norm = |l: &[String]| {
             l.iter()
@@ -237,6 +254,7 @@ impl WebGuard {
         }
     }
 
+    /// Whether navigating to `uri` is allowed: always without a navigation allowlist, otherwise only to trusted or listed origins.
     pub fn navigation_allowed(&self, uri: &str) -> bool {
         if self.allowed_navigation.is_empty() {
             return true;
@@ -260,10 +278,14 @@ impl WebGuard {
     }
 }
 
-/// The script registered for a named view: the bridge (restricted to the allowed origins),
-/// then each application script on its own, so one that throws (or fails to parse) doesn't
-/// stop the rest.
-pub fn init_script_source(o: &WebOptions) -> String {
+/// The scripts registered for a named view. Each registration is the bridge (restricted to
+/// the allowed origins; defining it twice is a no-op) followed by one application script, so
+/// a registration works whatever order the browser runs them in, and one that doesn't parse
+/// only loses itself. The application script runs inside a function of its own (`return` and
+/// top-level `const`s are fine) and inside `try`; it is plain source, not `eval`ed, so a
+/// page's Content-Security-Policy (no `unsafe-eval`) can't block it. With no application
+/// scripts there is one registration: the bridge alone.
+pub fn init_scripts(o: &WebOptions) -> Vec<String> {
     let origins = format!(
         "[{}]",
         o.allowed_origins
@@ -272,13 +294,23 @@ pub fn init_script_source(o: &WebOptions) -> String {
             .collect::<Vec<_>>()
             .join(",")
     );
-    let mut s = BRIDGE_JS.replacen("/*ORIGINS*/[]", &origins, 1);
-    for js in &o.scripts {
-        s.push_str("\ntry { (0, eval)(");
-        s.push_str(&json_string(js));
-        s.push_str("); } catch (e) { console.error('initialization script failed:', e); }");
+    let bridge = BRIDGE_JS.replacen("/*ORIGINS*/[]", &origins, 1);
+    if o.scripts.is_empty() {
+        return vec![bridge];
     }
-    s
+    o.scripts
+        .iter()
+        .map(|js| {
+            format!(
+                "{bridge}\n(function () {{\ntry {{\n{js}\n}} catch (e) {{ console.error('initialization script failed:', e); }}\n}})();"
+            )
+        })
+        .collect()
+}
+
+/// All of [`init_scripts`] as one source text (what a single registration would hold).
+pub fn init_script_source(o: &WebOptions) -> String {
+    init_scripts(o).join("\n")
 }
 
 /// `text` as a JSON string literal (with the quotes): for building JSON by hand, e.g. the
@@ -356,32 +388,47 @@ fn frame(parts: &[&str]) -> String {
 /// What a backend is asked to do to one named web view.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WebCmd {
+    /// Load the URL.
     Navigate(String),
+    /// Reload the current page.
     Reload,
+    /// Go back in history.
     Back,
+    /// Go forward in history.
     Forward,
+    /// Set the zoom factor (1.0 = 100 %).
     Zoom(f64),
+    /// Run JavaScript; the result comes back as `WebEvent::ScriptResult`.
     Script {
+        /// id echoed in the result
         id: u32,
+        /// the script source
         js: String,
     },
+    /// Send a framed message to the page.
     Post(String),
     /// DevTools window (when `WebOptions::dev_tools` allows it)
     OpenDevTools,
+    /// Delete every cookie of the view's profile.
     ClearCookies,
+    /// Stop the current navigation.
     Stop,
 }
 
 /// What the backend currently knows about a web view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebState {
+    /// true once the browser is up and commands apply right away
     pub ready: bool,
+    /// current zoom factor (1.0 = 100 %)
     pub zoom_factor: f64,
 }
 
 /// What the backend provides. All methods have no-op defaults.
 pub trait WebControl {
+    /// Carry out a command on the view called `_name`.
     fn send(&self, _name: &str, _cmd: WebCmd) {}
+    /// What is known about the view called `_name`, or `None` if there is no such view.
     fn state(&self, _name: &str) -> Option<WebState> {
         None
     }
@@ -392,6 +439,7 @@ thread_local! {
     static NEXT_SCRIPT: Cell<u32> = const { Cell::new(1) };
 }
 
+/// Install the backend's web view control.
 pub fn set_web_control(c: Box<dyn WebControl>) {
     CONTROL.with(|w| *w.borrow_mut() = Some(c));
 }
@@ -402,6 +450,7 @@ pub struct WebController {
     name: String,
 }
 
+/// Handle to the web view called `name`.
 pub fn web(name: impl Into<String>) -> WebController {
     WebController { name: name.into() }
 }
@@ -418,15 +467,19 @@ impl WebController {
         with((), |c| c.send(&self.name, cmd))
     }
 
+    /// Navigate the view to `url`.
     pub fn navigate(&self, url: impl Into<String>) {
         self.send(WebCmd::Navigate(url.into()))
     }
+    /// Reload the current page.
     pub fn reload(&self) {
         self.send(WebCmd::Reload)
     }
+    /// Go back in history.
     pub fn go_back(&self) {
         self.send(WebCmd::Back)
     }
+    /// Go forward in history.
     pub fn go_forward(&self) {
         self.send(WebCmd::Forward)
     }
@@ -464,6 +517,7 @@ impl WebController {
     pub fn stop(&self) {
         self.send(WebCmd::Stop)
     }
+    /// Send `text` to the page: `window.ipc.onmessage` gets it. Send JSON text for structured data.
     pub fn post_message(&self, text: impl AsRef<str>) {
         self.send(WebCmd::Post(frame(&["m", text.as_ref()])))
     }
@@ -489,6 +543,7 @@ impl WebController {
             Err(e) => self.reject(id, &e),
         }
     }
+    /// Whether the browser behind the view is up.
     pub fn is_ready(&self) -> bool {
         with(false, |c| c.state(&self.name).is_some_and(|s| s.ready))
     }
@@ -647,12 +702,18 @@ mod tests {
             ..Default::default()
         });
         assert!(src.starts_with("(() => {"));
-        assert_eq!(
-            src.matches("(0, eval)(").count(),
-            2,
-            "each script is isolated"
+        assert!(
+            !src.contains("eval"),
+            "a page CSP without unsafe-eval must not matter"
         );
-        assert!(src.contains("\"window.x = 1\""));
+        let all = init_scripts(&WebOptions {
+            scripts: vec!["window.x = 1".into(), "bad(".into()],
+            ..Default::default()
+        });
+        assert_eq!(all.len(), 2, "one registration per script");
+        assert!(all[0].starts_with("(() => {") && all[0].contains("window.x = 1"));
+        assert!(all[1].starts_with("(() => {") && all[1].contains("bad("));
+        assert_eq!(init_scripts(&WebOptions::default()).len(), 1);
     }
 
     #[test]

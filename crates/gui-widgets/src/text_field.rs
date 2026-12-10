@@ -24,8 +24,9 @@ use gui_core::{
     handler_size, set_clipboard_text, with_text_font,
 };
 use gui_style::{SCALE, Styled};
-use gui_ui::{Element, div, text};
+use gui_ui::{Element, Widget, WidgetCx, div, text};
 
+use crate::built::{Built, WidgetExt};
 use crate::theme as t;
 
 /// Space between the field's edge and its text.
@@ -85,14 +86,17 @@ impl TextField {
         }
     }
 
+    /// The whole text.
     pub fn text(&self) -> &str {
         &self.text
     }
 
+    /// No text at all.
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
 
+    /// Caret position as a byte index into `text()`.
     pub fn caret(&self) -> usize {
         self.caret
     }
@@ -103,6 +107,7 @@ impl TextField {
             .then(|| self.caret.min(self.anchor)..self.caret.max(self.anchor))
     }
 
+    /// The selected text, or "" with no selection.
     pub fn selected_text(&self) -> &str {
         self.selection().map_or("", |r| &self.text[r])
     }
@@ -116,6 +121,7 @@ impl TextField {
         self.goal_x = None;
     }
 
+    /// Select the whole text, caret at the end.
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.caret = self.text.len();
@@ -498,30 +504,26 @@ pub struct TextInput<M> {
     placeholder: String,
     rows: usize,
     width: Option<f32>,
-    size: f32,
-    pad: (f32, f32),
-    disabled: bool,
     on_submit: Option<Rc<dyn Fn() -> M>>,
-    autofocus: bool,
-    focus_name: Option<String>,
-    font: gui_core::FontKey,
 }
 
 /// One-line input. Enter does nothing unless you set `.on_submit(..)`.
+#[track_caller]
 pub fn text_input<M: 'static>(
     field: &TextField,
     on_change: impl Fn(TextField) -> M + 'static,
-) -> TextInput<M> {
-    TextInput::new(field, on_change, false)
+) -> Built<TextInput<M>, M> {
+    TextInput::new(field, on_change, false).build()
 }
 
 /// Wrapping multi-line input. Give it a `.width(px)`: the text wraps at that width (the
 /// default is 320 px); in responsive layouts compute it from `ViewCx`.
+#[track_caller]
 pub fn text_area<M: 'static>(
     field: &TextField,
     on_change: impl Fn(TextField) -> M + 'static,
-) -> TextInput<M> {
-    TextInput::new(field, on_change, true)
+) -> Built<TextInput<M>, M> {
+    TextInput::new(field, on_change, true).build()
 }
 
 impl<M: 'static> TextInput<M> {
@@ -530,7 +532,6 @@ impl<M: 'static> TextInput<M> {
         on_change: impl Fn(TextField) -> M + 'static,
         multiline: bool,
     ) -> Self {
-        let sp = t::sz();
         TextInput {
             field: field.clone(),
             on_change: Rc::new(on_change),
@@ -538,80 +539,27 @@ impl<M: 'static> TextInput<M> {
             placeholder: String::new(),
             rows: 4,
             width: None,
-            size: sp.text,
-            pad: sp.input_pad,
-            disabled: false,
             on_submit: None,
-            autofocus: false,
-            focus_name: None,
-            font: gui_core::FontKey::DEFAULT,
         }
     }
+}
 
+impl<M: 'static> Built<TextInput<M>, M> {
     /// Hint shown while the field is empty.
     pub fn placeholder(mut self, s: impl Into<String>) -> Self {
-        self.placeholder = s.into();
+        self.widget.placeholder = s.into();
         self
     }
 
     /// Visible lines of an area (default 4).
     pub fn rows(mut self, n: usize) -> Self {
-        self.rows = n.max(1);
+        self.widget.rows = n.max(1);
         self
     }
 
     /// Outer width in px. Inputs fill their parent when unset.
     pub fn width(mut self, px: f32) -> Self {
-        self.width = Some(px);
-        self
-    }
-
-    pub fn text_size(mut self, px: f32) -> Self {
-        self.size = px;
-        self
-    }
-
-    /// `Xs` .. `Xl`: text size and padding of the theme's scale (default: the ambient size,
-    /// see `theme::Size::of`). Call before `text_size` to override the text.
-    pub fn size(mut self, size: t::Size) -> Self {
-        let sp = size.spec();
-        self.size = sp.text;
-        self.pad = sp.input_pad;
-        self
-    }
-
-    /// Font family (a loaded or installed one). Inputs don't inherit their parent's font: they
-    /// measure their own text for the caret, so they carry their own.
-    pub fn font_family(mut self, name: &str) -> Self {
-        self.font.family = Some(gui_core::font::family(name));
-        self
-    }
-
-    pub fn font_weight(mut self, w: u16) -> Self {
-        self.font.weight = w;
-        self
-    }
-
-    pub fn italic(mut self) -> Self {
-        self.font.italic = true;
-        self
-    }
-
-    pub fn disabled(mut self, d: bool) -> Self {
-        self.disabled = d;
-        self
-    }
-
-    /// Take focus when the input appears in the view (first frame, newly added or shown by a
-    /// condition, or when this turns `true`).
-    pub fn autofocus(mut self, on: bool) -> Self {
-        self.autofocus = on;
-        self
-    }
-
-    /// Name for `gui::ui::set_focus(name)`: call that from `update` to focus this input.
-    pub fn focus_name(mut self, name: impl Into<String>) -> Self {
-        self.focus_name = Some(name.into());
+        self.widget.width = Some(px);
         self
     }
 
@@ -620,11 +568,23 @@ impl<M: 'static> TextInput<M> {
     where
         M: Clone,
     {
-        self.on_submit = Some(Rc::new(move || msg.clone()));
+        self.widget.on_submit = Some(Rc::new(move || msg.clone()));
         self
     }
+}
 
-    pub fn build(self) -> Element<M> {
+impl<M: 'static> Widget<M> for TextInput<M> {
+    /// Text size, font and padding come from where the input sits (density, `.text_size(..)`
+    /// and fonts set on it or an ancestor); `.disabled(true)`, `.autofocus(true)` and
+    /// `.focus_name(..)` are the element's own.
+    fn view(self, cx: &WidgetCx) -> Element<M> {
+        let sp = t::spec(cx);
+        let size = t::body_size(cx);
+        let pad = sp.input_pad;
+        let disabled = cx.disabled();
+        let font = cx.font();
+        let font_key = gui_core::font::key(font);
+        let _ = font_key;
         let TextInput {
             field,
             on_change,
@@ -632,16 +592,8 @@ impl<M: 'static> TextInput<M> {
             placeholder,
             rows,
             width,
-            size,
-            pad,
-            disabled,
             on_submit,
-            autofocus,
-            focus_name,
-            font: font_key,
         } = self;
-        let font = gui_core::font::resolve(font_key);
-
         // geometry at view time: line height and where the lines break
         let outer_w = if multiline {
             Some(width.unwrap_or(DEFAULT_AREA_WIDTH))
@@ -738,35 +690,32 @@ impl<M: 'static> TextInput<M> {
             );
         }
 
-        let mut outer = div()
-            .font_family(&gui_core::font::family_of(font_key))
-            .font_weight(font_key.weight)
+        let outer = div()
             .flex_row()
             .px(pad.0 / SCALE)
             .py(pad.1 / SCALE)
             .h_px(view_h + 2.0 * pad.1)
-            .rounded(t::radius_field())
-            .bg(t::surface_deep())
+            // a tall field (text area) keeps modest corners; capsules only suit one line
+            .rounded(if crate::hyper::active() && view_h > 40.0 { 3.0 } else { t::radius_field() })
+            .bg(if crate::hyper::active() {
+                crate::hyper::control_fill()
+            } else {
+                t::surface_deep()
+            })
             .border(1.0)
-            .border_color(t::border())
+            .border_color(if crate::hyper::active() {
+                crate::hyper::specular()
+            } else {
+                t::border()
+            })
             .hover(|s| s.border_color(t::border_hi()))
             .focus(|s| s.border_color(t::accent()))
             .transition(130.0)
             .when_disabled(|s| s.bg(t::surface_lo()))
             .cursor(CursorIcon::Text)
             .focusable()
-            .autofocus(autofocus)
-            .disabled(disabled)
             .child(viewport);
-        if let Some(n) = focus_name {
-            outer = outer.focus_name(n);
-        }
-        outer = if font_key.italic {
-            outer.italic()
-        } else {
-            outer.not_italic()
-        };
-        outer = match outer_w {
+        let outer = match outer_w {
             Some(w) => outer.w_px(w),
             None => outer.w_full(),
         };
@@ -1167,10 +1116,9 @@ mod tests {
                     text_input(&self.name, Msg::Name)
                         .placeholder("name")
                         .on_submit(Msg::Submit)
-                        .width(200.0)
-                        .build(),
+                        .width(200.0),
                 )
-                .child(text_area(&self.bio, Msg::Bio).width(200.0).rows(3).build())
+                .child(text_area(&self.bio, Msg::Bio).width(200.0).rows(3))
         }
     }
 

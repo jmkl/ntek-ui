@@ -2,7 +2,7 @@
 //! Run with `cargo run -p webipc` (needs the WebView2 runtime).
 
 use gui::prelude::*;
-use gui::widgets::webview_named;
+use gui::widgets::webview;
 
 const PAGE: &str = r#"<body style="font:16px sans-serif;background:#0f172a;color:#e2e8f0">
 <h2 id="t">hello from the page</h2>
@@ -120,7 +120,8 @@ impl App for Demo {
                 ),
             )
             .child(
-                webview_named("page", data_url(PAGE))
+                webview(data_url(PAGE))
+                    .web_name("page")
                     .web_init_script(INIT)
                     // only this origin (a data: page is "null") gets window.ipc; no iframes
                     .web_allow_origin("null")

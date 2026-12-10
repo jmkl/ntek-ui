@@ -1,11 +1,22 @@
 //! Shared primitives: geometry, color, input events and the draw list.
 //! No dependencies, no platform code.
 
+#![warn(missing_docs)]
+
 pub mod font;
 pub mod png;
+mod screenshot;
 pub use font::{FamilyId, FontId, FontKey, LoadedFont};
+pub use screenshot::{request_screenshot, take_screenshot};
 mod svg;
+pub use glass::{
+    GlassKind, GlassLook, GlassParams, GlassShadow, GlassVariant, LensLook, backdrop_luma_of,
+    publish_backdrop_luma,
+};
 pub use svg::{Icon, icon_named, icon_svg, register_icon};
+mod glass;
+pub mod proxy;
+pub use proxy::{Proxy, proxy};
 mod tray;
 mod web;
 mod window;
@@ -14,31 +25,89 @@ pub use tray::{
 };
 pub use web::{
     BRIDGE_JS, WebCmd, WebControl, WebController, WebEvent, WebGuard, WebOptions, WebState,
-    decode_incoming, init_script_source, json_string, origin_of, set_web_control, web,
+    decode_incoming, init_script_source, init_scripts, json_string, origin_of, set_web_control,
+    web,
 };
 pub use window::{
     Backdrop, Window, WindowControl, set_translucent, set_window_control, translucent, window,
 };
 
+/// A point in 2D space; logical px from the UI, device px as events leave a backend.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
+    /// Horizontal coordinate, increasing to the right.
     pub x: f32,
+    /// Vertical coordinate, increasing downward.
     pub y: f32,
 }
 
+/// A rectangle in logical px: top-left corner and size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
+    /// Left edge.
     pub x: f32,
+    /// Top edge.
     pub y: f32,
+    /// Width.
     pub w: f32,
+    /// Height.
     pub h: f32,
 }
 
 impl Rect {
+    /// Left edge (same as `x`).
+    pub fn left(&self) -> f32 {
+        self.x
+    }
+    /// Top edge (same as `y`).
+    pub fn top(&self) -> f32 {
+        self.y
+    }
+    /// Right edge, `x + w`.
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+    /// Bottom edge, `y + h`.
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+    /// The middle of the rectangle.
+    pub fn center(&self) -> Point {
+        Point {
+            x: self.x + self.w * 0.5,
+            y: self.y + self.h * 0.5,
+        }
+    }
+    /// This rectangle with its position taken relative to `origin`'s top-left: where it sits
+    /// inside `origin`. `child.relative_to(&parent)` gives the offset to use with `.left(..)`
+    /// / `.top(..)` (in px) on an absolutely placed child of `parent`.
+    pub fn relative_to(&self, origin: &Rect) -> Rect {
+        Rect {
+            x: self.x - origin.x,
+            y: self.y - origin.y,
+            ..*self
+        }
+    }
+    /// Grown by `d` px on every side (shrunk when negative).
+    pub fn inflate(&self, d: f32) -> Rect {
+        Rect {
+            x: self.x - d,
+            y: self.y - d,
+            w: (self.w + 2.0 * d).max(0.0),
+            h: (self.h + 2.0 * d).max(0.0),
+        }
+    }
+    /// Whether the two overlap by more than zero area.
+    pub fn intersects(&self, o: &Rect) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+
+    /// Whether `p` is inside (the right and bottom edges are outside).
     pub fn contains(&self, p: Point) -> bool {
         p.x >= self.x && p.y >= self.y && p.x < self.x + self.w && p.y < self.y + self.h
     }
 
+    /// The overlap of the two (zero-sized when they don't touch).
     pub fn intersect(&self, o: &Rect) -> Rect {
         let x0 = self.x.max(o.x);
         let y0 = self.y.max(o.y);
@@ -56,14 +125,20 @@ impl Rect {
 /// Corner radii in px: top-left, top-right, bottom-right, bottom-left (CSS order).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Corners {
+    /// Top-left radius, px.
     pub tl: f32,
+    /// Top-right radius, px.
     pub tr: f32,
+    /// Bottom-right radius, px.
     pub br: f32,
+    /// Bottom-left radius, px.
     pub bl: f32,
 }
 
 impl Corners {
+    /// Square corners: all four radii zero.
     pub const ZERO: Corners = Corners::all(0.0);
+    /// All four corners set to radius `r` px.
     pub const fn all(r: f32) -> Corners {
         Corners {
             tl: r,
@@ -72,9 +147,11 @@ impl Corners {
             bl: r,
         }
     }
+    /// The largest of the four radii.
     pub fn max(self) -> f32 {
         self.tl.max(self.tr).max(self.br).max(self.bl)
     }
+    /// Every radius multiplied by `k`.
     pub fn scale(self, k: f32) -> Corners {
         Corners {
             tl: self.tl * k,
@@ -83,6 +160,7 @@ impl Corners {
             bl: self.bl * k,
         }
     }
+    /// Per-corner linear interpolation towards `o`; `t` = 0 gives `self`, 1 gives `o`.
     pub fn lerp(self, o: Corners, t: f32) -> Corners {
         let f = |a: f32, b: f32| a + (b - a) * t;
         Corners {
@@ -92,6 +170,7 @@ impl Corners {
             bl: f(self.bl, o.bl),
         }
     }
+    /// The radii as `[tl, tr, br, bl]`.
     pub fn to_array(self) -> [f32; 4] {
         [self.tl, self.tr, self.br, self.bl]
     }
@@ -117,25 +196,32 @@ impl From<[f32; 4]> for Corners {
 /// Straight (non-premultiplied) sRGB-ish color, components 0..=1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
+    /// Red, 0..=1.
     pub r: f32,
+    /// Green, 0..=1.
     pub g: f32,
+    /// Blue, 0..=1.
     pub b: f32,
+    /// Alpha, 0 (transparent) to 1 (opaque); not premultiplied.
     pub a: f32,
 }
 
 impl Color {
+    /// Fully transparent black.
     pub const TRANSPARENT: Color = Color {
         r: 0.0,
         g: 0.0,
         b: 0.0,
         a: 0.0,
     };
+    /// Opaque white.
     pub const WHITE: Color = Color {
         r: 1.0,
         g: 1.0,
         b: 1.0,
         a: 1.0,
     };
+    /// Opaque black.
     pub const BLACK: Color = Color {
         r: 0.0,
         g: 0.0,
@@ -153,6 +239,7 @@ impl Color {
         }
     }
 
+    /// The same color with its alpha replaced by `a` (see `mul_alpha` to scale it instead).
     pub fn with_alpha(self, a: f32) -> Color {
         Color { a, ..self }
     }
@@ -167,16 +254,19 @@ pub const fn rgb(hex: u32) -> Color {
 /// Text broken into lines.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TextLayout {
+    /// The text split into lines, soft wraps already applied.
     pub lines: Vec<String>,
     /// byte offset in the laid-out text where each line starts (a line is the verbatim text
     /// from there, minus the one space a soft wrap swallows at its end)
     pub starts: Vec<usize>,
     /// width of the widest line
     pub width: f32,
+    /// height of one line, px
     pub line_height: f32,
 }
 
 impl TextLayout {
+    /// Total height in px: `line_height` times the number of lines (at least one).
     pub fn height(&self) -> f32 {
         self.line_height * self.lines.len().max(1) as f32
     }
@@ -213,7 +303,9 @@ pub enum NativeContent {
     /// An embedded browser (WebView2) showing `url`. With a `name`, application code can
     /// control it (`gui_core::web(name)`) and hears from it (`App::web_event`).
     Web {
+        /// Address of the page to load.
         url: String,
+        /// Name that lets application code control this view and receive its events; `None` = unnamed, fixed.
         name: Option<String>,
         /// init scripts, origin allowlist, context menu (named views only; fixed when the
         /// view is created)
@@ -228,6 +320,7 @@ pub enum NativeContent {
 pub struct NativeView {
     /// stable identity of the placeholder element
     pub key: u64,
+    /// What the view shows.
     pub content: NativeContent,
     /// where it goes: logical px from the UI, device px by the time a `Host` sees it. Empty
     /// (zero size) when the view is scrolled out of sight, clipped away or covered by a modal.
@@ -237,14 +330,18 @@ pub struct NativeView {
 /// Mouse cursor shapes a style can ask for (`.cursor(..)`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CursorIcon {
+    /// The standard arrow (default).
     #[default]
     Arrow,
     /// I-beam over editable or selectable text
     Text,
     /// pointing hand over clickable things
     Pointer,
+    /// horizontal resize (left-right arrows)
     ResizeH,
+    /// vertical resize (up-down arrows)
     ResizeV,
+    /// "not allowed" / forbidden sign
     NotAllowed,
 }
 
@@ -263,6 +360,7 @@ pub fn set_clear_color(c: Color) {
     CLEAR_COLOR.with(|v| v.set(c));
 }
 
+/// The current clear color (see `set_clear_color`).
 pub fn clear_color() -> Color {
     CLEAR_COLOR.with(|v| v.get())
 }
@@ -338,7 +436,9 @@ pub fn set_handler_size(size: (f32, f32)) {
 /// System clipboard, plain text. The platform backend installs one with `set_clipboard`;
 /// widgets (text inputs) use `clipboard_text` / `set_clipboard_text` from their key handlers.
 pub trait Clipboard {
+    /// The clipboard's text, or `None` when it is empty or holds no text.
     fn get(&self) -> Option<String>;
+    /// Replace the clipboard contents with `text`.
     fn set(&self, text: &str);
 }
 
@@ -352,10 +452,12 @@ pub fn set_clipboard(c: Box<dyn Clipboard>) {
     CLIPBOARD.with(|s| *s.borrow_mut() = Some(c));
 }
 
+/// Text on the installed clipboard, or `None` when there is none or no clipboard is installed.
 pub fn clipboard_text() -> Option<String> {
     CLIPBOARD.with(|s| s.borrow().as_ref().and_then(|c| c.get()))
 }
 
+/// Put `text` on the installed clipboard (no-op without one).
 pub fn set_clipboard_text(text: &str) {
     CLIPBOARD.with(|s| {
         if let Some(c) = s.borrow().as_ref() {
@@ -364,6 +466,7 @@ pub fn set_clipboard_text(text: &str) {
     })
 }
 
+/// Measures and wraps text for layout; implemented by the text crate.
 pub trait TextMeasure {
     /// Which face later `measure` / `layout` calls use (`FontId::DEFAULT` = the UI font). A
     /// stateful setting so the many measuring call sites stay `(text, size)`: whoever measures
@@ -499,17 +602,25 @@ pub trait TextMeasure {
     }
 }
 
+/// Which mouse button an event refers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MouseButton {
+    /// primary button
     Left,
+    /// secondary button
     Right,
+    /// wheel / middle button
     Middle,
 }
 
+/// Which modifier keys were held when an event happened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
+    /// Shift is down.
     pub shift: bool,
+    /// Ctrl is down.
     pub ctrl: bool,
+    /// Alt is down.
     pub alt: bool,
 }
 
@@ -521,22 +632,32 @@ pub struct Modifiers {
 pub enum WindowRole {
     /// dragging here moves the window
     Drag,
+    /// minimize button
     Minimize,
     /// maximize / restore
     Maximize,
+    /// close button
     Close,
 }
 
 /// Which window edge or corner a point near the border grabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResizeEdge {
+    /// left edge
     Left,
+    /// right edge
     Right,
+    /// top edge
     Top,
+    /// bottom edge
     Bottom,
+    /// top-left corner
     TopLeft,
+    /// top-right corner
     TopRight,
+    /// bottom-left corner
     BottomLeft,
+    /// bottom-right corner
     BottomRight,
 }
 
@@ -571,9 +692,11 @@ pub fn resize_edge(p: Point, size: (f32, f32), border: f32) -> Option<ResizeEdge
 pub struct PointerEvent {
     /// logical px, window space
     pub pos: Point,
+    /// position relative to the handler's element, logical px
     pub local: Point,
     /// the element's size, so `local.x / size.0` is a 0..1 fraction (sliders)
     pub size: (f32, f32),
+    /// modifier keys held during the event
     pub mods: Modifiers,
     /// 1 for a single click, 2 for a double click, 3 for a triple click, ...
     pub click_count: u32,
@@ -583,20 +706,35 @@ pub struct PointerEvent {
 /// Text typed by the user arrives separately as `Event::Char`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
+    /// Tab key.
     Tab,
+    /// Enter / Return key.
     Enter,
+    /// Escape key.
     Escape,
+    /// Space bar.
     Space,
+    /// Backspace key.
     Backspace,
+    /// Delete key.
     Delete,
+    /// Left arrow.
     Left,
+    /// Right arrow.
     Right,
+    /// Up arrow.
     Up,
+    /// Down arrow.
     Down,
+    /// Home key.
     Home,
+    /// End key.
     End,
+    /// Page Up key.
     PageUp,
+    /// Page Down key.
     PageDown,
+    /// A character key, lowercase for letters (the unshifted key).
     Char(char),
     /// Function key, `F(1)` ..= `F(12)`.
     F(u8),
@@ -604,10 +742,14 @@ pub enum Key {
     Other(u32),
 }
 
+/// A key press or release.
 #[derive(Clone, Copy, Debug)]
 pub struct KeyEvent {
+    /// which key
     pub key: Key,
+    /// modifier keys held at the time
     pub mods: Modifiers,
+    /// true when generated by auto-repeat while the key is held down
     pub repeat: bool,
 }
 
@@ -615,25 +757,40 @@ pub struct KeyEvent {
 /// backend; `gui-runtime` converts them to logical pixels before the UI sees them.
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
+    /// The pointer moved to this position.
     MouseMove(Point),
+    /// A mouse button was pressed.
     MouseDown {
+        /// where the pointer was
         pos: Point,
+        /// which button
         button: MouseButton,
+        /// modifier keys held at the time
         mods: Modifiers,
     },
+    /// A mouse button was released.
     MouseUp {
+        /// where the pointer was
         pos: Point,
+        /// which button
         button: MouseButton,
+        /// modifier keys held at the time
         mods: Modifiers,
     },
+    /// The pointer left the window.
     MouseLeave,
     /// In notches ("lines"); `dy > 0` = scroll up/away, `dx > 0` = scroll right.
     Wheel {
+        /// where the pointer is
         pos: Point,
+        /// horizontal scroll in notches (positive = right)
         dx: f32,
+        /// vertical scroll in notches (positive = up)
         dy: f32,
     },
+    /// A key was pressed (or auto-repeated; see `KeyEvent::repeat`).
     KeyDown(KeyEvent),
+    /// A key was released.
     KeyUp(KeyEvent),
     /// A typed character (already composed; never a control character).
     Char(char),
@@ -644,57 +801,111 @@ pub enum Event {
 /// Display list produced by the UI layer and consumed by the renderer.
 #[derive(Clone, Debug)]
 pub enum DrawCmd {
+    /// A filled rectangle with optional border.
     Rect {
+        /// the box
         rect: Rect,
+        /// fill color
         color: Color,
+        /// corner radii, px
         radius: Corners,
+        /// border thickness, px (0 = none)
         border_width: f32,
+        /// border color
         border_color: Color,
     },
     /// Not rendered yet (see README, "Text").
     Text {
+        /// where the text is placed
         pos: Point,
+        /// the text to draw
         text: String,
+        /// font size, px
         size: f32,
+        /// text color
         color: Color,
+        /// which font face
         font: FontId,
     },
     /// Rect filled with a two-stop linear gradient. `dir` is a unit vector (CSS-style: `[0,1]`
     /// runs top to bottom); `from` is at the start corner/edge, `to` at the end.
     Gradient {
+        /// the box
         rect: Rect,
+        /// color at the start edge
         from: Color,
+        /// color at the end edge
         to: Color,
+        /// unit direction vector, e.g. `[0, 1]` for top to bottom
         dir: [f32; 2],
+        /// corner radii, px
         radius: Corners,
+        /// border thickness, px (0 = none)
         border_width: f32,
+        /// border color
         border_color: Color,
     },
     /// Soft drop shadow of a rounded box. `rect` is the shadow's own box (already offset and
     /// spread); `blur` is the soft edge width in px. Draw it before the element it belongs to.
     Shadow {
+        /// the shadow's own box (already offset and spread)
         rect: Rect,
+        /// shadow color (including its opacity)
         color: Color,
+        /// corner radius of the shadow box, px
         radius: f32,
+        /// soft edge width, px
         blur: f32,
     },
     /// An RGBA image stretched over `rect`, multiplied by `tint` (white = unchanged).
     Image {
+        /// where the image is drawn
         rect: Rect,
+        /// the pixels
         image: Image,
+        /// color multiplied into the image (white = unchanged)
         tint: Color,
+        /// corner radii, px
         radius: Corners,
     },
+    /// A glass panel (or lens): frosts and bends everything drawn before it. `tag` names it for
+    /// `backdrop_luma_of`; `alpha` fades it (0..1); `radius` is its corner radius.
+    Glass {
+        /// the panel's box
+        rect: Rect,
+        /// corner radius, px
+        radius: f32,
+        /// optical parameters of the glass
+        look: GlassLook,
+        /// panel or lens
+        kind: GlassKind,
+        /// optional soft shadow outside the panel
+        shadow: Option<GlassShadow>,
+        /// opacity of the whole glass, 0..1
+        alpha: f32,
+        /// name used with `backdrop_luma_of` to read the brightness behind it
+        tag: u64,
+        /// the backdrop is the captured desktop behind the window (`WindowOptions::desktop_glass`), not the frame
+        desktop: bool,
+        /// the shape fills a whole window: the corners are not cut here (the system rounds a window's own)
+        fill: bool,
+    },
+    /// Start clipping to this rectangle (clips nest until the matching `PopClip`).
     PushClip(Rect),
+    /// End the innermost clip.
     PopClip,
 }
 
 /// Decoded RGBA8 (straight alpha) pixels. Cheap to clone; the renderer caches its GPU copy by `id`.
 #[derive(Clone)]
 pub struct Image {
+    /// identity used by the renderer to cache the GPU copy
     pub id: u64,
+    /// width in pixels
     pub width: u32,
+    /// height in pixels
     pub height: u32,
+    /// RGBA8 pixel data, straight alpha, row-major, `width * height * 4` bytes
     pub rgba: std::sync::Arc<Vec<u8>>,
 }
 
@@ -763,6 +974,7 @@ impl Image {
 }
 
 impl Color {
+    /// The same color with its alpha multiplied by `k`.
     pub fn mul_alpha(self, k: f32) -> Color {
         Color {
             a: self.a * k,
@@ -785,6 +997,52 @@ impl Color {
             b: m(2) / alpha,
             a: alpha,
         }
+    }
+}
+
+#[cfg(test)]
+mod rect_tests {
+    use super::*;
+
+    #[test]
+    fn edges_center_and_relative() {
+        let a = Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 30.0,
+            h: 40.0,
+        };
+        assert_eq!(
+            (a.left(), a.top(), a.right(), a.bottom()),
+            (10.0, 20.0, 40.0, 60.0)
+        );
+        assert_eq!(a.center(), Point { x: 25.0, y: 40.0 });
+        let parent = Rect {
+            x: 5.0,
+            y: 5.0,
+            w: 100.0,
+            h: 100.0,
+        };
+        let r = a.relative_to(&parent);
+        assert_eq!((r.x, r.y, r.w, r.h), (5.0, 15.0, 30.0, 40.0));
+        assert_eq!(
+            a.inflate(2.0),
+            Rect {
+                x: 8.0,
+                y: 18.0,
+                w: 34.0,
+                h: 44.0
+            }
+        );
+        assert!(
+            a.intersects(&parent)
+                && !a.intersects(&Rect {
+                    x: 40.0,
+                    y: 0.0,
+                    w: 5.0,
+                    h: 5.0
+                })
+        );
     }
 }
 
@@ -958,11 +1216,14 @@ mod frame_tests {
 /// `f1`-`f12`. Punctuation keys are named by their unshifted US-layout character.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hotkey {
+    /// the key itself
     pub key: Key,
+    /// modifier keys that must be held
     pub mods: Modifiers,
 }
 
 impl Hotkey {
+    /// Parse text like `"ctrl+k"` (see above); `None` if it isn't a valid key spec.
     pub fn parse(spec: &str) -> Option<Hotkey> {
         let spec = spec.trim().to_ascii_lowercase();
         // "ctrl++" / "+": the key itself is '+'

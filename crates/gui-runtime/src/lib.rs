@@ -3,6 +3,8 @@
 //! only has to: create a window, implement `Host`, and forward resize / scale / input /
 //! paint requests to `Runtime`.
 
+#![warn(missing_docs)]
+
 use gui_core::{Event, Point, WindowRole};
 use gui_render::{Gpu, rwh};
 use gui_text::TextSystem;
@@ -20,11 +22,18 @@ pub trait Host {
         self.request_redraw();
     }
 
+    /// Paint again in about `ms` milliseconds, with nothing in between (a toast timing out).
+    /// Backends should use a timer; the default redraws at once, which is correct but busy.
+    fn request_redraw_after(&self, _ms: u32) {
+        self.request_frame();
+    }
+
     /// The native views (embedded web pages) and their rectangles in *device* pixels, after
     /// every painted frame. Create, move, hide or close the OS views to match. Default: none.
     fn sync_native_views(&self, _views: &[gui_core::NativeView]) {}
 }
 
+/// Owns the app (`Ui`), GPU renderer and text system, and turns backend events into frames.
 pub struct Runtime<A: App, H: Host> {
     ui: Ui<A>,
     gpu: Gpu,
@@ -75,6 +84,7 @@ impl<A: App, H: Host> Runtime<A, H> {
         })
     }
 
+    /// The backend's `Host`.
     pub fn host(&self) -> &H {
         &self.host
     }
@@ -116,6 +126,13 @@ impl<A: App, H: Host> Runtime<A, H> {
         }
     }
 
+    /// A message sent from another thread through a `Proxy` (runs `update`).
+    pub fn message(&mut self, msg: A::Msg) {
+        if self.ui.message(msg) {
+            self.host.request_redraw();
+        }
+    }
+
     /// A named web view reported something (see `App::web_event`).
     pub fn web_event(&mut self, name: &str, event: gui_core::WebEvent) {
         if self.ui.web_event(name, event) {
@@ -123,12 +140,13 @@ impl<A: App, H: Host> Runtime<A, H> {
         }
     }
 
-    /// The user started / finished dragging a window edge (see `Gpu::set_live_resize`).
     /// (resize, ui, render) ms of the latest frame.
     pub fn timing(&self) -> (f64, f64, f64) {
         self.timing
     }
 
+    /// The user started / finished dragging a window edge: tell the renderer;
+    /// a redraw is requested when it ends.
     pub fn set_live_resize(&mut self, on: bool) {
         self.gpu.set_live_resize(on);
         if !on {
@@ -145,6 +163,18 @@ impl<A: App, H: Host> Runtime<A, H> {
         self.host.request_redraw();
     }
 
+    /// A fresh picture of the desktop behind the window (BGRA, `w` x `h` device px) for desktop glass.
+    pub fn set_desktop(&mut self, bgra: Vec<u8>, w: u32, h: u32) {
+        self.gpu.set_desktop(bgra, w, h);
+        self.host.request_redraw();
+    }
+
+    /// Where the window's top left is in the desktop snapshot (device px).
+    pub fn set_desktop_origin(&mut self, x: f32, y: f32) {
+        self.gpu.set_desktop_origin(x, y);
+    }
+
+    /// Device pixels per logical pixel (DPI scale); text and layout are rebuilt for it.
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
         self.text.set_scale(scale);
@@ -230,6 +260,8 @@ impl<A: App, H: Host> Runtime<A, H> {
             self.host.request_redraw(); // frame skipped; try again
         } else if frame.animating {
             self.host.request_frame();
+        } else if let Some(ms) = frame.wake_ms {
+            self.host.request_redraw_after(ms);
         }
     }
 }

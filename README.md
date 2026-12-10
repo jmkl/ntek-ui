@@ -1,6 +1,6 @@
 # gui-workspace
 
-Windows-only, minimal-dependency GUI toolkit skeleton.
+Windows-only, minimal-dependency GUI toolkit.
 windows-window (window/message loop) + wgpu/DX12 (render) + taffy (layout). Elm-style app model, Tailwind-like styling.
 
 ```
@@ -34,12 +34,13 @@ Commit `Cargo.lock` after the first build.
 API-drift hot spots if something fails to compile: `gui-render/src/lib.rs` (wgpu 30),
 `gui-ui/src/ui.rs` (`to_taffy`, measure closure), `gui-platform/src/lib.rs` (windows-window builder).
 
-## Not done yet (in rough order)
+## Docs
 
-1. **Text.** `DrawCmd::Text` is emitted but not drawn; measurement is a stub (0.55em per char).
-   Plan: DirectWrite glyph rasterization -> atlas -> textured quad pipeline.
-2. **DPI.** Everything is physical pixels. Add per-monitor DPI awareness + scale factor.
-3. **Retained nodes / explicit `.id()`.** Identity is currently the child-index path, rebuilt every paint.
-4. **Animation.** `AnimatedValue<T>` ticked by the framework, `InvalidateRect` self-scheduling while active.
-5. Focus, keyboard, text input, scroll, WM_MOUSELEAVE tracking (`TrackMouseEvent`).
-6. Widgets: button, checkbox, text input, scroll view.
+* Guide: `docs/book` (mdBook: `mdbook serve docs/book`). Published with the API reference by
+  `.github/workflows/docs.yml` (set Pages to "GitHub Actions" in the repository settings).
+* Widget pictures: run `powershell -File tools\screenshots.ps1` on Windows and commit
+  `docs/book/src/img/widgets/`.
+* API reference: `cargo doc --workspace --no-deps --open`.
+* Coming from the old positional widget API: `MIGRATION.md`.
+
+Roadmap and open items: `TODO.md`.

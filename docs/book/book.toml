@@ -1,0 +1,10 @@
+[book]
+title = "gui"
+description = "A small, fast, Windows-only GUI library in Rust: Elm-style app model, Tailwind-like styling, GPU rendering."
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/jmkl/gui"
+default-theme = "navy"
+preferred-dark-theme = "navy"

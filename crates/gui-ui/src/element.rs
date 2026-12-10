@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::panic::Location;
@@ -7,11 +8,13 @@ use gui_core::{
     Color, Icon, Image, ImageFit, KeyEvent, NativeContent, Point, PointerEvent, WindowRole,
 };
 use gui_style::Animation;
+
+use crate::widget::WidgetCx;
 use gui_style::{StyleRefinement, Styled};
 
 /// Event handlers. Key/char/wheel handlers return `None` to let the event bubble up.
 pub(crate) struct Handlers<M> {
-    pub click: Option<Rc<dyn Fn() -> M>>,
+    pub click: Option<Rc<dyn Fn() -> Option<M>>>,
     pub key: Option<Rc<dyn Fn(&KeyEvent) -> Option<M>>>,
     pub chr: Option<Rc<dyn Fn(char) -> Option<M>>>,
     pub wheel: Option<Rc<dyn Fn(f32, f32) -> Option<M>>>,
@@ -19,6 +22,9 @@ pub(crate) struct Handlers<M> {
     pub pointer_drag: Option<PointerFn<M>>,
     pub pointer_up: Option<PointerFn<M>>,
     pub pointer_cancel: Option<Rc<dyn Fn() -> Option<M>>>,
+    pub mouse_enter: Option<Rc<dyn Fn() -> Option<M>>>,
+    pub mouse_leave: Option<Rc<dyn Fn() -> Option<M>>>,
+    pub mouse_move: Option<PointerFn<M>>,
 }
 
 pub(crate) type PointerFn<M> = Rc<dyn Fn(&PointerEvent) -> Option<M>>;
@@ -34,6 +40,9 @@ impl<M> Default for Handlers<M> {
             pointer_drag: None,
             pointer_up: None,
             pointer_cancel: None,
+            mouse_enter: None,
+            mouse_leave: None,
+            mouse_move: None,
         }
     }
 }
@@ -51,6 +60,10 @@ pub enum Placement {
     At(Point),
     /// centered in the window (dialogs)
     Center,
+    /// anchored in the window: `(x, y)` is 0.0 (left / top) .. 1.0 (right / bottom), the
+    /// third value the distance kept from the window edges. `Aligned(1.0, 1.0, 16.0)` is the
+    /// bottom-right corner (toasts), `Aligned(0.5, 0.0, 12.0)` the top center.
+    Aligned(f32, f32, f32),
 }
 
 /// A popup layer attached to an element: dropdown list, menu, tooltip, dialog. It is laid out
@@ -65,9 +78,10 @@ pub struct Overlay<M> {
 }
 
 impl<M> Overlay<M> {
-    pub fn new(el: Element<M>, placement: Placement) -> Self {
+    /// An overlay showing `el` at `placement`, non-modal and with no backdrop.
+    pub fn new(el: impl Into<Element<M>>, placement: Placement) -> Self {
         Overlay {
-            el,
+            el: el.into(),
             placement,
             modal: false,
             backdrop: None,
@@ -83,6 +97,7 @@ impl<M> Overlay<M> {
         self
     }
 
+    /// Color of the layer dimming the window behind the overlay (`modal` defaults it to 50% black).
     pub fn backdrop(mut self, c: Color) -> Self {
         self.backdrop = Some(c);
         self
@@ -96,6 +111,7 @@ impl<M> Overlay<M> {
         self.on_dismiss_with(move || msg.clone())
     }
 
+    /// Like `on_dismiss`, for messages that are not `Clone`: `f` builds the message each time.
     pub fn on_dismiss_with(mut self, f: impl Fn() -> M + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(f));
         self
@@ -112,6 +128,29 @@ pub(crate) enum Kind {
 /// Identity (what keeps hover/focus/animation state attached across rebuilds) is derived
 /// from the parent's identity plus either an explicit `.id(..)` or the construction
 /// call-site and its occurrence index among siblings. Use `.id(..)` for dynamic lists.
+/// When a `style_of` rule is active, judged on the element that carries the rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// the pointer is over the element (or something inside it)
+    Hover,
+    /// the element is pressed
+    Active,
+    /// the element has keyboard focus
+    Focus,
+}
+
+/// A style laid over the element named `target` while `on` holds for the element carrying it.
+#[derive(Clone, Debug)]
+pub(crate) struct Remote {
+    pub(crate) target: String,
+    pub(crate) on: Trigger,
+    pub(crate) style: StyleRefinement,
+}
+
+pub(crate) type Component<M> = Box<dyn FnOnce(&WidgetCx) -> Element<M>>;
+
+/// A node of the view tree: a container, text, image or widget, with its style and event handlers.
+/// Build one with `div()` / `text(..)` and chain the styling and handler methods; `M` is the app's message type.
 pub struct Element<M> {
     pub(crate) kind: Kind,
     pub(crate) style: StyleRefinement,
@@ -121,6 +160,7 @@ pub struct Element<M> {
     pub(crate) focus_flag: bool,
     pub(crate) autofocus: bool,
     pub(crate) focus_name: Option<String>,
+    pub(crate) remote: Vec<Remote>,
     pub(crate) hotkeys: Vec<gui_core::Hotkey>,
     pub(crate) disabled: bool,
     pub(crate) overlays: Vec<Overlay<M>>,
@@ -131,10 +171,15 @@ pub struct Element<M> {
     pub(crate) anim: Option<Animation>,
     pub(crate) anim_name: Option<String>,
     pub(crate) anim_manual: bool,
+    pub(crate) anim_once: bool,
     pub(crate) auto_layout: Option<f32>,
     pub(crate) exit: Option<Animation>,
     pub(crate) exit_space: gui_style::ExitSpace,
     pub(crate) virt: Option<VirtSpec<M>>,
+    /// built when the tree is (see `component`)
+    pub(crate) component: Option<Component<M>>,
+    /// values for descendant widgets (`provide`)
+    pub(crate) provides: Vec<Rc<dyn Any>>,
     pub(crate) site: &'static Location<'static>,
 }
 
@@ -154,6 +199,23 @@ pub(crate) struct VirtSpec<M> {
     pub active: Option<usize>,
     pub on_active: Option<Rc<dyn Fn(usize) -> M>>,
     pub on_activate: Option<Rc<dyn Fn(usize) -> M>>,
+}
+
+/// An element made when the tree is built, with the inherited values (`WidgetCx`) known:
+/// the way to write a widget as a plain function. What the caller sets on the returned
+/// element (`.w(..)`, `.name(..)`, handlers) is laid over what `f` makes.
+///
+/// ```ignore
+/// fn badge<M: 'static>(label: &'static str) -> Element<M> {
+///     component(move |cx| {
+///         let size = cx.text_size().unwrap_or(13.0);
+///         div().px(2.0).rounded_full().child(text(label).text_size(size))
+///     })
+/// }
+/// ```
+#[track_caller]
+pub fn component<M>(f: impl FnOnce(&WidgetCx) -> Element<M> + 'static) -> Element<M> {
+    Element::new(Kind::Div, Location::caller()).with_component(f)
 }
 
 /// A scrolling list of `count` equally tall rows (`item_h` logical px) of which only the
@@ -215,11 +277,13 @@ fn virtual_cells<M>(
     e
 }
 
+/// An empty flex container; style it and add children with the builder methods.
 #[track_caller]
 pub fn div<M>() -> Element<M> {
     Element::new(Kind::Div, Location::caller())
 }
 
+/// A text element showing `s`; font, size and color cascade from its ancestors unless set.
 #[track_caller]
 pub fn text<M>(s: impl Into<String>) -> Element<M> {
     Element::new(Kind::Text(s.into()), Location::caller())
@@ -333,6 +397,15 @@ impl<M> Element<M> {
         self.animate(a)
     }
 
+    /// Like `enter`, but plays only the first time this element (by its `.id(..)`) appears
+    /// in the window: a cell of a virtual list or grid that scrolls out and back in does
+    /// not replay it. Give such cells an `.id(..)` from the item they show, so a different
+    /// item at the same position plays it again.
+    pub fn enter_once(mut self, a: Animation) -> Self {
+        self.anim_once = true;
+        self.animate(a)
+    }
+
     /// Play `a` after this element disappears from the view (a conditional child that is no
     /// longer returned): its last frame stays on screen, drawn above the rest, while `a` runs
     /// (`Animation::fade_out(150.0)`, `slide_out(0.0, 12.0, 200.0)`), then goes. It is a
@@ -423,6 +496,7 @@ impl<M> Element<M> {
             focus_flag: false,
             autofocus: false,
             focus_name: None,
+            remote: Vec::new(),
             hotkeys: Vec::new(),
             disabled: false,
             overlays: Vec::new(),
@@ -433,22 +507,95 @@ impl<M> Element<M> {
             anim: None,
             anim_name: None,
             anim_manual: false,
+            anim_once: false,
             auto_layout: None,
             exit: None,
             exit_space: gui_style::ExitSpace::Release,
             virt: None,
+            component: None,
+            provides: Vec::new(),
             site,
         }
     }
 
-    pub fn child(mut self, c: Element<M>) -> Self {
-        self.children.push(c);
+    /// Add a child. Anything that converts into an `Element` works (widgets included).
+    pub fn child(mut self, c: impl Into<Element<M>>) -> Self {
+        self.children.push(c.into());
         self
     }
 
-    pub fn children(mut self, cs: impl IntoIterator<Item = Element<M>>) -> Self {
-        self.children.extend(cs);
+    /// Add several children.
+    pub fn children<C: Into<Element<M>>>(mut self, cs: impl IntoIterator<Item = C>) -> Self {
+        self.children.extend(cs.into_iter().map(Into::into));
         self
+    }
+
+    /// Hand `value` to every widget below this element: they read it with
+    /// `cx.get::<T>()`. The nearest provider of a type wins.
+    pub fn provide<T: 'static>(mut self, value: T) -> Self {
+        self.provides.push(Rc::new(value));
+        self
+    }
+
+    /// Turn this element into a component: `f` makes the real element when the tree is built,
+    /// with the inherited values in hand, and what is set on `self` (style, name, handlers,
+    /// children, ...) is laid over it, so the caller's choices win.
+    pub fn with_component(mut self, f: impl FnOnce(&WidgetCx) -> Element<M> + 'static) -> Self {
+        self.component = Some(Box::new(f));
+        self
+    }
+
+    /// `self` is what the caller set, `inner` what the widget made: one element, with the
+    /// caller's identity and the caller's values winning.
+    pub(crate) fn merge_over(self, mut inner: Element<M>) -> Element<M> {
+        let o = self;
+        inner.style.overlay(&o.style);
+        inner.children.extend(o.children);
+        macro_rules! over {
+            ($($f:ident),*) => { $( if o.handlers.$f.is_some() { inner.handlers.$f = o.handlers.$f; } )* };
+        }
+        over!(
+            click,
+            key,
+            chr,
+            wheel,
+            pointer_down,
+            pointer_drag,
+            pointer_up,
+            pointer_cancel,
+            mouse_enter,
+            mouse_leave,
+            mouse_move
+        );
+        inner.id = o.id;
+        inner.site = o.site;
+        inner.focus_flag |= o.focus_flag;
+        inner.autofocus |= o.autofocus;
+        inner.focus_name = o.focus_name.or(inner.focus_name);
+        inner.remote.extend(o.remote);
+        inner.hotkeys.extend(o.hotkeys);
+        inner.disabled |= o.disabled;
+        inner.overlays.extend(o.overlays);
+        inner.role = o.role.or(inner.role);
+        inner.native = o.native.or(inner.native);
+        inner.image = o.image.or(inner.image);
+        inner.icon = o.icon.or(inner.icon);
+        if o.anim.is_some() {
+            inner.anim = o.anim;
+            inner.anim_name = o.anim_name;
+            inner.anim_manual = o.anim_manual;
+            inner.anim_once = o.anim_once;
+        }
+        inner.auto_layout = o.auto_layout.or(inner.auto_layout);
+        if o.exit.is_some() {
+            inner.exit = o.exit;
+            inner.exit_space = o.exit_space;
+        }
+        inner.virt = o.virt.or(inner.virt);
+        let mut provides = o.provides;
+        provides.extend(inner.provides);
+        inner.provides = provides;
+        inner
     }
 
     /// What this element means to the window frame (frameless windows only): a `Drag` region
@@ -470,6 +617,11 @@ impl<M> Element<M> {
     pub fn native_view(mut self, content: NativeContent) -> Self {
         self.native = Some(content);
         self
+    }
+
+    /// The native view this element stands for, if it is one (see `native_view`).
+    pub fn native_content(&self) -> Option<&NativeContent> {
+        self.native.as_ref()
     }
 
     /// Run `js` in every page of this named web view before the page's own scripts (like
@@ -572,21 +724,72 @@ impl<M> Element<M> {
         self.focus_name(name)
     }
 
+    /// Style another element by its `name`, driven by this element's state: while `on` holds
+    /// here, `f`'s style is laid over the element called `target` (anywhere in the view, a
+    /// parent, a sibling, a distant panel). Visual properties only (colors, border, opacity,
+    /// shadow, glass, ...): layout does not change. `.transition(..)` on the target eases it.
+    ///
+    /// ```ignore
+    /// div().name("card").transition(140.0)
+    ///     .child(icon_button(..).hover_of("card", |s| s.bg(t::accent().with_alpha(0.2))))
+    /// ```
+    pub fn style_of(
+        mut self,
+        target: impl Into<String>,
+        on: Trigger,
+        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        self.remote.push(Remote {
+            target: target.into(),
+            on,
+            style: f(StyleRefinement::default()),
+        });
+        self
+    }
+
+    /// `style_of(target, Trigger::Hover, f)`: while the pointer is over this element.
+    pub fn hover_of(
+        self,
+        target: impl Into<String>,
+        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        self.style_of(target, Trigger::Hover, f)
+    }
+
+    /// `style_of(target, Trigger::Active, f)`: while this element is pressed.
+    pub fn active_of(
+        self,
+        target: impl Into<String>,
+        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        self.style_of(target, Trigger::Active, f)
+    }
+
+    /// `style_of(target, Trigger::Focus, f)`: while this element has keyboard focus.
+    pub fn focus_of(
+        self,
+        target: impl Into<String>,
+        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        self.style_of(target, Trigger::Focus, f)
+    }
+
     /// Pressing this key combination (`"ctrl+s"`, `"f2"`, `"/"`) activates the element as if
     /// it was clicked (a focusable element without a click handler takes focus instead),
     /// wherever the keyboard focus is. Plain keys without ctrl/alt are ignored while a text
     /// field has focus. Can be given several times.
     ///
-    /// # Panics
-    /// If `spec` isn't a valid key combination.
+    /// A `spec` that isn't a valid key combination is skipped, with one warning on stderr,
+    /// instead of panicking.
     pub fn hotkey(mut self, spec: &str) -> Self {
-        let hk = gui_core::Hotkey::parse(spec).unwrap_or_else(|| {
-            panic!("invalid hotkey {spec:?} (examples: \"ctrl+k\", \"alt+right\", \"/\")")
-        });
-        self.hotkeys.push(hk);
+        match gui_core::Hotkey::parse(spec) {
+            Some(hk) => self.hotkeys.push(hk),
+            None => crate::keys::warn_bad_hotkey(spec),
+        }
         self
     }
 
+    /// Lets the element take keyboard focus (by click or Tab) even without key handlers.
     pub fn focusable(mut self) -> Self {
         self.focus_flag = true;
         self
@@ -596,6 +799,46 @@ impl<M> Element<M> {
     /// it takes the `.when_disabled(..)` style layer.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The pointer entered this element or one of its descendants (like DOM `mouseenter`: it
+    /// does not fire again when moving between children). Every element can have it, `div`s
+    /// and widgets alike.
+    pub fn on_mouse_enter(self, msg: M) -> Self
+    where
+        M: Clone + 'static,
+    {
+        self.on_mouse_enter_with(move || msg.clone())
+    }
+
+    /// `on_mouse_enter` computing the message.
+    pub fn on_mouse_enter_with(mut self, f: impl Fn() -> M + 'static) -> Self {
+        self.handlers.mouse_enter = Some(Rc::new(move || Some(f())));
+        self
+    }
+
+    /// The pointer left this element and all its descendants (like DOM `mouseleave`). Also
+    /// fires when the pointer leaves the window.
+    pub fn on_mouse_leave(self, msg: M) -> Self
+    where
+        M: Clone + 'static,
+    {
+        self.on_mouse_leave_with(move || msg.clone())
+    }
+
+    /// `on_mouse_leave` computing the message.
+    pub fn on_mouse_leave_with(mut self, f: impl Fn() -> M + 'static) -> Self {
+        self.handlers.mouse_leave = Some(Rc::new(move || Some(f())));
+        self
+    }
+
+    /// The pointer moved while over this element or a descendant (no button needed; use
+    /// `on_pointer_drag` for a press-drag). `e.local` is relative to this element. Fires for
+    /// the deepest hovered element that has the handler and returns `Some`; `None` lets it
+    /// bubble to the next one up.
+    pub fn on_mouse_move(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self {
+        self.handlers.mouse_move = Some(Rc::new(f));
         self
     }
 
@@ -610,6 +853,13 @@ impl<M> Element<M> {
 
     /// Emit whatever `f` returns when clicked. No `Clone` needed on the message.
     pub fn on_click_with(mut self, f: impl Fn() -> M + 'static) -> Self {
+        self.handlers.click = Some(Rc::new(move || Some(f())));
+        self
+    }
+
+    /// Like `on_click_with`, for a click that may have nothing to say (`None`): run a side
+    /// effect, or decide at click time.
+    pub fn on_click_opt(mut self, f: impl Fn() -> Option<M> + 'static) -> Self {
         self.handlers.click = Some(Rc::new(f));
         self
     }

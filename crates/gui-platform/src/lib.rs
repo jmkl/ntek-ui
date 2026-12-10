@@ -1,11 +1,16 @@
 //! Windows backend on windows-window: window + message loop, WM_* -> `gui_runtime::Runtime`.
 //! To support another windowing crate, write a sibling backend like this one.
 
+#![warn(missing_docs)]
+
+mod desktop;
 mod diag;
 mod sys;
 mod tray;
 #[cfg(feature = "webview")]
 mod web;
+#[cfg(feature = "wgc")]
+mod wgc;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -47,6 +52,11 @@ struct WinHost {
     nc_tracking: Cell<bool>,
     /// caption button (HT* code) the left button went down on
     nc_pressed: Cell<Option<isize>>,
+    /// glass over the desktop: the bitmap screen regions are copied into, and the last frame sent
+    grab: RefCell<Option<desktop::Source>>,
+    last_frame: RefCell<Vec<u8>>,
+    /// the desktop's top left (virtual screen) the last snapshot starts at
+    snap_origin: Cell<(i32, i32)>,
 }
 
 /// Window changes asked for by the app. They can't run inside the window procedure (the
@@ -61,6 +71,7 @@ enum Cmd {
     Dark(bool),
     Shadow(bool),
     Visible(bool),
+    DesktopGlass(bool),
     Tray(Option<gui_core::TraySpec>),
     TrayNotify(String, String),
     /// Windows may have reset the frame (activation, restore, composition): put it back
@@ -72,12 +83,19 @@ struct CtlShared {
     frameless: bool,
     /// created with a composited surface, so backdrops can work
     transparent: bool,
+    /// `WindowOptions::transparent` was set: the renderer always clears to transparent and the
+    /// app's own root element supplies any background
+    clear_transparent: bool,
     backdrop: Cell<Backdrop>,
     dark: Cell<bool>,
     /// the system shadow of a frameless window
     shadow: Cell<bool>,
     /// the X button hides the window instead of closing it (tray apps)
     close_hides: Cell<bool>,
+    /// the desktop behind the window is being captured for `Glass::desktop()` elements
+    desktop_glass: Cell<bool>,
+    /// re-take the snapshot this often (ms); 0 = only when the window is activated
+    desktop_refresh: Cell<u32>,
     tray: RefCell<tray::TrayState>,
     taskbar_created: Cell<u32>,
     #[cfg(feature = "webview")]
@@ -103,6 +121,27 @@ impl CtlShared {
                 sys::set_dark_mode(hwnd, on);
             }
             Cmd::Visible(on) => tray::set_visible(hwnd, on),
+            Cmd::DesktopGlass(want) => {
+                // the window must be out of the capture, or the glass would see itself
+                let on = want && desktop::exclude_from_capture(hwnd, true);
+                if on {
+                    desktop::round_corners(hwnd);
+                    desktop::start_first_timer(hwnd);
+                } else {
+                    desktop::stop_timer(hwnd);
+                    desktop::exclude_from_capture(hwnd, false);
+                    if want {
+                        eprintln!(
+                            "desktop glass: this Windows cannot leave the window out of screen capture"
+                        );
+                    }
+                }
+                self.desktop_glass.set(on);
+                gui_core::set_translucent(
+                    on || self.clear_transparent || self.backdrop.get() != Backdrop::Opaque,
+                );
+                sys::invalidate(hwnd);
+            }
             Cmd::Tray(spec) => {
                 let px = sys::small_icon_px(hwnd);
                 self.tray.borrow_mut().set(hwnd, spec, px);
@@ -134,7 +173,9 @@ impl CtlShared {
                 // it now that the cached value is the one actually shown
                 sys::apply_shadow(hwnd, self.frameless, self.shadow.get(), shown, true);
                 // translucent = clear to transparent so the material shows through
-                gui_core::set_translucent(shown != Backdrop::Opaque);
+                gui_core::set_translucent(
+                    shown != Backdrop::Opaque || self.desktop_glass.get() || self.clear_transparent,
+                );
                 if shown != Backdrop::Opaque && !sys::is_zoomed(hwnd) {
                     sys::nudge_size(hwnd);
                 }
@@ -335,6 +376,16 @@ impl gui_core::WindowControl for WinCtl {
     fn set_dark_mode(&self, on: bool) {
         self.push(Cmd::Dark(on));
     }
+    fn set_desktop_glass(&self, on: bool) -> bool {
+        if on && !self.shared.transparent {
+            return false;
+        }
+        self.push(Cmd::DesktopGlass(on));
+        true
+    }
+    fn desktop_glass(&self) -> bool {
+        self.shared.desktop_glass.get()
+    }
 }
 
 /// Window creation options.
@@ -349,6 +400,9 @@ pub struct WindowOptions {
     /// Present through DirectComposition so the window can be see-through. Required for any
     /// `backdrop` other than `Opaque`, and for switching backdrops at runtime with
     /// `window().set_backdrop(..)`. (A composited surface can't be captured by RenderDoc.)
+    ///
+    /// The window is cleared to transparent: there is no root background colour, the app's own
+    /// root element (`div().bg(..)`) provides whatever it wants to be opaque.
     pub transparent: bool,
     /// Initial system material behind the window (implies `transparent`). The UI must leave
     /// its root background transparent for it to show: check `window().is_translucent()`.
@@ -358,6 +412,13 @@ pub struct WindowOptions {
     /// A frameless window starts without its system shadow (`window().set_undecorated_shadow(..)`
     /// changes it later). By default it has one.
     pub no_shadow: bool,
+    /// Glass over the desktop: the window is see-through, and what is behind it is captured (about 30 times a
+    /// second, only when it changes) for `Glass::pane().desktop()` elements. Implies `transparent`. The window is
+    /// left out of screenshots and recordings meanwhile. Toggle later with `window().set_desktop_glass(..)`.
+    pub desktop_glass: bool,
+    /// With `desktop_glass`: take a new snapshot of the screen this often (ms). 0 (default): only when the window
+    /// is activated, which is cheap and enough unless something behind it keeps changing.
+    pub desktop_refresh_ms: u32,
 }
 
 /// Width of the invisible resize grip along a frameless window's edges, logical px.
@@ -371,6 +432,10 @@ impl Host for WinHost {
 
     fn request_redraw(&self) {
         sys::invalidate(self.hwnd);
+    }
+
+    fn request_redraw_after(&self, ms: u32) {
+        desktop::start_wake(self.hwnd, ms);
     }
 }
 
@@ -501,6 +566,66 @@ fn handle_frame<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) 
     }
 }
 
+/// Where the window's top left is in the desktop snapshot: all a move or resize changes.
+fn desktop_origin<A: App>(rt: &mut Rt<A>) {
+    let (x, y, sx, sy) = {
+        let host = rt.host();
+        let (x, y) = desktop::client_origin(host.hwnd);
+        let (sx, sy) = host.snap_origin.get();
+        (x, y, sx, sy)
+    };
+    rt.set_desktop_origin((x - sx) as f32, (y - sy) as f32);
+}
+
+/// Take a snapshot of the whole desktop (the window itself is left out of it) and hand it to the renderer when it
+/// differs from the last one.
+fn desktop_capture<A: App>(rt: &mut Rt<A>) {
+    let started = std::time::Instant::now();
+    let (vw, vh, snap) = {
+        let host = rt.host();
+        if !host.ctl.desktop_glass.get() {
+            // glass is off: let go of the capture session (WGC keeps the screen captured)
+            host.grab.borrow_mut().take();
+            return;
+        }
+        if !desktop::showing(host.hwnd) {
+            return;
+        }
+        let (vx, vy, vw, vh) = desktop::virtual_screen();
+        let mut grab = host.grab.borrow_mut();
+        if grab.as_ref().is_none_or(|g| g.size() != (vw, vh)) {
+            *grab = desktop::Source::new(vw, vh, vx, vy);
+            if let Some(g) = grab.as_ref() {
+                diag::log(&format!("desktop capture: {}", g.name()));
+            }
+            host.last_frame.borrow_mut().clear();
+        }
+        let Some(g) = grab.as_mut() else { return };
+        if !g.capture(vx, vy) {
+            // the monitors changed under a WGC session: start over on the next snapshot
+            *grab = None;
+            return;
+        }
+        host.snap_origin.set((vx, vy));
+        if !g.fresh() {
+            return; // no new frame since the last snapshot
+        }
+        let mut last = host.last_frame.borrow_mut();
+        if last.as_slice() == g.bytes() {
+            return; // nothing changed since the last snapshot
+        }
+        last.clear();
+        last.extend_from_slice(g.bytes());
+        (vw, vh, last.clone())
+    };
+    diag::log(&format!(
+        "desktop snapshot {:.1} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    ));
+    rt.set_desktop(snap, vw, vh);
+    desktop_origin(rt);
+}
+
 fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
     if rt.host().frameless {
         if let Some(r) = handle_frame(rt, msg, wparam, lparam) {
@@ -508,6 +633,15 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
         }
     }
     let hwnd = rt.host().hwnd;
+    // glass over the desktop: the snapshot stays, the window's place in it follows the drag: present right now
+    if msg == sys::WM_MOVE && rt.host().ctl.desktop_glass.get() {
+        desktop_origin(rt);
+        sys::validate(hwnd);
+        rt.paint();
+    }
+    if (msg == sys::WM_SIZE || msg == sys::WM_PAINT) && rt.host().ctl.desktop_glass.get() {
+        desktop_origin(rt);
+    }
     let pos = |lp: isize| {
         let (x, y) = sys::lparam_xy(lp);
         Point { x, y }
@@ -516,6 +650,18 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
         // the modal move/size loop: low-latency presenting while an edge is being dragged
         #[cfg(feature = "webview")]
         sys::WM_MOVE => rt.host().web.window_moved(),
+        // other threads sent messages through a `Proxy`: run them through `update`
+        sys::WM_PROXY => {
+            for b in gui_core::proxy::take() {
+                match b.downcast::<A::Msg>() {
+                    Ok(m) => rt.message(*m),
+                    Err(_) => {
+                        diag::log("proxy: dropped a message of another type than the app's Msg")
+                    }
+                }
+            }
+            return Some(0);
+        }
         // pages reported something: hand it to the app
         #[cfg(feature = "webview")]
         sys::WM_WEB => {
@@ -557,6 +703,26 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
         sys::WM_CLOSE => {
             rt.host().web.close_all();
             return None; // the window still closes
+        }
+        desktop::WM_TIMER if wparam == desktop::WAKE_ID => {
+            desktop::stop_wake(hwnd);
+            sys::invalidate(hwnd);
+            return Some(0);
+        }
+        desktop::WM_TIMER if wparam == desktop::TIMER_ID => {
+            desktop_capture(rt);
+            let ms = rt.host().ctl.desktop_refresh.get();
+            if ms == 0 {
+                desktop::stop_timer(hwnd); // the first snapshot was all that was asked for
+            } else {
+                desktop::start_timer(hwnd, ms);
+            }
+            return Some(0);
+        }
+        // the window came to the front: what is behind it may have changed
+        desktop::WM_ACTIVATE if (wparam & 0xFFFF) != 0 && rt.host().ctl.desktop_glass.get() => {
+            desktop_capture(rt);
+            return None;
         }
         sys::WM_ENTERSIZEMOVE => {
             diag::log("ENTERSIZEMOVE");
@@ -718,6 +884,15 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
             }
         }
         sys::WM_KEYDOWN | sys::WM_KEYUP => {
+            // F12: save the next frame as a PNG (works for glass-over-desktop windows, which
+            // screen capture can't see)
+            if msg == sys::WM_KEYDOWN && wparam == 0x7B && !sys::is_repeat(lparam) {
+                use std::sync::atomic::{AtomicU32, Ordering};
+                static N: AtomicU32 = AtomicU32::new(0);
+                let n = N.fetch_add(1, Ordering::Relaxed) + 1;
+                gui_core::request_screenshot(format!("gui-screenshot-{n}.png"));
+                rt.host().request_redraw();
+            }
             let ke = KeyEvent {
                 key: sys::map_vk(wparam as u32),
                 mods: sys::modifiers(),
@@ -750,6 +925,7 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
 pub enum Error {
     /// the window backend's error, as text (it doesn't export a nameable error type)
     Window(String),
+    /// the GPU renderer could not be set up
     Gpu(gui_render::GpuError),
 }
 
@@ -786,15 +962,19 @@ pub fn run_with<A: App + 'static>(
 
     sys::enable_dpi_awareness();
 
-    let transparent = options.transparent || options.backdrop != Backdrop::Opaque;
+    let transparent =
+        options.transparent || options.desktop_glass || options.backdrop != Backdrop::Opaque;
     let ctl = Rc::new(CtlShared {
         queue: RefCell::new(VecDeque::new()),
         frameless: options.frameless,
         transparent,
+        clear_transparent: options.transparent,
         backdrop: Cell::new(Backdrop::Opaque),
         dark: Cell::new(false),
         shadow: Cell::new(!options.no_shadow),
         close_hides: Cell::new(false),
+        desktop_glass: Cell::new(false),
+        desktop_refresh: Cell::new(options.desktop_refresh_ms),
         tray: RefCell::new(tray::TrayState::default()),
         taskbar_created: Cell::new(tray::taskbar_created_message()),
         #[cfg(feature = "webview")]
@@ -829,6 +1009,8 @@ pub fn run_with<A: App + 'static>(
 
     let prev = sys::subclass(hwnd, sub_proc);
     SUB.with(|s| *s.borrow_mut() = Some((ctl.clone(), prev)));
+    let wake_hwnd = hwnd as usize;
+    gui_core::proxy::set_waker(move || sys::post_proxy(wake_hwnd));
     gui_core::set_clipboard(Box::new(WinClipboard(hwnd)));
     #[cfg(feature = "webview")]
     gui_core::set_web_control(Box::new(web::WebCtl::new(ctl.web.clone(), hwnd)));
@@ -860,6 +1042,9 @@ pub fn run_with<A: App + 'static>(
             ctl: ctl.clone(),
             nc_tracking: Cell::new(false),
             nc_pressed: Cell::new(None),
+            grab: RefCell::new(None),
+            last_frame: RefCell::new(Vec::new()),
+            snap_origin: Cell::new((0, 0)),
         },
         display,
         window_handle,
@@ -868,6 +1053,9 @@ pub fn run_with<A: App + 'static>(
         transparent,
     )
     .map_err(fail)?;
+    if options.transparent {
+        gui_core::set_translucent(true);
+    }
     *runtime.borrow_mut() = Some(created);
     if options.frameless {
         // from here on there is no system caption/borders; WM_NCCALCSIZE / WM_SIZE follow.
@@ -880,7 +1068,12 @@ pub fn run_with<A: App + 'static>(
     if options.backdrop != Backdrop::Opaque {
         ctl.apply(hwnd, Cmd::Backdrop(options.backdrop));
     }
+    if options.desktop_glass {
+        ctl.apply(hwnd, Cmd::DesktopGlass(true));
+    }
     sys::invalidate(hwnd);
+    // anything a thread sent before the window was ready
+    sys::post_proxy(wake_hwnd);
 
     windows_window::run();
     Ok(())

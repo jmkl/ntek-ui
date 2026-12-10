@@ -5,15 +5,26 @@
 //!   reconciled by key into a retained node tree + taffy layout -> `DrawCmd` list.
 //! `view()` runs only after state changes; hover, focus and transitions never call it.
 
+#![warn(missing_docs)]
+
 mod element;
 mod keys;
+mod toast;
 mod ui;
+mod widget;
 
 pub use element::{
-    Element, Overlay, Placement, div, icon, image, text, virtual_grid, virtual_list,
+    Element, Overlay, Placement, Trigger, component, div, icon, image, text, virtual_grid,
+    virtual_list,
 };
 pub use keys::{Action, Keymap, Nav};
-pub use ui::{AnimHandle, Frame, NodeKey, Ui, animation, rect_of, set_focus};
+pub use toast::{
+    Toast, ToastKind, ToastTheme, clear_toasts, dismiss_toast, set_toast_theme, toast,
+};
+pub use ui::{
+    AnimHandle, Frame, NodeKey, Ui, animation, backdrop_luma, glass_tag, rect_of, set_focus,
+};
+pub use widget::{Widget, WidgetCx};
 
 /// Window metrics handed to `view()` so layouts can respond to the available space.
 /// The view is rebuilt whenever the window size changes.
@@ -21,6 +32,7 @@ pub use ui::{AnimHandle, Frame, NodeKey, Ui, animation, rect_of, set_focus};
 pub struct ViewCx {
     /// logical px
     pub width: f32,
+    /// window height, logical px
     pub height: f32,
     /// the window is maximized (a custom titlebar shows "restore" instead of "maximize")
     pub maximized: bool,
@@ -31,13 +43,18 @@ pub struct ViewCx {
 pub enum Breakpoint {
     /// below 640
     Xs,
+    /// width 640 or more (and below 768)
     Sm,
+    /// width 768 or more (and below 1024)
     Md,
+    /// width 1024 or more (and below 1280)
     Lg,
+    /// width 1280 or more
     Xl,
 }
 
 impl ViewCx {
+    /// The breakpoint for the current `width`.
     pub fn breakpoint(&self) -> Breakpoint {
         match self.width {
             w if w >= 1280.0 => Breakpoint::Xl,
@@ -56,12 +73,13 @@ impl ViewCx {
 
 /// The whole programming model. Callbacks never touch state; they only produce `Msg`s.
 pub trait App {
+    /// The message type produced by event handlers and consumed by `update`.
     type Msg: 'static;
+    /// Apply a message to the app state; the view is rebuilt afterwards.
     fn update(&mut self, msg: Self::Msg);
+    /// Describe the UI for the current state; `cx` has the window size for responsive layouts.
     fn view(&self, cx: &ViewCx) -> Element<Self::Msg>;
 
-    /// Something a named web view reported (a message from the page, a script result, ...).
-    /// Turn it into a `Msg` for `update`, or `None` to ignore it.
     /// Keyboard shortcuts, asked on every key press, before the focused element's own
     /// `on_key_down` (plain keys stay out of text fields unless bound with `bind_typing`).
     fn keys(&self) -> Keymap<Self::Msg> {
@@ -73,6 +91,7 @@ pub trait App {
         None
     }
 
+    /// A named web view reported something; the default ignores it.
     fn web_event(&self, _name: &str, _event: gui_core::WebEvent) -> Option<Self::Msg> {
         None
     }

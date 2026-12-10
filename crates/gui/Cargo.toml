@@ -6,8 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+default = ["wgc"]
 # Embedded web pages: `widgets::webview(url)`. Needs the WebView2 runtime (ships with Windows 11).
 webview = ["gui-platform/webview"]
+# Capture the desktop behind glass with Windows.Graphics.Capture (on by default; GUI_CAPTURE=gdi
+# forces the old GDI grab, and it is the fallback if WGC cannot start). Turn off with
+# `default-features = false` to drop the extra `windows` dependency.
+wgc = ["gui-platform/wgc"]
 
 [dependencies]
 gui-core.workspace = true

@@ -5,8 +5,11 @@
 
 /// Decoded straight-alpha RGBA8.
 pub struct Decoded {
+    /// width in pixels
     pub width: u32,
+    /// height in pixels
     pub height: u32,
+    /// pixels, 4 bytes (R, G, B, A) each, row by row; `width * height * 4` bytes
     pub rgba: Vec<u8>,
 }
 
@@ -245,6 +248,7 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
+/// Decode PNG file `bytes` into RGBA8, or an error text (not a PNG, interlaced, corrupt, ...).
 pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     if bytes.len() < 8 || bytes[..8] != SIG {
@@ -580,5 +584,77 @@ mod tests {
         assert_eq!((c.x, c.y, c.w, c.h), (25.0, 0.0, 50.0, 50.0));
         let v = ImageFit::Cover.dest(b, 10.0, 10.0);
         assert_eq!((v.x, v.y, v.w, v.h), (0.0, -25.0, 100.0, 100.0));
+    }
+}
+
+/// Encode straight RGBA8 as a PNG (stored, uncompressed deflate blocks: big but dependency-free,
+/// fine for screenshots).
+pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    fn crc(data: &[u8], seed: u32) -> u32 {
+        let mut c = !seed;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let c = crc(data, crc(kind, 0));
+        out.extend_from_slice(&c.to_be_bytes());
+    }
+    let (w, h) = (width as usize, height as usize);
+    // raw scanlines: filter byte 0 + the row
+    let mut raw = Vec::with_capacity((w * 4 + 1) * h);
+    for y in 0..h {
+        raw.push(0);
+        raw.extend_from_slice(&rgba[y * w * 4..(y + 1) * w * 4]);
+    }
+    // zlib stream of stored blocks
+    let mut z = vec![0x78, 0x01];
+    let mut blocks = raw.chunks(65_535).peekable();
+    while let Some(b) = blocks.next() {
+        z.push(u8::from(blocks.peek().is_none()));
+        z.extend_from_slice(&(b.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
+        z.extend_from_slice(b);
+    }
+    let (mut s1, mut s2) = (1u32, 0u32);
+    for &b in &raw {
+        s1 = (s1 + b as u32) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    z.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+#[cfg(test)]
+mod encode_tests {
+    use super::*;
+
+    #[test]
+    fn encoded_png_decodes_back() {
+        let (w, h) = (70u32, 9u32);
+        let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let png = encode_rgba(w, h, &rgba);
+        let d = decode(&png).expect("our own PNG decodes");
+        assert_eq!((d.width, d.height), (w, h));
+        assert_eq!(d.rgba, rgba);
     }
 }
