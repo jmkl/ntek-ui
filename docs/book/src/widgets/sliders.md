@@ -8,7 +8,7 @@ slider(self.volume, Msg::Volume)      // value 0..=1, Fn(f32) -> Msg; dragging o
 
 ![slider](../img/widgets/dark/slider.png)
 
-Takes `.range(min, max)` (the value and the messages then use that range, default 0..=1), `.step(s)` (snap to multiples of `s` from the minimum; arrow keys move one step, default continuous), `.tone(Tone)` and `.disabled(bool)`; e.g. `slider(self.vol, Msg::Vol).range(0.0, 100.0).step(5.0)`; give it a width with `.w(..)` (it fills its parent
+`.default(v)` makes a double click reset the slider to `v`. `.track_height(units)` and `.track_radius(units)` (4 px units; radius default fully round) change the rail. Takes `.range(min, max)` (the value and the messages then use that range, default 0..=1), `.step(s)` (snap to multiples of `s` from the minimum; arrow keys move one step, default continuous), `.tone(Tone)` and `.disabled(bool)`; e.g. `slider(self.vol, Msg::Vol).range(0.0, 100.0).step(5.0)`; give it a width with `.w(..)` (it fills its parent
 otherwise).
 
 ## `range_slider`
@@ -25,6 +25,8 @@ range_slider(&self.range, |v| Msg::Range(v))   // RangeValue: one value or a (lo
     .stops([0.0, 25.0, 50.0, 100.0])   // only these values can be picked
     .pushy(true)                       // a handle pushes its neighbour
 ```
+
+Rail and reset: `.track_height(2.0)` / `.track_radius(0.5)` change the rail's thickness and corners (4 px units, default the theme's rail and fully round). `.default(50.0)` makes a double click reset the nearest handle to that value; `.defaults([20.0, 80.0])` gives each handle its own. The held handle now grows around the rail's centre line.
 
 `.stops([..])` together with `.step(..)` gives the **union**: the handle moves in steps and also
 snaps to every stop. With stops `[0, 10, 14, 29, 40]` and step 5 you can pick 0, 5, 10, 14, 15,

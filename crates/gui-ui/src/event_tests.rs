@@ -2855,3 +2855,30 @@ fn hidden_and_invisible_get_no_events_and_hidden_takes_no_space() {
     h.up(10.0, 30.0);
     assert_eq!(h.log(), ["c"]);
 }
+
+fn tip_view(_: &Probe) -> Element<String> {
+    root().child(div().w_px(50.0).h_px(20.0).tooltip("hello tip"))
+}
+
+fn has_tip(h: &mut H) -> bool {
+    let mut seen = false;
+    for _ in 0..12 {
+        // the bubble fades in
+        h.ms += 16;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        seen |= format!("{:?}", f.cmds).contains("hello tip");
+    }
+    seen
+}
+
+#[test]
+fn tooltip_appears_after_the_delay_and_goes_with_the_pointer() {
+    let mut h = H::new(tip_view);
+    h.mv(10.0, 10.0);
+    h.ms += 450;
+    assert!(has_tip(&mut h));
+    h.mv(150.0, 150.0);
+    h.settle();
+    assert!(!has_tip(&mut h));
+}

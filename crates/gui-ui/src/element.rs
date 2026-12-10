@@ -162,6 +162,7 @@ pub struct Element<M> {
     pub(crate) focus_name: Option<String>,
     pub(crate) remote: Vec<Remote>,
     pub(crate) hotkeys: Vec<gui_core::Hotkey>,
+    pub(crate) tooltip: Option<Rc<str>>,
     pub(crate) disabled: bool,
     pub(crate) overlays: Vec<Overlay<M>>,
     pub(crate) role: Option<WindowRole>,
@@ -498,6 +499,7 @@ impl<M> Element<M> {
             focus_name: None,
             remote: Vec::new(),
             hotkeys: Vec::new(),
+            tooltip: None,
             disabled: false,
             overlays: Vec::new(),
             role: None,
@@ -574,6 +576,7 @@ impl<M> Element<M> {
         inner.focus_name = o.focus_name.or(inner.focus_name);
         inner.remote.extend(o.remote);
         inner.hotkeys.extend(o.hotkeys);
+        inner.tooltip = o.tooltip.or(inner.tooltip);
         inner.disabled |= o.disabled;
         inner.overlays.extend(o.overlays);
         inner.role = o.role.or(inner.role);
@@ -786,6 +789,15 @@ impl<M> Element<M> {
             Some(hk) => self.hotkeys.push(hk),
             None => crate::keys::warn_bad_hotkey(spec),
         }
+        self
+    }
+
+    /// A tooltip: a small label next to the pointer after it has rested on this element for
+    /// about half a second; it goes when the pointer leaves, presses or the window loses it.
+    /// Works on every element and widget (`button(..).tooltip("Save")`); the innermost hovered
+    /// element with a tooltip wins. Disabled elements show theirs too.
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        self.tooltip = Some(Rc::from(text.into()));
         self
     }
 

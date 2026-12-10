@@ -133,6 +133,11 @@ pub struct RangeSlider<M> {
     color: Option<Color>,
     handle_color: Option<Color>,
     track: [Option<Color>; 3],
+    /// rail thickness in scale units (default: the theme's rail) and its corner radius
+    track_h: Option<f32>,
+    track_r: Option<f32>,
+    /// value a double click on handle `i` resets it to
+    defaults: Vec<f32>,
 }
 
 /// A slider with one handle per value of `value` (one, two for a range, or more).
@@ -158,6 +163,9 @@ pub fn range_slider<M: 'static>(
         color: None,
         handle_color: None,
         track: [None; 3],
+        track_h: None,
+        track_r: None,
+        defaults: Vec::new(),
     }
     .build()
 }
@@ -298,6 +306,31 @@ impl<M: 'static> RangeSlider<M> {
         self
     }
 
+    /// Thickness of the rail in 4 px units (default: the theme's rail height).
+    pub fn track_height(mut self, units: f32) -> Self {
+        self.track_h = Some(units.max(0.1));
+        self
+    }
+
+    /// Corner radius of the rail in 4 px units (default: fully round).
+    pub fn track_radius(mut self, units: f32) -> Self {
+        self.track_r = Some(units.max(0.0));
+        self
+    }
+
+    /// Double-click a handle (or the rail near it) to reset it to this value. For several
+    /// handles use `defaults`.
+    pub fn default(mut self, v: f32) -> Self {
+        self.defaults = vec![v];
+        self
+    }
+
+    /// One reset value per handle, in order (see `default`).
+    pub fn defaults(mut self, v: impl Into<Vec<f32>>) -> Self {
+        self.defaults = v.into();
+        self
+    }
+
     /// Which marks to draw under the rail (default `Pips::Off`).
     pub fn pips(mut self, pips: Pips) -> Self {
         self.pips = pips;
@@ -410,6 +443,9 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             color,
             handle_color,
             track,
+            track_h,
+            track_r,
+            defaults,
         } = self;
         let sp = t::spec(cx);
         let disabled = cx.disabled();
@@ -466,8 +502,8 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .id(("seg", id))
                 .flex_grow(grow.max(0.0))
                 .basis(0.0)
-                .h(sp.rail)
-                .rounded_full()
+                .h(track_h.unwrap_or(sp.rail))
+                .rounded(track_r.unwrap_or(9999.0))
                 .bg(seg_color(part, on))
                 .layout_transition(200.0)
                 .ease(gui_style::Easing::spring(0.3))
@@ -550,6 +586,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                         .h(thumb)
                         .flex_col()
                         .items_center()
+                        .justify_center()
                         .child(h),
                 );
             at_f = fr[i];
@@ -580,6 +617,11 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .on_pointer_down(move |e| {
                     let to = g1.snap(at(e));
                     let i = nearest(&v1, to);
+                    if e.click_count >= 2 {
+                        if let Some(d) = defaults.get(i).or(defaults.first().filter(|_| v1.len() == 1)) {
+                            return Some(e1(i, *d, None));
+                        }
+                    }
                     Some(e1(i, to, Some(i)))
                 })
                 .on_pointer_drag(move |e| {
@@ -819,6 +861,22 @@ impl<M: 'static> Built<RangeSlider<M>, M> {
     /// What the colored bar covers (default: from the start for one handle, between two).
     pub fn fill(self, fill: RangeFill) -> Self {
         self.map(|w| w.fill(fill))
+    }
+    /// Thickness of the rail in 4 px units (default: the theme's rail height).
+    pub fn track_height(self, units: f32) -> Self {
+        self.map(|w| w.track_height(units))
+    }
+    /// Corner radius of the rail in 4 px units (default: fully round).
+    pub fn track_radius(self, units: f32) -> Self {
+        self.map(|w| w.track_radius(units))
+    }
+    /// Double-click to reset the handle to `v`.
+    pub fn default(self, v: f32) -> Self {
+        self.map(|w| w.default(v))
+    }
+    /// One double-click reset value per handle.
+    pub fn defaults(self, v: impl Into<Vec<f32>>) -> Self {
+        self.map(|w| w.defaults(v))
     }
     /// Tick marks under the rail.
     pub fn pips(self, pips: Pips) -> Self {

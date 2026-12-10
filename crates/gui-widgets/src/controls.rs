@@ -289,6 +289,10 @@ pub struct Slider<M> {
     pub(crate) max: f32,
     /// 0 = continuous
     pub(crate) step: f32,
+    /// double click resets to this
+    pub(crate) default: Option<f32>,
+    pub(crate) track_h: Option<f32>,
+    pub(crate) track_r: Option<f32>,
 }
 
 impl<M: 'static> Widget<M> for Slider<M> {
@@ -298,6 +302,8 @@ impl<M: 'static> Widget<M> for Slider<M> {
         let tone = self.tone.color();
         let thumb = sp.thumb; // scale units
         let thumb_px = thumb * kw * gui_style::SCALE;
+        let dflt = self.default;
+        let (th, tr) = (self.track_h, self.track_r);
         let (min, max, step) = (self.min, self.max.max(self.min + f32::EPSILON), self.step);
         let span = max - min;
         let snap = move |x: f32| {
@@ -329,8 +335,8 @@ impl<M: 'static> Widget<M> for Slider<M> {
                     .id(0)
                     .flex_grow(v)
                     .basis(0.0)
-                    .h(sp.rail)
-                    .rounded_full()
+                    .h(th.unwrap_or(sp.rail))
+                    .rounded(tr.unwrap_or(9999.0))
                     .bg(tone)
                     .layout_transition(70.0),
             )
@@ -351,8 +357,8 @@ impl<M: 'static> Widget<M> for Slider<M> {
                     .id(2)
                     .flex_grow(1.0 - v)
                     .basis(0.0)
-                    .h(sp.rail)
-                    .rounded_full()
+                    .h(th.unwrap_or(sp.rail))
+                    .rounded(tr.unwrap_or(9999.0))
                     .bg(if crate::hyper::active() {
                         crate::hyper::track_off()
                     } else {
@@ -360,7 +366,10 @@ impl<M: 'static> Widget<M> for Slider<M> {
                     })
                     .layout_transition(70.0),
             )
-            .on_pointer_down(move |e| Some(fd(at(e))))
+            .on_pointer_down(move |e| match dflt {
+                Some(d) if e.click_count >= 2 => Some(fd(snap(d))),
+                _ => Some(fd(at(e))),
+            })
             .on_pointer_drag(move |e| Some(fm(at(e))))
             .on_key_down(move |k| {
                 let st = if step > 0.0 { step } else { span * 0.05 };
@@ -389,6 +398,9 @@ pub fn slider<M: 'static>(
         min: 0.0,
         max: 1.0,
         step: 0.0,
+        default: None,
+        track_h: None,
+        track_r: None,
     }
     .build()
 }
@@ -398,6 +410,24 @@ impl<M: 'static> Built<Slider<M>, M> {
     pub fn range(mut self, min: f32, max: f32) -> Self {
         self.widget.min = min;
         self.widget.max = max;
+        self
+    }
+
+    /// Thickness of the rail in 4 px units (default: the theme's rail).
+    pub fn track_height(mut self, units: f32) -> Self {
+        self.widget.track_h = Some(units.max(0.1));
+        self
+    }
+
+    /// Corner radius of the rail in 4 px units (default fully round).
+    pub fn track_radius(mut self, units: f32) -> Self {
+        self.widget.track_r = Some(units.max(0.0));
+        self
+    }
+
+    /// Double-click the slider to reset it to `v`.
+    pub fn default(mut self, v: f32) -> Self {
+        self.widget.default = Some(v);
         self
     }
 

@@ -144,3 +144,4 @@
 - [x] gallery Window page 'Clear' backdrop (no root background) to show a fully transparent window
 - [x] `Visibility::{Visible,Invisible,Hidden}` + `.visibility(..)` on every element/widget (layout, paint, hit-test, focus); transparent windows extend the DWM frame so Opaque+transparent no longer shows black (verify on Windows)
 - [x] `slider().range(min,max).step(s)`; range slider: held handle grows + spring follow, `Pips::Stops` (marks only at the stops)
+- [x] `Element::tooltip(text)` on every element/widget (0.5 s delay, overlay bubble); slider/range_slider `.default(v)` double-click reset, `.track_height/.track_radius`; held range handle stays centred on the rail

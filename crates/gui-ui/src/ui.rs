@@ -80,6 +80,7 @@ struct Node<M> {
     focus_name: Option<String>,
     remote: Vec<crate::element::Remote>,
     hotkeys: Vec<gui_core::Hotkey>,
+    tooltip: Option<Rc<str>>,
     /// effective: own flag or any ancestor's
     disabled: bool,
     taffy: NodeId,
@@ -475,6 +476,7 @@ fn build<M>(
         focus_name,
         remote,
         hotkeys,
+        tooltip,
         overlays,
         role,
         native,
@@ -562,6 +564,7 @@ fn build<M>(
         focus_name,
         remote,
         hotkeys,
+        tooltip,
         disabled,
         taffy,
         rect: Rect::default(),
@@ -2383,6 +2386,9 @@ fn paint_scrollbars<M>(
     }
 }
 
+/// How long the pointer rests on an element before its tooltip shows.
+const TOOLTIP_DELAY_MS: u32 = 500;
+
 /// Result of a paint: the display list, and whether anything is still animating
 /// (the backend should then request another frame).
 pub struct Frame {
@@ -2418,6 +2424,9 @@ pub struct Ui<A: App> {
     /// `enter_once` animations that have played
     entered: HashSet<NodeKey>,
     toasts: crate::toast::Toasts,
+    /// `Element::tooltip`: the hovered element waiting for its delay / the one showing
+    tip_pending: Option<(NodeKey, Rc<str>, Instant, Point)>,
+    tip_shown: Option<(NodeKey, Rc<str>, Point)>,
     /// element that receives drag/up events until the button is released
     capture: Option<Capture>,
     /// `text_on_glass` choices, by node
@@ -2493,6 +2502,8 @@ impl<A: App> Ui<A> {
             autofocus_seen: HashSet::new(),
             entered: HashSet::new(),
             toasts: Default::default(),
+            tip_pending: None,
+            tip_shown: None,
             capture: None,
             bar_drag: None,
             auto_dark: HashMap::new(),
@@ -2746,6 +2757,45 @@ impl<A: App> Ui<A> {
         true
     }
 
+    /// Which element's tooltip (if any) the pointer rests on.
+    fn refresh_tooltip(&mut self, now: Instant) {
+        let found = self.pointer.and_then(|p| {
+            let hit = self.hit(p);
+            if hit.blocked {
+                return None;
+            }
+            hit.path
+                .iter()
+                .rev()
+                .find_map(|n| n.tooltip.clone().map(|t| (n.key, t, p)))
+        });
+        match found {
+            Some((k, t, p)) => {
+                if self.tip_shown.as_ref().is_some_and(|s| s.0 == k)
+                    || self.tip_pending.as_ref().is_some_and(|s| s.0 == k)
+                {
+                    return;
+                }
+                if self.tip_shown.is_some() {
+                    // moving from one tooltip to the next: no second delay
+                    self.tip_shown = Some((k, t, p));
+                    self.tip_pending = None;
+                    self.needs_rebuild = true;
+                } else {
+                    self.tip_pending = Some((k, t, now, p));
+                }
+            }
+            None => self.hide_tooltip(),
+        }
+    }
+
+    fn hide_tooltip(&mut self) {
+        self.tip_pending = None;
+        if self.tip_shown.take().is_some() {
+            self.needs_rebuild = true;
+        }
+    }
+
     /// `on_mouse_move`: the deepest hovered element whose handler answers.
     fn hover_move(&mut self, p: Point) -> bool {
         let msg = {
@@ -2788,11 +2838,13 @@ impl<A: App> Ui<A> {
                 let msg = self.captured_msg(p, None, |h| h.pointer_drag.as_ref());
                 let dragged = self.dispatch(msg);
                 let hover = self.refresh_hover();
+                self.refresh_tooltip(now);
                 let moved = self.hover_move(p);
                 hover || dragged || hot_changed || moved
             }
             Event::MouseLeave => {
                 self.pointer = None;
+                self.hide_tooltip();
                 let hot = self.bar_hot.take().is_some();
                 self.refresh_hover() || hot
             }
@@ -2800,7 +2852,11 @@ impl<A: App> Ui<A> {
                 pos,
                 button: MouseButton::Left,
                 mods,
-            } => self.mouse_down(pos, mods, now),
+            } => {
+                self.hide_tooltip();
+                self.tip_pending = None;
+                self.mouse_down(pos, mods, now)
+            }
             Event::MouseUp {
                 pos,
                 button: MouseButton::Left,
@@ -3676,6 +3732,19 @@ impl<A: App> Ui<A> {
             self.needs_rebuild = true;
         }
 
+        // a tooltip whose delay has run out appears; one still waiting wakes the loop
+        let mut tip_wake = None;
+        if let Some((k, t, since, p)) = self.tip_pending.clone() {
+            let waited = now.saturating_duration_since(since).as_millis() as u32;
+            if waited >= TOOLTIP_DELAY_MS {
+                self.tip_pending = None;
+                self.tip_shown = Some((k, t, p));
+                self.needs_rebuild = true;
+            } else {
+                tip_wake = Some(TOOLTIP_DELAY_MS - waited);
+            }
+        }
+
         // `view()` can depend on the window size (responsive layouts)
         if (w, h) != self.layout_size {
             self.needs_rebuild = true;
@@ -3689,7 +3758,16 @@ impl<A: App> Ui<A> {
             // widgets that measure text while building (text fields) reach it through this
             let app = &self.app;
             let el = gui_core::scope_text_measure(&mut *text, || app.view(&vcx));
-            let el = self.toasts.attach(el);
+            let mut el = self.toasts.attach(el);
+            if let Some((_, label, p)) = &self.tip_shown {
+                el = el.overlay(Overlay::new(
+                    crate::toast::tooltip_bubble(label),
+                    Placement::At(Point {
+                        x: p.x + 12.0,
+                        y: p.y + 22.0,
+                    }),
+                ));
+            }
             let r = Retained::build(el, text);
             rebuilt = true;
             self.virt_cursor.clear(); // the app has had its say since the keys moved it
@@ -3992,7 +4070,10 @@ impl<A: App> Ui<A> {
         Frame {
             cmds: out,
             animating,
-            wake_ms: toast_wake,
+            wake_ms: match (toast_wake, tip_wake) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
         }
     }
 }

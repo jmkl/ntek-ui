@@ -375,6 +375,29 @@ impl Toasts {
     }
 }
 
+/// The tooltip bubble of `Element::tooltip`, in the toast theme's colors.
+pub(crate) fn tooltip_bubble<M: 'static>(label: &str) -> Element<M> {
+    let th = THEME.with(|c| c.get());
+    let mut el = div();
+    if let Some(g) = th.glass {
+        el = el.glass_with(g);
+    }
+    el.px(2.5)
+        .py(1.5)
+        .max_w(60.0)
+        .bg(if th.glass.is_some() {
+            Color::TRANSPARENT
+        } else {
+            th.bg
+        })
+        .border(1.0)
+        .border_color(th.border)
+        .rounded((th.radius * 0.6).min(8.0))
+        .shadow(0.0, 4.0, 14.0, th.shadow.with_alpha(0.3))
+        .enter(Animation::pop_in(0.96, 110.0))
+        .child(text(label.to_string()).text_size(12.0).text_color(th.fg))
+}
+
 fn card<M: 'static>(item: &Item, th: &ToastTheme) -> Element<M> {
     let id = item.id;
     let t = &item.toast;

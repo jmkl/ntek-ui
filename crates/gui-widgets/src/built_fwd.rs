@@ -276,6 +276,15 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
         self
     }
 
+    /// A tooltip: a small label next to the pointer after it has rested on this element for
+    /// about half a second; it goes when the pointer leaves, presses or the window loses it.
+    /// Works on every element and widget (`button(..).tooltip("Save")`); the innermost hovered
+    /// element with a tooltip wins. Disabled elements show theirs too.
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self  {
+        self.shell = self.shell.tooltip(text);
+        self
+    }
+
     /// Lets the element take keyboard focus (by click or Tab) even without key handlers.
     pub fn focusable(mut self) -> Self  {
         self.shell = self.shell.focusable();
