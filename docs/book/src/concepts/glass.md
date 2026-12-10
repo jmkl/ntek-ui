@@ -77,3 +77,5 @@ A window created with `WindowOptions::transparent` is always cleared to transpar
 ### A fully transparent window
 
 `WindowOptions { transparent: true, .. }` gives a window with no color of its own: the renderer clears to transparent and nothing else is painted, so the desktop shows wherever your UI draws nothing. Add `div().size_full().bg(color)` at the root for a colored window (or `.bg(color.with_alpha(0.8))` for a see-through tint). The gallery's Window page has a **Clear** button that removes its root background to show this.
+
+A `transparent: true` window keeps DWM's client area extended over the whole window even with no backdrop (`Opaque`), otherwise DWM paints black where nothing is drawn; that was the black window seen after pressing Clear in the gallery.

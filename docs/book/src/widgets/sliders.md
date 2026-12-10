@@ -8,7 +8,7 @@ slider(self.volume, Msg::Volume)      // value 0..=1, Fn(f32) -> Msg; dragging o
 
 ![slider](../img/widgets/dark/slider.png)
 
-Takes `.tone(Tone)` and `.disabled(bool)`; give it a width with `.w(..)` (it fills its parent
+Takes `.range(min, max)` (the value and the messages then use that range, default 0..=1), `.step(s)` (snap to multiples of `s` from the minimum; arrow keys move one step, default continuous), `.tone(Tone)` and `.disabled(bool)`; e.g. `slider(self.vol, Msg::Vol).range(0.0, 100.0).step(5.0)`; give it a width with `.w(..)` (it fills its parent
 otherwise).
 
 ## `range_slider`
@@ -30,6 +30,10 @@ range_slider(&self.range, |v| Msg::Range(v))   // RangeValue: one value or a (lo
 snaps to every stop. With stops `[0, 10, 14, 29, 40]` and step 5 you can pick 0, 5, 10, 14, 15,
 20, 25, 29, 30, 35 and 40; the arrow keys walk the same list. Without `.step(..)` only the
 stops can be picked.
+
+`Pips::Stops` marks and labels only the `.stops([..])` values (nothing for the step grid between them), so `.stops([0.0, 14.0, 29.0, 40.0]).step(5.0).pips(Pips::Stops)` shows four marks while 5-steps stay pickable.
+
+The handle that is being dragged grows a little and every handle, the bar and the value follow the pointer with a soft spring (as in svelte-range-slider-pips); see `Easing::spring` to tune the feel.
 
 ![range slider](../img/widgets/dark/range-slider.png)
 

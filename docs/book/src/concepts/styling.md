@@ -65,6 +65,19 @@ leave. `on_mouse_move` goes to the deepest hovered element that answers `Some`. 
 `on_click`, `on_pointer_down/drag/up/cancel` and `on_wheel` complete the set. Disabled
 elements get none.
 
+## Visibility
+
+`.visibility(Visibility::Visible | Invisible | Hidden)` on any `div` or widget (`button`, `text_field`, ...), `Visible` by default.
+
+* `Invisible`: not drawn, no pointer or keyboard events, no focus, **but it keeps its space** in the layout.
+* `Hidden`: the same, and it takes **no space** at all (like CSS `display: none`); the siblings close up.
+
+Both apply to the whole subtree, and work in `.hover(..)` / state refinements too. Unlike `opacity(0.0)` the element is also unreachable by the pointer and Tab.
+
+```rust
+button("Delete").visibility(if self.can_delete { Visibility::Visible } else { Visibility::Hidden })
+```
+
 ## Classes
 
 `theme::define_class("chip", || StyleRefinement::default()..)` registers a reusable style that

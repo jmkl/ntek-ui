@@ -84,3 +84,15 @@ pub trait SizedExt: gui_style::Styled + Sized {
 }
 
 impl<T: gui_style::Styled + Sized> SizedExt for T {}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+    use gui_style::{Styled, Visibility};
+
+    #[test]
+    fn widgets_take_visibility() {
+        let _ = button("x", ()).visibility(Visibility::Hidden);
+        let _ = text_input(&TextField::default(), |_| ()).visibility(Visibility::Invisible);
+    }
+}

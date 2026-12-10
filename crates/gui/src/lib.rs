@@ -3,16 +3,16 @@
 #![warn(missing_docs)]
 
 pub use gui_core as core;
-pub use gui_core::{Proxy, proxy};
 pub use gui_core::font;
 pub use gui_core::{
     CursorIcon, Hotkey, Icon, TrayEvent, TrayIcon, TrayItem, TraySpec, WebEvent, WebOptions,
     icon_named, icon_svg, json_string, register_icon, tray, web,
 };
-pub use gui_core::{GlassLook, GlassVariant, GlassParams, GlassShadow, LensLook};
+pub use gui_core::{GlassLook, GlassParams, GlassShadow, GlassVariant, LensLook};
+pub use gui_core::{Proxy, proxy};
 pub use gui_platform::{Error, WindowOptions, run, run_with};
 pub use gui_style as style;
-pub use gui_style::{Animation, Easing, Glass, Keyframe, Repeat};
+pub use gui_style::{Animation, Easing, Glass, Keyframe, Repeat, Visibility};
 pub use gui_ui as ui;
 pub use gui_ui::{Toast, ToastKind, animation, backdrop_luma, clear_toasts, dismiss_toast, toast};
 pub use gui_widgets as widgets;
@@ -32,7 +32,7 @@ pub mod prelude {
     pub use gui_platform::{WindowOptions, run, run_with};
     pub use gui_style::{
         Animation, Easing, Edges, ExitSpace, Glass, Keyframe, Repeat, StyleRefinement, Styled,
-        equal,
+        Visibility, equal,
     };
     pub use gui_ui::{
         Action, App, Breakpoint, Element, Keymap, Nav, Toast, ViewCx, div, icon, image, text,

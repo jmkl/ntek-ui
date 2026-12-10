@@ -5,6 +5,6 @@ language = "en"
 src = "src"
 
 [output.html]
-git-repository-url = "https://github.com/jmkl/gui"
+git-repository-url = "https://github.com/OWNER/REPO"
 default-theme = "navy"
 preferred-dark-theme = "navy"

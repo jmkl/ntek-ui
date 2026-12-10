@@ -134,6 +134,18 @@ pub enum Justify {
     SpaceBetween,
 }
 
+/// Whether an element (and its subtree) takes part. `Visible` is the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Visibility {
+    /// drawn, laid out and interactive
+    #[default]
+    Visible,
+    /// not drawn and no events or focus, but it keeps its space in the layout
+    Invisible,
+    /// not drawn, no events, and takes no space (like CSS `display: none`)
+    Hidden,
+}
+
 /// What happens to children that extend past the element's box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
@@ -419,6 +431,8 @@ pub struct StyleRefinement {
     pub gradient: Option<Gradient>,
     /// 0..=1, multiplies the alpha of this element and everything inside it. Not inherited.
     pub opacity: Option<f32>,
+    /// `Invisible` keeps the space, `Hidden` takes none; both stop painting, events and focus.
+    pub visibility: Option<Visibility>,
     /// Paint (and hit-test) order among siblings; higher is on top, ties keep tree order.
     pub z_index: Option<i32>,
     /// Text color for this element and below (inherited).
@@ -503,7 +517,7 @@ impl StyleRefinement {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
                flex_shrink, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, shadow, gradient, opacity, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, layout_transition_ms, ease, glass, density);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, layout_transition_ms, ease, glass, density);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -984,6 +998,12 @@ pub trait Styled: Sized {
     /// 0.0 = invisible, 1.0 = normal; applies to the whole subtree.
     fn opacity(mut self, o: f32) -> Self {
         self.style_mut().opacity = Some(o.clamp(0.0, 1.0));
+        self
+    }
+    /// `Visibility::Visible` (default), `Invisible` (keeps its space) or `Hidden` (no space).
+    /// Hidden and invisible elements are not drawn and get no pointer or keyboard events.
+    fn visibility(mut self, v: Visibility) -> Self {
+        self.style_mut().visibility = Some(v);
         self
     }
     /// Paint order among siblings; higher is on top.

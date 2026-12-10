@@ -142,3 +142,5 @@
 - [ ] verify HyperGlass v3 on Windows with F12 screenshots (button lens tint strengths, knob size 1.6:1, toggle track width)
 - [x] HyperGlass v3.1: range-slider pill handles, text area / accordion corners, stronger solid button tint, gallery paints opaque root when no material is active
 - [x] gallery Window page 'Clear' backdrop (no root background) to show a fully transparent window
+- [x] `Visibility::{Visible,Invisible,Hidden}` + `.visibility(..)` on every element/widget (layout, paint, hit-test, focus); transparent windows extend the DWM frame so Opaque+transparent no longer shows black (verify on Windows)
+- [x] `slider().range(min,max).step(s)`; range slider: held handle grows + spring follow, `Pips::Stops` (marks only at the stops)

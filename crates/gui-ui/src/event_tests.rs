@@ -2796,7 +2796,12 @@ fn hover_view(_: &Probe) -> Element<String> {
                     .on_mouse_leave("leave a".to_string())
                     .on_mouse_move(|e| Some(format!("move a {:.0}", e.local.x))),
             )
-            .child(div().w_px(50.0).h_px(40.0).on_mouse_enter("enter b".to_string())),
+            .child(
+                div()
+                    .w_px(50.0)
+                    .h_px(40.0)
+                    .on_mouse_enter("enter b".to_string()),
+            ),
     )
 }
 
@@ -2819,4 +2824,34 @@ fn mouse_enter_and_leave_follow_the_hovered_path() {
             "leave parent"
         ]
     );
+}
+
+fn vis_view(_: &Probe) -> Element<String> {
+    use gui_style::Visibility::*;
+    root()
+        .child(
+            div()
+                .w_px(50.0)
+                .h_px(20.0)
+                .visibility(Invisible)
+                .on_click("a".to_string()),
+        )
+        .child(
+            div()
+                .w_px(50.0)
+                .h_px(20.0)
+                .visibility(Hidden)
+                .on_click("b".to_string()),
+        )
+        .child(div().w_px(50.0).h_px(20.0).on_click("c".to_string()))
+}
+
+#[test]
+fn hidden_and_invisible_get_no_events_and_hidden_takes_no_space() {
+    let mut h = H::new(vis_view);
+    h.down(10.0, 10.0); // the invisible one keeps its space but ignores the pointer
+    h.up(10.0, 10.0);
+    h.down(10.0, 30.0); // the hidden one has no space: the visible one is right below
+    h.up(10.0, 30.0);
+    assert_eq!(h.log(), ["c"]);
 }

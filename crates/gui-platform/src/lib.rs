@@ -961,6 +961,7 @@ pub fn run_with<A: App + 'static>(
     let runtime: Rc<RefCell<Option<Rt<A>>>> = Rc::new(RefCell::new(None));
 
     sys::enable_dpi_awareness();
+    sys::set_clear_transparent(options.transparent);
 
     let transparent =
         options.transparent || options.desktop_glass || options.backdrop != Backdrop::Opaque;
@@ -1063,6 +1064,9 @@ pub fn run_with<A: App + 'static>(
         // stays exactly `want`.
         sys::apply_frameless(hwnd, want.0, want.1, ctl.shadow.get());
         sys::apply_shadow(hwnd, true, ctl.shadow.get(), Backdrop::Opaque, true);
+    }
+    if options.transparent {
+        sys::extend_transparent(hwnd);
     }
     ctl.apply(hwnd, Cmd::Dark(options.dark_mode));
     if options.backdrop != Backdrop::Opaque {

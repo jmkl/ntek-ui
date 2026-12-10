@@ -160,8 +160,15 @@ impl<M> Node<M> {
             || !self.remote.is_empty()
     }
 
+    fn is_hidden(&self) -> bool {
+        self.style
+            .visibility
+            .is_some_and(|v| v != gui_style::Visibility::Visible)
+    }
+
     fn focusable(&self) -> bool {
         !self.disabled
+            && !self.is_hidden()
             && (self.focus_flag
                 || self.handlers.click.is_some()
                 || self.handlers.key.is_some()
@@ -1012,7 +1019,7 @@ fn path_at<'a, M>(
     out: &mut Vec<&'a Node<M>>,
     scroll: &HashMap<NodeKey, ScrollState>,
 ) -> bool {
-    if !node.rect.contains(p) {
+    if !node.rect.contains(p) || node.is_hidden() {
         return false;
     }
     out.push(node);
@@ -1723,7 +1730,11 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         cx.text_color = Some(v.text_color);
     }
     let alpha = prev_alpha * v.opacity;
-    if alpha <= 0.0 {
+    if alpha <= 0.0
+        || resolved
+            .visibility
+            .is_some_and(|x| x != gui_style::Visibility::Visible)
+    {
         // invisible: skip painting the whole subtree (hit-testing is unaffected)
         return;
     }
@@ -4027,7 +4038,11 @@ fn to_taffy(s: &StyleRefinement) -> taffy::Style {
     let lp = |v: Option<f32>| LengthPercentage::length(v.unwrap_or(0.0));
     let gap = lp(s.gap);
     taffy::Style {
-        display: taffy::Display::Flex,
+        display: if s.visibility == Some(gui_style::Visibility::Hidden) {
+            taffy::Display::None
+        } else {
+            taffy::Display::Flex
+        },
         flex_direction: match s.direction {
             Some(Direction::Column) => taffy::FlexDirection::Column,
             _ => taffy::FlexDirection::Row,

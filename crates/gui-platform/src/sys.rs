@@ -439,12 +439,7 @@ pub fn nccalcsize_frameless(hwnd: *mut c_void, lparam: isize, leave_frame: bool)
 /// plus the frame strip when `leave_frame` keeps one for the shadow - and re-run NCCALCSIZE.
 pub fn apply_frameless(hwnd: *mut c_void, w: i32, h: i32, leave_frame: bool) {
     unsafe {
-        let m = Margins {
-            left: 0,
-            right: 0,
-            top: 0,
-            bottom: 0,
-        };
+        let m = frame_margins(gui_core::Backdrop::Opaque);
         DwmExtendFrameIntoClientArea(hwnd, &m);
         let (ow, oh) = if leave_frame {
             let (dx, dy) = shadow_insets(hwnd);
@@ -891,8 +886,24 @@ pub fn nudge_size(hwnd: *mut c_void) {
 /// opaque backdrop the frame stays in the non-client strip `WM_NCCALCSIZE` leaves for the
 /// shadow, and extending it 1px into the client (as this used to) neither creates that strip
 /// nor a shadow - DWM derives the frame from the window rect minus the client rect.
+/// `WindowOptions::transparent` was set: the client area must stay a see-through sheet even
+/// with no backdrop material, or DWM shows its (black) window bitmap where we draw nothing.
+static CLEAR_TRANSPARENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_clear_transparent(on: bool) {
+    CLEAR_TRANSPARENT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Make the whole client area a see-through sheet (see `CLEAR_TRANSPARENT`).
+pub fn extend_transparent(hwnd: *mut c_void) {
+    let m = frame_margins(gui_core::Backdrop::Opaque);
+    unsafe {
+        DwmExtendFrameIntoClientArea(hwnd, &m);
+    }
+}
+
 fn frame_margins(b: gui_core::Backdrop) -> Margins {
-    if b != gui_core::Backdrop::Opaque {
+    if b != gui_core::Backdrop::Opaque || CLEAR_TRANSPARENT.load(std::sync::atomic::Ordering::Relaxed) {
         Margins {
             left: -1,
             right: -1,

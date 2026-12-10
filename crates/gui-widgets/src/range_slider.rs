@@ -98,6 +98,9 @@ pub enum Pips {
     Steps,
     /// a tick and a label every `pip_step`
     Labeled,
+    /// a tick and a label only at the values given with `.stops(..)` (the ends if there are
+    /// none); the step grid gets no marks
+    Stops,
 }
 
 /// The value bubble over a handle.
@@ -466,7 +469,8 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .h(sp.rail)
                 .rounded_full()
                 .bg(seg_color(part, on))
-                .layout_transition(70.0)
+                .layout_transition(200.0)
+                .ease(gui_style::Easing::spring(0.3))
         };
         let mut bars = div()
             .h(thumb * 1.5)
@@ -496,16 +500,25 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             let ev = emit.clone();
             let g = grid.clone();
             let v = vals[i];
+            let act = active == Some(i);
             let mut h = div()
                 .id(("h", i))
-                .w(tw)
-                .h(thumb)
+                .w(if act { tw * 1.25 } else { tw })
+                .h(if act { thumb * 1.25 } else { thumb })
                 .rounded_full()
                 .bg(Color::WHITE)
                 .border(if kw > 1.0 { 0.0 } else { 2.0 })
                 .border_color(handle_c)
-                .shadow(0.0, 1.0, if kw > 1.0 { 6.0 } else { 3.0 }, t::shadow().with_alpha(if kw > 1.0 { 0.30 } else { 1.0 }))
-                .layout_transition(70.0)
+                .shadow(
+                    0.0,
+                    if act { 3.0 } else { 1.0 },
+                    if act { 12.0 } else if kw > 1.0 { 6.0 } else { 3.0 },
+                    t::shadow().with_alpha(if kw > 1.0 && !act { 0.30 } else { 1.0 }),
+                )
+                // the handle grows while it is held and springs after the pointer, like
+                // svelte-range-slider-pips
+                .layout_transition(200.0)
+                .ease(gui_style::Easing::spring(0.3))
                 .focus(|s| s.border_color(t::focus()))
                 .transition(100.0)
                 .disabled(disabled);
@@ -654,6 +667,8 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .max((max - min) / 200.0);
             let positions = match pips {
                 Pips::Ends => vec![min, max],
+                Pips::Stops if !stops.is_empty() => stops.clone(),
+                Pips::Stops => vec![min, max],
                 _ if !cands.is_empty() => cands.clone(),
                 _ => pip_positions(min, max, pstep),
             };
@@ -673,7 +688,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .map(|(k, v)| {
                     let on = selected(*v);
                     let labeled = match pips {
-                        Pips::Labeled | Pips::Ends => true,
+                        Pips::Labeled | Pips::Ends | Pips::Stops => true,
                         _ => *v == min || *v == max,
                     };
                     let c = if on { accent } else { t::border_hi() };

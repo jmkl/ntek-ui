@@ -276,7 +276,8 @@ fn bead() -> (f32, f32, f32) {
 
 // ------------------------------------------------------------------------ slider
 
-/// A horizontal slider, value in 0..=1. Drag anywhere on it (the pointer stays captured
+/// A horizontal slider, value in 0..=1 unless `.range(min, max)` says otherwise, optionally
+/// snapping to `.step(s)`. Drag anywhere on it (the pointer stays captured
 /// outside the widget), click to jump, Left / Right / Home / End from the keyboard, Esc while
 /// dragging aborts and the app's own value is simply never changed. For ranges, steps and
 /// labels use [`range_slider`](crate::range_slider).
@@ -284,6 +285,10 @@ pub struct Slider<M> {
     pub(crate) value: f32,
     pub(crate) on_change: Rc<dyn Fn(f32) -> M>,
     pub(crate) tone: Tone,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    /// 0 = continuous
+    pub(crate) step: f32,
 }
 
 impl<M: 'static> Widget<M> for Slider<M> {
@@ -293,12 +298,24 @@ impl<M: 'static> Widget<M> for Slider<M> {
         let tone = self.tone.color();
         let thumb = sp.thumb; // scale units
         let thumb_px = thumb * kw * gui_style::SCALE;
-        let v = self.value.clamp(0.0, 1.0);
+        let (min, max, step) = (self.min, self.max.max(self.min + f32::EPSILON), self.step);
+        let span = max - min;
+        let snap = move |x: f32| {
+            let x = x.clamp(min, max);
+            if step > 0.0 {
+                (min + ((x - min) / step).round() * step).clamp(min, max)
+            } else {
+                x
+            }
+        };
+        let value = snap(self.value);
+        let v = ((value - min) / span).clamp(0.0, 1.0);
         let f = self.on_change;
         let (fd, fm, fk) = (f.clone(), f.clone(), f);
         // thumb centre travels between thumb/2 and width - thumb/2
         let at = move |e: &gui_core::PointerEvent| {
-            ((e.local.x - thumb_px / 2.0) / (e.size.0 - thumb_px).max(1.0)).clamp(0.0, 1.0)
+            let k = ((e.local.x - thumb_px / 2.0) / (e.size.0 - thumb_px).max(1.0)).clamp(0.0, 1.0);
+            snap(min + k * span)
         };
         div()
             .w_full()
@@ -346,20 +363,20 @@ impl<M: 'static> Widget<M> for Slider<M> {
             .on_pointer_down(move |e| Some(fd(at(e))))
             .on_pointer_drag(move |e| Some(fm(at(e))))
             .on_key_down(move |k| {
-                let step = 0.05;
+                let st = if step > 0.0 { step } else { span * 0.05 };
                 let to = match k.key {
-                    gui_core::Key::Left => v - step,
-                    gui_core::Key::Right => v + step,
-                    gui_core::Key::Home => 0.0,
-                    gui_core::Key::End => 1.0,
+                    gui_core::Key::Left => value - st,
+                    gui_core::Key::Right => value + st,
+                    gui_core::Key::Home => min,
+                    gui_core::Key::End => max,
                     _ => return None,
                 };
-                Some(fk(to.clamp(0.0, 1.0)))
+                Some(fk(snap(to)))
             })
     }
 }
 
-/// A slider for a value in 0..=1.
+/// A slider for a value in 0..=1 (`.range(..)` and `.step(..)` change that).
 #[track_caller]
 pub fn slider<M: 'static>(
     value: f32,
@@ -369,11 +386,28 @@ pub fn slider<M: 'static>(
         value,
         on_change: Rc::new(on_change),
         tone: Tone::Primary,
+        min: 0.0,
+        max: 1.0,
+        step: 0.0,
     }
     .build()
 }
 
 impl<M: 'static> Built<Slider<M>, M> {
+    /// The value range (default 0..=1); `on_change` and `value` use it.
+    pub fn range(mut self, min: f32, max: f32) -> Self {
+        self.widget.min = min;
+        self.widget.max = max;
+        self
+    }
+
+    /// Snap to multiples of `step` from the minimum (default 0: continuous). The arrow keys
+    /// move by one step.
+    pub fn step(mut self, step: f32) -> Self {
+        self.widget.step = step.max(0.0);
+        self
+    }
+
     /// The color of the filled part and the thumb ring (default `Primary`).
     pub fn tone(mut self, tone: Tone) -> Self {
         self.widget.tone = tone;
