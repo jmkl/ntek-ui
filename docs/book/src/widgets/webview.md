@@ -57,6 +57,7 @@ Each script:
 web("docs").post_message("text");                       // page: ipc.onmessage = (t) => ..
 web("docs").emit("tick", "42");                         // page: ipc.listen("tick", (n) => ..)
 let id = web("docs").execute_script("document.title");  // result: WebEvent::ScriptResult
+web("docs").add_script("document.body.classList.add('app')");  // now and on every later page load
 // page -> Rust: ipc.postMessage(..), ipc.emit(name, payload), await ipc.invoke(cmd, args)
 ```
 

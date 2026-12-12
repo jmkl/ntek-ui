@@ -90,7 +90,7 @@ impl App for Demo {
                 .child(
                     div()
                         .w(70.0)
-                        .child(w::slider(v / 100.0, move |x| Msg::Param(which, x * 100.0))),
+                        .child(w::slider(v / 100.0, move |x, _| Msg::Param(which, x * 100.0))),
                 )
         };
 

@@ -24,10 +24,14 @@ impl<M: Clone + 'static> Widget<M> for Button<M> {
         let size = t::body_size(cx);
         let p = paint(self.tone, self.variant);
         let own = cx.text_color();
-        let fg = own.unwrap_or(p.fg);
+        // a soft tinted button on glass: its own tone color would sit on the same tint
+        let soft_glass = crate::hyper::active()
+            && self.variant == Variant::Soft
+            && self.tone != Tone::Neutral;
+        let fg = own.unwrap_or(if soft_glass { t::text() } else { p.fg });
         let dim = t::disabled_text();
         // a ghost button has no fill of its own, so on `text_on_glass` it follows the glass
-        let themed = own.is_none() && self.variant == Variant::Ghost;
+        let themed = own.is_none() && (self.variant == Variant::Ghost || soft_glass);
         let color = move |e: Element<M>| {
             if themed {
                 e.text_color_themed(fg, 1.0)
@@ -62,15 +66,56 @@ impl<M: Clone + 'static> Widget<M> for Button<M> {
             if let Some(g) = rest {
                 b = b.glass_with(g);
             }
+            // the reference look, the same for every button: a tinted one glows in its own color,
+            // all of them catch light along the top and carry nothing inside
+            // (neutral glass glows in the theme's ink, half as much)
+            let tinted = on && self.variant != Variant::Ghost;
+            let (glow, gk) = if self.tone == Tone::Neutral {
+                (t::text(), 0.5)
+            } else {
+                (self.tone.color(), 1.0)
+            };
+            if tinted {
+                b = b.shadow(0.0, 0.0, 14.0, glow.with_alpha(0.28 * gk));
+            }
+            if on && self.variant != Variant::Ghost {
+                // inset by the capsule's end radius so the bands stay inside the curve
+                let inset = sp.field_h * 0.32;
+                b = b.child(
+                    div()
+                        .absolute()
+                        .left(inset)
+                        .right(inset)
+                        .top(0.4)
+                        .h_frac(0.36)
+                        .rounded_full()
+                        .gradient_y(
+                            gui_core::Color::WHITE.with_alpha(0.30),
+                            gui_core::Color::WHITE.with_alpha(0.0),
+                        ),
+                );
+            }
             b = b
                 .hover(move |s| {
+                    let s = if tinted {
+                        s.shadow(0.0, 0.0, 18.0, glow.with_alpha(0.45 * gk))
+                    } else {
+                        s
+                    };
                     if let Some(g) = hover {
                         s.glass_with(g)
                     } else {
                         s
                     }
                 })
+                // pressed: the lens takes its pressed tint and the button shrinks a little
                 .active(move |s| {
+                    let s = s.scale(0.96);
+                    let s = if tinted {
+                        s.shadow(0.0, 0.0, 8.0, glow.with_alpha(0.25 * gk))
+                    } else {
+                        s
+                    };
                     if let Some(g) = press {
                         s.glass_with(g)
                     } else {

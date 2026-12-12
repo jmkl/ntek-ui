@@ -57,6 +57,7 @@ pub const WM_MOVE: u32 = 0x0003;
 pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_DPICHANGED: u32 = 0x02E0;
+pub const WM_SETTINGCHANGE: u32 = 0x001A;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -101,6 +102,80 @@ unsafe extern "system" {
     fn GlobalFree(mem: *mut c_void) -> *mut c_void;
     fn GlobalLock(mem: *mut c_void) -> *mut c_void;
     fn GlobalUnlock(mem: *mut c_void) -> i32;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, win_ini: u32) -> i32;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegGetValueW(
+        hkey: isize,
+        sub_key: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        len: *mut u32,
+    ) -> i32;
+}
+
+/// The user's accessibility settings: Animation effects (SPI_GETCLIENTAREAANIMATION),
+/// Transparency effects (`EnableTransparency` under the Personalize key) and a high contrast
+/// theme (SPI_GETHIGHCONTRAST).
+pub fn read_accessibility() -> gui_core::Accessibility {
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    const SPI_GETHIGHCONTRAST: u32 = 0x0042;
+    const HCF_HIGHCONTRASTON: u32 = 1;
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x10;
+    #[repr(C)]
+    struct HighContrast {
+        size: u32,
+        flags: u32,
+        scheme: *mut u16,
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    unsafe {
+        let mut animate: i32 = 1;
+        let ok = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            &mut animate as *mut i32 as *mut c_void,
+            0,
+        );
+        let mut hc = HighContrast {
+            size: std::mem::size_of::<HighContrast>() as u32,
+            flags: 0,
+            scheme: std::ptr::null_mut(),
+        };
+        let hc_ok = SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.size,
+            &mut hc as *mut HighContrast as *mut c_void,
+            0,
+        );
+        let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let val = wide("EnableTransparency");
+        let mut data: u32 = 1;
+        let mut len = 4u32;
+        let r = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut data as *mut u32 as *mut c_void,
+            &mut len,
+        );
+        gui_core::Accessibility {
+            reduce_motion: ok != 0 && animate == 0,
+            reduce_transparency: r == 0 && data == 0,
+            high_contrast: hc_ok != 0 && hc.flags & HCF_HIGHCONTRASTON != 0,
+        }
+    }
 }
 
 #[link(name = "dwmapi")]

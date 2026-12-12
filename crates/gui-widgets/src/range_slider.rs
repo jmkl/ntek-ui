@@ -3,7 +3,7 @@
 //! every change:
 //!
 //! ```ignore
-//! w::range_slider(&self.price, Msg::Price)
+//! w::range_slider(&self.price, |v, commit| Msg::Price(v, commit))
 //!     .range(0.0, 100.0).step(5.0)
 //!     .pips(Pips::Labeled).pip_step(25.0)
 //!     .float(Float::Active)
@@ -19,6 +19,11 @@ use gui_ui::{Element, Widget, WidgetCx, div, text};
 
 use crate::built::{Built, WidgetExt};
 use crate::theme as t;
+
+/// Whether a change ends an interaction: `false` while a handle is being dragged (a stream of values, save
+/// nothing yet), `true` when the pointer is released and for every keyboard step or reset. Use it to run
+/// the expensive part (a save, a search, a network call) only once.
+pub type Commit = bool;
 
 /// The handles' values (ascending) and which handle is being moved. Keep it in your state.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +106,9 @@ pub enum Pips {
     /// a tick and a label only at the values given with `.stops(..)` (the ends if there are
     /// none); the step grid gets no marks
     Stops,
+    /// a tick at every step (and at every stop), but a label only at the values given with
+    /// `.stops(..)` (at both ends if there are none)
+    StopLabels,
 }
 
 /// The value bubble over a handle.
@@ -117,7 +125,7 @@ pub enum Float {
 /// A slider with one or more handles over a range (0..=100 and step 1 by default); build it with `range_slider`.
 pub struct RangeSlider<M> {
     value: RangeValue,
-    on_change: Rc<dyn Fn(RangeValue) -> M>,
+    on_change: Rc<dyn Fn(RangeValue, Commit) -> M>,
     min: f32,
     max: f32,
     step: f32,
@@ -144,7 +152,7 @@ pub struct RangeSlider<M> {
 #[track_caller]
 pub fn range_slider<M: 'static>(
     value: &RangeValue,
-    on_change: impl Fn(RangeValue) -> M + 'static,
+    on_change: impl Fn(RangeValue, Commit) -> M + 'static,
 ) -> Built<RangeSlider<M>, M> {
     RangeSlider {
         value: value.clone(),
@@ -288,8 +296,7 @@ fn pip_positions(min: f32, max: f32, step: f32) -> Vec<f32> {
 impl<M: 'static> RangeSlider<M> {
     /// The value range (default 0 ..= 100).
     pub fn range(mut self, min: f32, max: f32) -> Self {
-        self.min = min;
-        self.max = if max > min { max } else { min + 1.0 };
+        (self.min, self.max) = crate::controls::sane_range(min, max);
         self
     }
 
@@ -470,7 +477,11 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             step,
             stops: cands.clone(),
         });
-        let vals: Vec<f32> = value.values.iter().map(|v| grid.snap(*v)).collect();
+        let vals: Vec<f32> = value
+            .values
+            .iter()
+            .map(|v| grid.snap(crate::controls::finite(*v, min)))
+            .collect();
         let frac = move |v: f32| ((v - min) / (max - min)).clamp(0.0, 1.0);
         let fr: Vec<f32> = vals.iter().map(|v| frac(*v)).collect();
         let n = vals.len();
@@ -483,12 +494,15 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
 
         let emit = {
             let (vals, f, grid) = (vals.clone(), on_change.clone(), grid.clone());
-            move |i: usize, to: f32, act: Option<usize>| -> M {
+            move |i: usize, to: f32, act: Option<usize>, commit: Commit| -> M {
                 let to = grid.snap(to);
-                f(RangeValue {
-                    values: move_handle(&vals, i, to, pushy),
-                    active: act,
-                })
+                f(
+                    RangeValue {
+                        values: move_handle(&vals, i, to, pushy),
+                        active: act,
+                    },
+                    commit,
+                )
             }
         };
         let emit = Rc::new(emit);
@@ -558,6 +572,10 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .focus(|s| s.border_color(t::focus()))
                 .transition(100.0)
                 .disabled(disabled);
+            if act && kw > 1.0 {
+                // HyperGlass: the held knob turns to clear glass
+                h = h.bg(Color::TRANSPARENT).glass_with(crate::hyper::lens());
+            }
             if !disabled {
                 h = h.focusable().on_key_down(move |k| {
                     let to = match k.key {
@@ -569,7 +587,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                         Key::End => g.max,
                         _ => return None,
                     };
-                    Some(ev(i, to, Some(i)))
+                    Some(ev(i, to, Some(i), true))
                 });
             }
             handles = handles
@@ -619,24 +637,27 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     let i = nearest(&v1, to);
                     if e.click_count >= 2 {
                         if let Some(d) = defaults.get(i).or(defaults.first().filter(|_| v1.len() == 1)) {
-                            return Some(e1(i, *d, None));
+                            return Some(e1(i, *d, None, true));
                         }
                     }
-                    Some(e1(i, to, Some(i)))
+                    Some(e1(i, to, Some(i), false))
                 })
                 .on_pointer_drag(move |e| {
                     let to = g2.snap(at(e));
                     let i = active
                         .filter(|i| *i < v2.len())
                         .unwrap_or_else(|| nearest(&v2, to));
-                    Some(e2(i, to, Some(i)))
+                    Some(e2(i, to, Some(i), false))
                 })
                 .on_pointer_up(move |_| {
                     active.map(|_| {
-                        e3(RangeValue {
-                            values: up_vals.clone(),
-                            active: None,
-                        })
+                        e3(
+                            RangeValue {
+                                values: up_vals.clone(),
+                                active: None,
+                            },
+                            true,
+                        )
                     })
                 });
         }
@@ -644,7 +665,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
         // ---- rows that sit at value positions: bubbles above, pips below
         let anchors = |id: &'static str, mut items: Vec<(f32, Element<M>)>, h: f32| {
             items.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut row = div().w_full().flex_row().px(tw / 2.0).h(h);
+            let mut row = div().w_full().flex_row().px(tw / 2.0).h_px(h);
             let mut at = 0.0;
             for (k, (f, el)) in items.into_iter().enumerate() {
                 row = row
@@ -699,7 +720,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     (fr[i], bubble)
                 })
                 .collect();
-            root = root.child(anchors("float", bubbles, sp.box_u + 1.0));
+            root = root.child(anchors("float", bubbles, (sp.box_u + 1.0) * SCALE));
         }
         root = root.child(rail);
         if pips != Pips::Off {
@@ -731,6 +752,8 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     let on = selected(*v);
                     let labeled = match pips {
                         Pips::Labeled | Pips::Ends | Pips::Stops => true,
+                        Pips::StopLabels if stops.is_empty() => *v == min || *v == max,
+                        Pips::StopLabels => stops.iter().any(|s| (s - v).abs() < 1e-4),
                         _ => *v == min || *v == max,
                     };
                     let c = if on { accent } else { t::border_hi() };
@@ -742,16 +765,15 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                         .child(div().w_px(1.0).h_px(4.0).bg(c));
                     if labeled {
                         col =
-                            col.child(text(fmt(*v)).nowrap().text_size(small).text_color(if on {
-                                t::text()
-                            } else {
-                                t::muted()
-                            }));
+                            col.child(text(fmt(*v)).nowrap().text_size(small).text_color_themed(
+                                if on { t::text() } else { t::muted() },
+                                if on { 1.0 } else { 0.65 },
+                            ));
                     }
                     (frac(*v), col)
                 })
                 .collect();
-            root = root.child(anchors("pips", items, 4.0 + 0.5 * SCALE + small * 1.4));
+            root = root.child(anchors("pips", items, 4.0 + 2.0 + small * 1.4));
         }
         root
     }
@@ -760,6 +782,63 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod commit {
+        use super::*;
+        use gui_core::{Event, Modifiers, MouseButton, Point, TextMeasure};
+        use gui_ui::{App, Ui, ViewCx};
+        use std::time::Instant;
+
+        struct Mono;
+        impl TextMeasure for Mono {
+            fn measure(&mut self, t: &str, _: f32) -> (f32, f32) {
+                (t.chars().count() as f32 * 8.0, 16.0)
+            }
+        }
+
+        #[derive(Clone)]
+        struct Got(RangeValue, bool);
+
+        struct A {
+            v: RangeValue,
+            log: Vec<bool>,
+        }
+        impl App for A {
+            type Msg = Got;
+            fn update(&mut self, m: Got) {
+                self.v = m.0;
+                self.log.push(m.1);
+            }
+            fn view(&self, _: &ViewCx) -> Element<Got> {
+                div().size_full().p(2.0).child(range_slider(&self.v, Got).range(0.0, 100.0))
+            }
+        }
+
+        #[test]
+        fn dragging_streams_uncommitted_values_and_release_commits_once() {
+            let mut ui = Ui::new(A { v: RangeValue::single(10.0), log: vec![] });
+            let t = Instant::now();
+            ui.paint(400.0, 200.0, &mut Mono, t);
+            let m = Modifiers::default();
+            let ev = |ui: &mut Ui<A>, e: Event| {
+                ui.event(e);
+                ui.paint(400.0, 200.0, &mut Mono, t);
+            };
+            // the rail's row is below the (empty) bubble row; any y inside the first 100 px that hits it works
+            let y = 8.0 + 24.0 + 12.0;
+            let p = |x: f32| Point { x, y };
+            ev(&mut ui, Event::MouseMove(p(60.0)));
+            ev(&mut ui, Event::MouseDown { pos: p(60.0), button: MouseButton::Left, mods: m });
+            ev(&mut ui, Event::MouseMove(p(200.0)));
+            ev(&mut ui, Event::MouseMove(p(300.0)));
+            ev(&mut ui, Event::MouseUp { pos: p(300.0), button: MouseButton::Left, mods: m });
+            let log = &ui.app.log;
+            assert!(log.len() >= 3, "{log:?}");
+            assert_eq!(log.iter().filter(|c| **c).count(), 1, "{log:?}");
+            assert_eq!(log.last(), Some(&true));
+            assert!(log[..log.len() - 1].iter().all(|c| !*c));
+        }
+    }
 
     #[test]
     fn snapping_and_nearest() {

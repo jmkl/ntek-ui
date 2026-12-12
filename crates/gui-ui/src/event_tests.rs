@@ -2882,3 +2882,209 @@ fn tooltip_appears_after_the_delay_and_goes_with_the_pointer() {
     h.settle();
     assert!(!has_tip(&mut h));
 }
+
+fn tall(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .id("sc")
+            .w_px(100.0)
+            .h_px(100.0)
+            .overflow_y_scroll()
+            .scrollbar_track_click(true)
+            .child(div().w_px(80.0).h_px(1000.0).on_click("inner".to_string())),
+    )
+}
+
+#[test]
+fn clicking_the_scrollbar_track_pages_toward_the_pointer() {
+    let mut h = H::new(tall);
+    // the thumb sits at the top; a press lower down on the right edge pages down
+    h.down(97.0, 90.0);
+    h.up(97.0, 90.0);
+    h.settle();
+    // paged by about a view (60 px): the content's top is no longer under y = 10
+    assert!(h.log().is_empty(), "paging does not click the content");
+    h.down(10.0, 10.0);
+    h.up(10.0, 10.0);
+    assert_eq!(h.log(), ["inner"]);
+    let before = h.log().len();
+    // a press at the top of the track pages back up
+    h.down(97.0, 2.0);
+    h.up(97.0, 2.0);
+    h.settle();
+    assert_eq!(h.log().len(), before, "paging does not click the content");
+}
+
+fn edge_view(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .w_px(100.0)
+            .h_px(100.0)
+            .overflow_y_scroll()
+            .scroll_edge(Color::WHITE, 20.0)
+            .child(div().w_px(80.0).h_px(1000.0)),
+    )
+}
+
+#[test]
+fn scroll_edge_fades_only_where_content_is_scrolled_under() {
+    let count = |h: &mut H| {
+        h.ms += 16;
+        let now = h.now();
+        let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+        f.cmds
+            .iter()
+            .filter(|c| matches!(c, DrawCmd::Gradient { .. }))
+            .count()
+    };
+    let mut h = H::new(edge_view);
+    assert_eq!(count(&mut h), 1, "at the top: only the bottom edge fades");
+    for _ in 0..3 {
+        h.send(Event::Wheel {
+            pos: Point { x: 10.0, y: 10.0 },
+            dx: 0.0,
+            dy: -1.0,
+        });
+    }
+    h.settle();
+    assert_eq!(count(&mut h), 2, "in the middle: both edges");
+}
+
+thread_local! {
+    static IDS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn widget_ids_differ_in_a_loop_and_survive_rebuilds() {
+    fn build(_: &Probe) -> Element<String> {
+        div().children((0..3).map(|_| {
+            div().with_component(|cx| {
+                IDS.with(|v| v.borrow_mut().push(cx.id()));
+                div()
+            })
+        }))
+    }
+    let mut h = H::new(build);
+    let first: Vec<u64> = IDS.with(|v| v.borrow().clone());
+    assert_eq!(first.len(), 3);
+    assert!(first[0] != first[1] && first[1] != first[2] && first[0] != first[2]);
+    IDS.with(|v| v.borrow_mut().clear());
+    h.ui.invalidate();
+    h.frame();
+    let second: Vec<u64> = IDS.with(|v| v.borrow().clone());
+    assert_eq!(&second[second.len() - 3..], &first[..]);
+}
+
+fn effect_view(_: &Probe) -> Element<String> {
+    div()
+        .w_px(100.0)
+        .h_px(50.0)
+        .child(div().w_px(100.0).h_px(50.0).effect("fx-test"))
+        .child(div().w_px(10.0).h_px(10.0).effect(gui_core::fx::Effect::new("fx-still").still()))
+}
+
+fn effects(h: &mut H) -> Vec<(String, f32)> {
+    cmds_of(h)
+        .into_iter()
+        .filter_map(|c| match c {
+            DrawCmd::Effect { rect, effect, .. } => Some((effect.name.to_string(), rect.w)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_element_effect_becomes_a_draw_command_over_its_box() {
+    let mut h = H::new(effect_view);
+    let e = effects(&mut h);
+    assert!(e.contains(&("fx-test".to_string(), 100.0)));
+    assert!(e.contains(&("fx-still".to_string(), 10.0)));
+}
+
+#[test]
+fn reduce_motion_drops_live_effects_but_keeps_still_ones() {
+    let mut a = gui_core::accessibility();
+    let old = a;
+    a.reduce_motion = true;
+    gui_core::set_accessibility(a);
+    let mut h = H::new(effect_view);
+    let e = effects(&mut h);
+    gui_core::set_accessibility(old);
+    assert!(e.iter().all(|(n, _)| n != "fx-test"), "live effect dropped");
+    assert!(e.iter().any(|(n, _)| n == "fx-still"), "still effect kept");
+}
+
+#[test]
+fn the_window_wide_effect_is_last() {
+    gui_core::fx::set_screen(Some(gui_core::fx::Effect::new("fx-screen")));
+    let mut h = H::new(effect_view);
+    let cmds = cmds_of(&mut h);
+    gui_core::fx::set_screen(None);
+    match cmds.last() {
+        Some(DrawCmd::Effect { rect, effect, .. }) => {
+            assert_eq!(effect.name.as_ref(), "fx-screen");
+            assert_eq!((rect.w, rect.h), (200.0, 200.0));
+        }
+        other => panic!("last command was {other:?}"),
+    }
+}
+
+fn click_fx_view(_: &Probe) -> Element<String> {
+    div()
+        .w_px(100.0)
+        .h_px(50.0)
+        .effect_on_click(gui_core::fx::Effect::new("fx-click"))
+}
+
+fn once_fx_view(_: &Probe) -> Element<String> {
+    div()
+        .w_px(100.0)
+        .h_px(50.0)
+        .effect(gui_core::fx::Effect::new("fx-once").duration_ms(100.0))
+}
+
+fn elapsed_of(h: &mut H, name: &str) -> Option<Option<f32>> {
+    cmds_of(h).into_iter().find_map(|c| match c {
+        DrawCmd::Effect {
+            effect, elapsed_ms, ..
+        } if &*effect.name == name => Some(elapsed_ms),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_click_effect_plays_for_its_duration_and_ends() {
+    let mut h = H::new(click_fx_view);
+    assert_eq!(elapsed_of(&mut h, "fx-click"), None, "idle before a click");
+    h.click(10.0, 10.0);
+    h.ms += 120;
+    let mid = elapsed_of(&mut h, "fx-click").expect("playing").expect("timed");
+    assert!((100.0..140.0).contains(&mid), "elapsed {mid}");
+    h.ms += 400; // past the default 300 ms
+    assert_eq!(elapsed_of(&mut h, "fx-click"), None);
+    // and again on the next click
+    h.click(10.0, 10.0);
+    assert!(elapsed_of(&mut h, "fx-click").is_some());
+}
+
+#[test]
+fn a_timed_effect_plays_once_after_the_element_appears() {
+    let mut h = H::new(once_fx_view);
+    assert!(elapsed_of(&mut h, "fx-once").is_some());
+    h.ms += 150;
+    assert_eq!(elapsed_of(&mut h, "fx-once"), None);
+    h.ms += 150;
+    assert_eq!(elapsed_of(&mut h, "fx-once"), None, "does not restart");
+}
+
+#[test]
+fn reduce_motion_skips_timed_effects() {
+    let mut a = gui_core::accessibility();
+    let old = a;
+    a.reduce_motion = true;
+    gui_core::set_accessibility(a);
+    let mut h = H::new(once_fx_view);
+    let e = elapsed_of(&mut h, "fx-once");
+    gui_core::set_accessibility(old);
+    assert_eq!(e, None);
+}

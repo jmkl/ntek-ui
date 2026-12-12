@@ -400,6 +400,8 @@ pub(crate) fn refresh() {
 }
 
 fn apply_current() {
+    // follow the system's accessibility settings from here on (one listener per thread)
+    gui_core::on_accessibility_change(refresh);
     let (bg, dark, toast) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         // re-derive: `define` may have replaced the current theme's definition
@@ -422,6 +424,7 @@ fn apply_current() {
             glass: s
                 .current
                 .glass
+                .filter(|_| !gui_core::accessibility().reduce_transparency)
                 .map(|p| gui_style::Glass::pane().params(p).dark(s.current.dark)),
         };
         (s.palette.bg, s.current.dark, toast)
@@ -437,6 +440,9 @@ fn apply_current() {
 pub fn glass() -> Option<gui_style::Glass> {
     if crate::hyper::active() {
         return Some(crate::hyper::pane());
+    }
+    if gui_core::accessibility().reduce_transparency {
+        return None;
     }
     STATE.with(|s| {
         let s = s.borrow();
@@ -957,7 +963,9 @@ impl Palette {
         let c = &t.colors;
         let black = rgb(0x000000);
         // translucent surfaces: each shade keeps `k` of its alpha (k = 1 when opaque)
-        let a = t.surface_alpha;
+        let acc = gui_core::accessibility();
+        // Reduce Transparency: opaque surfaces
+        let a = if acc.reduce_transparency { None } else { t.surface_alpha };
         let fade = |c: Color, k: f32| match a {
             Some(a) => c.with_alpha((a * k).clamp(0.0, 1.0)),
             None => c,
@@ -969,8 +977,17 @@ impl Palette {
             surface_hover: fade(mix(c.base_300, c.base_content, 0.15), 1.5),
             surface_lo: fade(mix(c.base_100, c.base_200, 0.5), 0.7),
             surface_deep: fade(mix(c.base_100, black, if t.dark { 0.3 } else { 0.06 }), 1.0),
-            border: fade(c.base_300, 1.5),
-            border_hi: fade(mix(c.base_300, c.base_content, 0.3), 1.8),
+            // High Contrast: borders in the text color
+            border: if acc.high_contrast {
+                mix(c.base_100, c.base_content, 0.75)
+            } else {
+                fade(c.base_300, 1.5)
+            },
+            border_hi: if acc.high_contrast {
+                c.base_content
+            } else {
+                fade(mix(c.base_300, c.base_content, 0.3), 1.8)
+            },
             text: c.base_content,
             muted: mix(c.base_content, c.base_100, 0.35),
             disabled_text: mix(c.base_content, c.base_100, 0.55),

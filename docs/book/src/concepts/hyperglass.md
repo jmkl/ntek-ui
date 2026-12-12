@@ -60,6 +60,11 @@ implemented on this library's own optical model. Nothing below claims pixel equa
   shadow and no outline or gradient. A toggle is green when on (the default `Primary` tone
   becomes `Success`), a translucent gray when off; slider rails are thin, tone on the left and
   translucent gray on the right.
+* **Press feedback:** a pressed button shrinks to 96 % and takes its pressed lens tint
+  (`.active(|s| s.scale(0.96))` with a 120 ms transition); the knob of a toggle, slider or range
+  slider turns to clear glass while it is held (`.group_active(..)`); the slider and range-slider knobs also grow while held (`.scale(..)`).
+* **Scroll edge:** `.scroll_edge(color, px)` on a scroll container fades the edge content is
+  scrolled under into `color`, like the soft edge under Liquid Glass bars.
 * **Range slider handles** are the same white pills. Text areas and open accordions use smaller
   corners (12 px / 14 px) than single-line fields.
 * **Menus and dialogs:** smaller corners (menus 16 px, dialogs 20 px) and no outline; the
@@ -99,3 +104,23 @@ page shows Regular, Clear, Clear + dim and Prominent over the same picture.
 * Reduce Transparency / Increase Contrast / Reduce Motion variants from the Windows settings.
 
 These are in `TODO.md`.
+
+## Themed text on every widget
+
+Menu and select items, the select's current value, text-field text and placeholder, and range-slider pip labels now use `text_color_themed`, so on `text_on_glass` surfaces they follow the glass text color automatically. An explicit `.text_color(..)` on any of them still wins.
+
+## Select rows
+
+Under HyperGlass the rows of a `select` dropdown are capsules like menu items: hover uses the vibrancy `fill(1)` and the selected row keeps the accent tint.
+
+## Button look
+
+HyperGlass buttons are tinted lens glass. Tinted buttons (anything but Neutral) also glow in their own color (stronger on hover, smaller while pressed), and every non-ghost button has a soft white highlight along its top edge that fades out by the middle. Ghost buttons stay flat until hovered.
+
+## Light themes
+
+Glass shadows go through `hyper::soft(opacity)`, which is 40 % as strong in a light theme (a dark shadow on a bright background looks dirty). Neutral buttons are mostly clear in light themes instead of a white slab. Toggles use the theme's `Primary` color, like every other control.
+
+## Button consistency
+
+Every non-ghost HyperGlass button is built the same way: translucent lens glass tinted with its tone color, a white highlight along the top edge and a faint even glow in the tint color. Neutral buttons follow the same recipe with the theme's text color as the tint (dark ink on light themes, light ink on dark ones), so they read as the same family as the colored ones rather than as white slabs. Ghost buttons stay flat until hovered. Soft tinted buttons use the theme's text color so the label stays readable.

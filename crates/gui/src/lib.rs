@@ -4,6 +4,7 @@
 
 pub use gui_core as core;
 pub use gui_core::font;
+pub use gui_core::fx;
 pub use gui_core::{
     CursorIcon, Hotkey, Icon, TrayEvent, TrayIcon, TrayItem, TraySpec, WebEvent, WebOptions,
     icon_named, icon_svg, json_string, register_icon, tray, web,
@@ -40,9 +41,11 @@ pub mod prelude {
     };
     pub use gui_ui::{Overlay, Placement, Widget, WidgetCx, component};
     pub use gui_widgets::{
-        Built, RangeValue, Size, SizedExt, Tone, Variant, WidgetExt, accordion, avatar, badge,
-        button, card, checkbox, dialog, heading, icon_button, label, list_view, menu, menu_item,
-        muted, panel, progress, radio, range_slider, select, separator, slider, spinner,
-        subheading, table, tabs, text_area, text_input, titlebar, toggle, tree_row, webview,
+        Built, Date, RangeValue, Size, SizedExt, Tone, Variant, WidgetExt, accordion, action_sheet,
+        avatar, badge, banner, button, card, checkbox, color_picker, color_picker_list,
+        color_well, date_picker, dialog, disclosure_row, heading, icon_button, label, list_view,
+        menu, menu_item, muted, nav_bar, panel, progress, progress_ring, radio, range_slider,
+        search_field, select, separator, sheet, slider, spinner, stepper, subheading, tab_bar,
+        table, tabs, text_area, text_input, titlebar, toggle, toolbar, tooltip, tree_row, webview,
     };
 }

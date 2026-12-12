@@ -276,12 +276,48 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
         self
     }
 
+    /// A press on this scroll container's scrollbar track beside the thumb pages toward the
+    /// pointer (like native scrollbars). Off by default: the thin strip at the edge then stays
+    /// clickable for the content under it (list rows, for instance).
+    pub fn scrollbar_track_click(mut self, on: bool) -> Self  {
+        self.shell = self.shell.scrollbar_track_click(on);
+        self
+    }
+
+    /// The scroll edge effect of Liquid Glass for a scroll container: where content has scrolled
+    /// under an edge, that edge fades into `color` (use the container's or the bar's background)
+    /// over `size` logical px, so content slides softly under bars and headers instead of being
+    /// cut off. The fade grows in with the first `size` px of scrolling and is absent when
+    /// the content is at rest at that edge.
+    pub fn scroll_edge(mut self, color: gui_core::Color, size: f32) -> Self  {
+        self.shell = self.shell.scroll_edge(color, size);
+        self
+    }
+
     /// A tooltip: a small label next to the pointer after it has rested on this element for
     /// about half a second; it goes when the pointer leaves, presses or the window loses it.
     /// Works on every element and widget (`button(..).tooltip("Save")`); the innermost hovered
     /// element with a tooltip wins. Disabled elements show theirs too.
     pub fn tooltip(mut self, text: impl Into<String>) -> Self  {
         self.shell = self.shell.tooltip(text);
+        self
+    }
+
+    /// Run a shader effect (`gui::fx`) over everything drawn inside this element's box, its own
+    /// content included, but not what is painted after it (later siblings, overlays). With a
+    /// `duration_ms` it plays once, from when the element first appears. `.effect("ripple")`
+    /// or `.effect(Effect::new("ripple").param(0, 0.8))`. A name that is not registered, or a shader
+    /// that failed to compile, draws nothing extra.
+    pub fn effect(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self  {
+        self.shell = self.shell.effect(effect);
+        self
+    }
+
+    /// Play a shader effect (`gui::fx`) over this element's box each time it is clicked (mouse
+    /// released over it), for the effect's `duration_ms` (300 ms when it has none). Skipped under
+    /// Reduce Motion.
+    pub fn effect_on_click(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self  {
+        self.shell = self.shell.effect_on_click(effect);
         self
     }
 

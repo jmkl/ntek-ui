@@ -1,8 +1,10 @@
 name: docs
 
+# Every push (any branch) and pull request builds and checks the docs. Only main / master publishes them,
+# so the workflow can be tried on a branch before it exists on the default branch.
 on:
   push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -11,7 +13,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,16 +23,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Cargo.toml points `windows-window` / `windows-webview` at ../windows-rs (a path outside this repo).
+      # Put your windows-rs checkout next to the workspace; replace OWNER (a private repo needs a token:
+      # https://x-access-token:${{ secrets.WINDOWS_RS_TOKEN }}@github.com/OWNER/windows-rs.git).
+      - name: Fetch windows-rs (path dependency)
+        shell: pwsh
+        run: git clone --depth 1 https://github.com/OWNER/windows-rs.git ../windows-rs
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Install mdBook
-        shell: bash
+        shell: pwsh
         run: |
-          curl -sSL https://github.com/rust-lang/mdBook/releases/download/v0.4.40/mdbook-v0.4.40-x86_64-pc-windows-msvc.zip -o mdbook.zip
-          unzip -o mdbook.zip -d "$HOME/.mdbook"
-          echo "$HOME/.mdbook" >> "$GITHUB_PATH"
+          # a Windows path for the next steps (a bash `$HOME` is /c/Users/..., which pwsh and cmd cannot use)
+          $dir = Join-Path $env:RUNNER_TEMP "mdbook"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Invoke-WebRequest "https://github.com/rust-lang/mdBook/releases/download/v0.4.40/mdbook-v0.4.40-x86_64-pc-windows-msvc.zip" -OutFile "$dir\mdbook.zip"
+          Expand-Archive -Force "$dir\mdbook.zip" -DestinationPath $dir
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          & "$dir\mdbook.exe" --version
+
+      - name: Check the generated reference and the links
+        shell: pwsh
+        run: |
+          python tools/gen_book_reference.py --check
+          python tools/check_book_links.py
 
       - name: Build the book
         run: mdbook build docs/book
@@ -54,6 +73,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     environment:
       name: github-pages

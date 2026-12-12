@@ -163,6 +163,10 @@ pub struct Element<M> {
     pub(crate) remote: Vec<Remote>,
     pub(crate) hotkeys: Vec<gui_core::Hotkey>,
     pub(crate) tooltip: Option<Rc<str>>,
+    pub(crate) effect: Option<gui_core::fx::Effect>,
+    pub(crate) effect_click: bool,
+    pub(crate) track_click: bool,
+    pub(crate) scroll_edge: Option<(gui_core::Color, f32)>,
     pub(crate) disabled: bool,
     pub(crate) overlays: Vec<Overlay<M>>,
     pub(crate) role: Option<WindowRole>,
@@ -500,6 +504,10 @@ impl<M> Element<M> {
             remote: Vec::new(),
             hotkeys: Vec::new(),
             tooltip: None,
+            effect: None,
+            effect_click: false,
+            track_click: false,
+            scroll_edge: None,
             disabled: false,
             overlays: Vec::new(),
             role: None,
@@ -577,6 +585,10 @@ impl<M> Element<M> {
         inner.remote.extend(o.remote);
         inner.hotkeys.extend(o.hotkeys);
         inner.tooltip = o.tooltip.or(inner.tooltip);
+        inner.effect_click |= o.effect_click;
+        inner.effect = o.effect.or(inner.effect);
+        inner.track_click |= o.track_click;
+        inner.scroll_edge = o.scroll_edge.or(inner.scroll_edge);
         inner.disabled |= o.disabled;
         inner.overlays.extend(o.overlays);
         inner.role = o.role.or(inner.role);
@@ -792,12 +804,54 @@ impl<M> Element<M> {
         self
     }
 
+    /// A press on this scroll container's scrollbar track beside the thumb pages toward the
+    /// pointer (like native scrollbars). Off by default: the thin strip at the edge then stays
+    /// clickable for the content under it (list rows, for instance).
+    pub fn scrollbar_track_click(mut self, on: bool) -> Self {
+        self.track_click = on;
+        self
+    }
+
+    /// The scroll edge effect of Liquid Glass for a scroll container: where content has scrolled
+    /// under an edge, that edge fades into `color` (use the container's or the bar's background)
+    /// over `size` logical px, so content slides softly under bars and headers instead of being
+    /// cut off. The fade grows in with the first `size` px of scrolling and is absent when
+    /// the content is at rest at that edge.
+    pub fn scroll_edge(mut self, color: gui_core::Color, size: f32) -> Self {
+        self.scroll_edge = Some((color, size.max(1.0)));
+        self
+    }
+
     /// A tooltip: a small label next to the pointer after it has rested on this element for
     /// about half a second; it goes when the pointer leaves, presses or the window loses it.
     /// Works on every element and widget (`button(..).tooltip("Save")`); the innermost hovered
     /// element with a tooltip wins. Disabled elements show theirs too.
     pub fn tooltip(mut self, text: impl Into<String>) -> Self {
         self.tooltip = Some(Rc::from(text.into()));
+        self
+    }
+
+    /// Run a shader effect (`gui::fx`) over everything drawn inside this element's box, its own
+    /// content included, but not what is painted after it (later siblings, overlays). With a
+    /// `duration_ms` it plays once, from when the element first appears. `.effect("ripple")`
+    /// or `.effect(Effect::new("ripple").param(0, 0.8))`. A name that is not registered, or a shader
+    /// that failed to compile, draws nothing extra.
+    pub fn effect(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self {
+        self.effect = Some(effect.into());
+        self
+    }
+
+    /// Play a shader effect (`gui::fx`) over this element's box each time it is clicked (mouse
+    /// released over it), for the effect's `duration_ms` (300 ms when it has none). Skipped under
+    /// Reduce Motion.
+    pub fn effect_on_click(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self {
+        let e: gui_core::fx::Effect = effect.into();
+        self.effect = Some(if e.duration_ms.is_some() {
+            e
+        } else {
+            e.duration_ms(300.0)
+        });
+        self.effect_click = true;
         self
     }
 

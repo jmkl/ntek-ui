@@ -145,7 +145,7 @@ pub fn disable() {
 
 /// Whether HyperGlass is on.
 pub fn active() -> bool {
-    SET.with(|s| s.borrow().is_some())
+    SET.with(|s| s.borrow().is_some()) && !gui_core::accessibility().reduce_transparency
 }
 
 /// The set in use (the default one when HyperGlass is off).
@@ -191,13 +191,19 @@ pub fn prominent(tone: Tone) -> Glass {
     pane().tint_color(tone.color()).tint_alpha(0.55)
 }
 
+/// A glass shadow opacity for the active theme: light themes get a much fainter shadow, a
+/// strong one on a bright background looks dirty.
+pub(crate) fn soft(opacity: f32) -> f32 {
+    if t::current_def().dark { opacity } else { opacity * 0.4 }
+}
+
 /// A card or panel: glass with a thin rim and a soft shadow (`HyperSet::glass_cards`).
 pub fn card() -> Glass {
     let (d, s) = (t::current_def(), set());
     pane()
         .tint_alpha(s.tint_card[usize::from(!d.dark)])
         .thin_rim(14.0)
-        .shadow(0.14, 6.0, 22.0)
+        .shadow(soft(0.14), 6.0, 22.0)
 }
 
 /// The fill of a neutral glass control: white, more of it on light themes.
@@ -264,33 +270,23 @@ pub(crate) fn control_glass(tone: Tone, variant: Variant, state: usize) -> Optio
         (Variant::Ghost, _) => {
             (k > 0).then(|| lens().tint_alpha(base * if k == 1 { 0.5 } else { 0.8 }))
         }
+        // neutral buttons are glass tinted with the text color: the same recipe as every tone,
+        // just the theme's ink (dark on light themes, light on dark ones)
+        (_, Tone::Neutral) => Some(
+            lens()
+                .tint_color(t::text())
+                .tint_alpha([0.12, 0.20, 0.07][k]),
+        ),
         (Variant::Solid, t) => Some(
             lens()
                 .tint_color(t.color())
-                .tint_alpha([0.96, 1.0, 0.82][k]),
+                .tint_alpha([0.72, 0.82, 0.56][k]),
         ),
-        (Variant::Soft, Tone::Neutral) => {
-            Some(lens().tint_alpha([base, (base + 0.14).min(1.0), base * 0.55][k]))
-        }
         (Variant::Soft, t) => Some(
             lens()
                 .tint_color(t.color())
                 .tint_alpha([0.50, 0.62, 0.36][k]),
         ),
-    }
-}
-
-/// A control's fill lit from above: the top of the vertical gradient that goes from here to
-/// `c` at the bottom. Controls only (the functional layer): Apple's glass controls catch
-/// light, its content-layer materials do not, so cards and panels never use it. This is an
-/// approximation by a gradient of what the real glass does with its optics.
-pub fn sheen(c: Color) -> Color {
-    let k = 0.30;
-    Color {
-        r: c.r + (1.0 - c.r) * k,
-        g: c.g + (1.0 - c.g) * k,
-        b: c.b + (1.0 - c.b) * k,
-        a: (c.a + 0.10).min(1.0),
     }
 }
 
@@ -423,8 +419,6 @@ mod tests {
             "rounder boxes"
         );
         assert!(t::radius_field() >= 6.0);
-        let c = Color::hex(0x202020);
-        assert!(sheen(c).r > c.r && sheen(c).a >= c.a);
         disable();
         assert_eq!(
             t::radius_box(),
@@ -447,6 +441,20 @@ mod tests {
         assert!(dim.tint[3] > plain.tint[3] + 0.3);
         assert!(plain.blur < pane().look().blur, "clear blurs less");
         assert!(plain.lum >= pane().look().lum, "and does not darken");
+        disable();
+    }
+
+    #[test]
+    fn reduce_transparency_turns_hyperglass_off() {
+        enable();
+        assert!(active());
+        gui_core::set_accessibility(gui_core::Accessibility {
+            reduce_transparency: true,
+            ..Default::default()
+        });
+        assert!(!active() && t::glass().is_none());
+        gui_core::set_accessibility(Default::default());
+        assert!(active());
         disable();
     }
 }

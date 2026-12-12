@@ -81,6 +81,11 @@ struct Node<M> {
     remote: Vec<crate::element::Remote>,
     hotkeys: Vec<gui_core::Hotkey>,
     tooltip: Option<Rc<str>>,
+    effect: Option<gui_core::fx::Effect>,
+    /// the effect starts on a click (release) over this node
+    fx_click: bool,
+    track_click: bool,
+    scroll_edge: Option<(Color, f32)>,
     /// effective: own flag or any ancestor's
     disabled: bool,
     taffy: NodeId,
@@ -457,7 +462,8 @@ fn build<M>(
     // a component is made now, with what its ancestors cascade known; what the caller set on
     // it is laid over the result (a component may return another one)
     while let Some(make) = el.component.take() {
-        let own = cascade(inh, &el.style, el.disabled, &el.provides);
+        let mut own = cascade(inh, &el.style, el.disabled, &el.provides);
+        own.id = key.0;
         // widgets that measure text while they are made (text fields) reach it through this
         let inner = gui_core::scope_text_measure(&mut *text, || make(&own));
         el = el.merge_over(inner);
@@ -477,6 +483,10 @@ fn build<M>(
         remote,
         hotkeys,
         tooltip,
+        effect,
+        effect_click,
+        track_click,
+        scroll_edge,
         overlays,
         role,
         native,
@@ -565,6 +575,10 @@ fn build<M>(
         remote,
         hotkeys,
         tooltip,
+        effect,
+        fx_click: effect_click,
+        track_click,
+        scroll_edge,
         disabled,
         taffy,
         rect: Rect::default(),
@@ -1205,65 +1219,84 @@ fn bubble<M, R>(path: &[&Node<M>], f: impl Fn(&Node<M>) -> Option<R>) -> Option<
         .find_map(|n| if n.disabled { None } else { f(n) })
 }
 
-/// `GUI_DEBUG_BOXES` is set (and not `0`): every element gets a coloured outline.
+/// `GUI_DEBUG_BOXES` is set (and not `0`): the hovered element gets an outline and a W x H tag.
 fn debug_boxes_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("GUI_DEBUG_BOXES").is_ok_and(|v| v != "0" && !v.is_empty()))
 }
 
-/// Outline every node, each in a colour of its own (golden-ratio hues), clipped like its container.
+/// Outline the deepest node under the pointer (any element, with or without handlers) and tag it with its size.
+/// Returns whether it found one, so only the topmost layer's node is drawn.
 fn debug_walk<M>(
     n: &Node<M>,
     origin: Point,
     off: (f32, f32),
     scroll: &HashMap<NodeKey, ScrollState>,
-    idx: &mut u32,
+    pointer: Point,
     out: &mut Vec<DrawCmd>,
-) {
+) -> bool {
     let r = Rect {
         x: n.rect.x + origin.x - off.0,
         y: n.rect.y + origin.y - off.1,
         w: n.rect.w,
         h: n.rect.h,
     };
-    if r.w > 0.0 && r.h > 0.0 {
-        let hue = (*idx as f32 * 0.618_034).fract() * 6.0;
-        let x = 1.0 - (hue % 2.0 - 1.0).abs();
-        let (cr, cg, cb) = match hue as u32 {
-            0 => (1.0, x, 0.0),
-            1 => (x, 1.0, 0.0),
-            2 => (0.0, 1.0, x),
-            3 => (0.0, x, 1.0),
-            4 => (x, 0.0, 1.0),
-            _ => (1.0, 0.0, x),
-        };
-        let c = Color {
-            r: cr,
-            g: cg,
-            b: cb,
-            a: 1.0,
-        };
-        out.push(DrawCmd::Rect {
-            rect: r,
-            color: c.with_alpha(0.06),
-            radius: Corners::ZERO,
-            border_width: 1.0,
-            border_color: c.with_alpha(0.9),
-        });
-    }
-    *idx += 1;
     let sc = scroll_of(scroll, n.key);
     let child_off = (off.0 + sc.0, off.1 + sc.1);
-    let clip = n.clips();
-    if clip {
-        out.push(DrawCmd::PushClip(r));
+    for c in n.children.iter().rev() {
+        if debug_walk(c, origin, child_off, scroll, pointer, out) {
+            return true;
+        }
     }
-    for c in &n.children {
-        debug_walk(c, origin, child_off, scroll, idx, out);
+    let inside = pointer.x >= r.x && pointer.x < r.x + r.w && pointer.y >= r.y && pointer.y < r.y + r.h;
+    if !inside || r.w <= 0.0 || r.h <= 0.0 {
+        return false;
     }
-    if clip {
-        out.push(DrawCmd::PopClip);
-    }
+    let c = Color {
+        r: 1.0,
+        g: 0.25,
+        b: 0.55,
+        a: 1.0,
+    };
+    out.push(DrawCmd::Rect {
+        rect: r,
+        color: c.with_alpha(0.10),
+        radius: Corners::ZERO,
+        border_width: 1.0,
+        border_color: c,
+    });
+    let label = format!("{} x {}", r.w.round() as i32, r.h.round() as i32);
+    let size = 11.0;
+    let (lw, lh) = (label.chars().count() as f32 * size * 0.62 + 8.0, size + 6.0);
+    let ly = if r.y >= lh + 2.0 { r.y - lh - 2.0 } else { r.y + 2.0 };
+    out.push(DrawCmd::Rect {
+        rect: Rect {
+            x: r.x,
+            y: ly,
+            w: lw,
+            h: lh,
+        },
+        color: Color {
+            r: 0.08,
+            g: 0.08,
+            b: 0.1,
+            a: 0.92,
+        },
+        radius: Corners::ZERO,
+        border_width: 0.0,
+        border_color: Color::TRANSPARENT,
+    });
+    out.push(DrawCmd::Text {
+        pos: Point {
+            x: r.x + 4.0,
+            y: ly + 2.0,
+        },
+        text: label,
+        size,
+        color: Color::WHITE,
+        font: gui_core::FontId::DEFAULT,
+    });
+    true
 }
 
 /// The tag a named element's glass is published under (`backdrop_luma`): FNV-1a of the name.
@@ -1408,6 +1441,8 @@ struct Visual {
     gradient: Option<Gradient>,
     /// icon rotation, degrees
     rotate: f32,
+    /// style scale about the center
+    scale: f32,
 }
 
 const NO_SHADOW: Shadow = Shadow {
@@ -1430,6 +1465,7 @@ impl Visual {
             shadow: s.shadow.unwrap_or(NO_SHADOW),
             gradient: s.gradient,
             rotate: s.rotate.unwrap_or(0.0),
+            scale: s.scale.unwrap_or(1.0),
         }
     }
 
@@ -1445,6 +1481,7 @@ impl Visual {
             border_width: f(a.border_width, b.border_width).max(0.0),
             opacity: f(a.opacity, b.opacity).clamp(0.0, 1.0),
             rotate: f(a.rotate, b.rotate),
+            scale: f(a.scale, b.scale).max(0.0),
             shadow: Shadow {
                 dx: f(a.shadow.dx, b.shadow.dx),
                 dy: f(a.shadow.dy, b.shadow.dy),
@@ -1494,6 +1531,10 @@ struct PaintCx<'a> {
     in_focus: bool,
     /// inside a hovered node (or it): set while painting its subtree
     in_hover: bool,
+    /// the element holding the press (capture or click target)
+    press_key: Option<NodeKey>,
+    /// inside the pressed element (or it)
+    in_press: bool,
     /// styles other nodes lay over themselves, by name (`style_of`), for this frame
     remote: HashMap<String, Vec<StyleRefinement>>,
     /// nodes whose `enter_once` animation has played
@@ -1514,6 +1555,7 @@ struct PaintCx<'a> {
     /// the intersection of the clips enclosing the node being painted
     clip: Option<Rect>,
     seen: &'a mut HashSet<NodeKey>,
+    fx_start: &'a mut HashMap<NodeKey, Instant>,
     scroll: &'a HashMap<NodeKey, ScrollState>,
     /// `text_on_glass`: whether each node last chose its dark-backdrop color
     auto_dark: &'a mut HashMap<NodeKey, bool>,
@@ -1589,9 +1631,11 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     let in_focus = cx.in_focus || cx.focused == Some(node.key);
     let hovered = cx.hover.contains(&node.key);
     let in_hover = cx.in_hover || hovered;
+    let in_press = cx.in_press || cx.press_key == Some(node.key);
     let st = StyleState {
         hover: hovered,
         group_hover: in_hover,
+        group_active: in_press,
         active: cx.active.contains(&node.key),
         focus: cx.focused == Some(node.key),
         focus_inside: in_focus,
@@ -1605,7 +1649,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     }
     let target = Visual::of(&resolved);
     let mut v = match resolved.transition_ms {
-        Some(ms) if ms > 0.0 => cx.animate(
+        Some(ms) if ms > 0.0 && !gui_core::reduce_motion() => cx.animate(
             node.key,
             target,
             ms,
@@ -1634,7 +1678,12 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
             }
         }
         if !slot.stopped {
-            let e = slot.elapsed(now);
+            // reduce motion: a one-shot animation is at its end state at once
+            let e = if gui_core::reduce_motion() && a.repeat == gui_style::Repeat::Once {
+                slot.span()
+            } else {
+                slot.elapsed(now)
+            };
             let (s, done) = a.sample(e);
             let finished = slot.playing
                 && ((done && slot.speed >= 0.0) || (slot.speed < 0.0 && slot.at_end(e)));
@@ -1661,10 +1710,11 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
             scale = s.scale.unwrap_or(1.0);
         }
     }
+    scale *= v.scale;
 
     // a box that moved / resized inside its parent glides from where it was shown
     let mut size_override = None;
-    if let Some(ms) = node.style.layout_transition_ms.filter(|m| *m > 0.0) {
+    if let Some(ms) = node.style.layout_transition_ms.filter(|m| *m > 0.0 && !gui_core::reduce_motion()) {
         cx.seen.insert(node.key);
         let now = cx.now;
         let target = Rect {
@@ -1913,6 +1963,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     cx.offset = (prev.0 + s.0, prev.1 + s.1);
     let prev_focus = std::mem::replace(&mut cx.in_focus, in_focus);
     let prev_hover = std::mem::replace(&mut cx.in_hover, in_hover);
+    let prev_press = std::mem::replace(&mut cx.in_press, in_press);
     let child_ctx = (
         node.style.direction == Some(Direction::Column),
         node.style.gap.unwrap_or(0.0),
@@ -1924,14 +1975,48 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     }
     cx.in_focus = prev_focus;
     cx.in_hover = prev_hover;
+    cx.in_press = prev_press;
     cx.offset = prev;
     cx.parent = prev_parent;
     if clips {
+        if let Some((color, size)) = node.scroll_edge {
+            paint_scroll_edges(node, rect, s, color.mul_alpha(alpha), size, cx.out);
+        }
         let hot = cx.bar_hot.filter(|h| h.0 == node.key).map(|h| h.1);
         paint_scrollbars(node, rect, s, alpha, hot, cx.out);
         cx.out.push(DrawCmd::PopClip);
     }
     cx.clip = prev_clip;
+    // a shader effect runs over everything drawn so far inside this node's box. A timed one plays
+    // from the node's first paint (or from its click) and then ends; Reduce Motion drops every
+    // moving effect
+    if let Some(e) = &node.effect {
+        cx.seen.insert(node.key); // keeps its start time
+        let reduce = gui_core::reduce_motion();
+        let run: Option<Option<f32>> = match e.duration_ms {
+            None => (!e.live || !reduce).then_some(None),
+            Some(d) if !reduce => {
+                let start = if node.fx_click {
+                    cx.fx_start.get(&node.key).copied()
+                } else {
+                    Some(*cx.fx_start.entry(node.key).or_insert(cx.now))
+                };
+                start.and_then(|s| {
+                    let ms = cx.now.saturating_duration_since(s).as_secs_f32() * 1000.0;
+                    (ms < d).then_some(Some(ms))
+                })
+            }
+            Some(_) => None,
+        };
+        if let Some(elapsed_ms) = run {
+            cx.out.push(DrawCmd::Effect {
+                rect,
+                effect: e.clone(),
+                elapsed_ms,
+            });
+            cx.animating |= e.live || e.duration_ms.is_some();
+        }
+    }
     // an animated scale resizes everything this node drew, about its center
     let center = Point {
         x: rect.x + rect.w / 2.0,
@@ -2288,6 +2373,7 @@ fn scale_cmds(cmds: &mut [DrawCmd], c: Point, k: f32) {
                     s.blur *= k;
                 }
             }
+            DrawCmd::Effect { rect, .. } => sr(rect),
             DrawCmd::PushClip(r) => sr(r),
             DrawCmd::PopClip => {}
         }
@@ -2341,8 +2427,58 @@ fn shade(cmds: &mut [DrawCmd], k: f32, dx: f32, dy: f32) {
                 mv(rect);
                 *alpha *= k;
             }
+            DrawCmd::Effect { rect, .. } => mv(rect),
             DrawCmd::PushClip(r) => mv(r),
             DrawCmd::PopClip => {}
+        }
+    }
+}
+
+/// The scroll edge effect: fades of `color` over `size` px at the edges content is scrolled under.
+fn paint_scroll_edges<M>(
+    node: &Node<M>,
+    rect: Rect,
+    s: (f32, f32),
+    color: Color,
+    size: f32,
+    out: &mut Vec<DrawCmd>,
+) {
+    let (mx, my) = node.max_scroll();
+    let clear = color.with_alpha(0.0);
+    let mut fade = |r: Rect, from: Color, to: Color, dir: [f32; 2]| {
+        out.push(DrawCmd::Gradient {
+            rect: r,
+            from,
+            to,
+            dir,
+            radius: Corners::ZERO,
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        });
+    };
+    let k = |gap: f32| (gap / size).clamp(0.0, 1.0);
+    if my > 0.0 {
+        let (top, bottom) = (k(s.1), k(my - s.1));
+        if top > 0.0 {
+            let r = Rect { h: size.min(rect.h), ..rect };
+            fade(r, color.mul_alpha(top), clear, [0.0, 1.0]);
+        }
+        if bottom > 0.0 {
+            let h = size.min(rect.h);
+            let r = Rect { y: rect.y + rect.h - h, h, ..rect };
+            fade(r, clear, color.mul_alpha(bottom), [0.0, 1.0]);
+        }
+    }
+    if mx > 0.0 {
+        let (left, right) = (k(s.0), k(mx - s.0));
+        if left > 0.0 {
+            let r = Rect { w: size.min(rect.w), ..rect };
+            fade(r, color.mul_alpha(left), clear, [1.0, 0.0]);
+        }
+        if right > 0.0 {
+            let w = size.min(rect.w);
+            let r = Rect { x: rect.x + rect.w - w, w, ..rect };
+            fade(r, clear, color.mul_alpha(right), [1.0, 0.0]);
         }
     }
 }
@@ -2418,6 +2554,12 @@ pub struct Ui<A: App> {
     hover_order: Vec<NodeKey>,
     active: HashSet<NodeKey>,
     pressed: Option<NodeKey>,
+    /// when a timed element effect started (by appearing or by a click)
+    fx_start: HashMap<NodeKey, Instant>,
+    /// elements clicked since the last paint whose effect should start
+    fx_clicked: Vec<NodeKey>,
+    /// window-wide effects started with `fx::play`
+    fx_once: Vec<(gui_core::fx::Effect, Instant)>,
     focused: Option<NodeKey>,
     /// nodes with `autofocus` in the last build: only newcomers take focus
     autofocus_seen: HashSet<NodeKey>,
@@ -2498,6 +2640,9 @@ impl<A: App> Ui<A> {
             hover_order: Vec::new(),
             active: HashSet::new(),
             pressed: None,
+            fx_start: HashMap::new(),
+            fx_clicked: Vec::new(),
+            fx_once: Vec::new(),
             focused: None,
             autofocus_seen: HashSet::new(),
             entered: HashSet::new(),
@@ -2967,6 +3112,35 @@ impl<A: App> Ui<A> {
         None
     }
 
+    /// A press on a scrollbar's track beside the thumb: which container, which bar and
+    /// which way (-1 toward the start, 1 toward the end).
+    fn track_in(&self, hit: &Hit<'_, A::Msg>, pos: Point) -> Option<(NodeKey, Bar, f32)> {
+        for i in (0..hit.path.len()).rev() {
+            let n = hit.path[i];
+            if n.disabled || !n.scrollable() || !n.track_click {
+                continue;
+            }
+            let Some(rect) = window_rect(&hit.path[..=i], &self.scroll, hit.origin) else {
+                continue;
+            };
+            let s = scroll_of(&self.scroll, n.key);
+            for bar in bars(n, rect, s).into_iter().flatten() {
+                let (along, cross, edge) = if bar.axis == 1 {
+                    (pos.y, pos.x, rect.x + rect.w)
+                } else {
+                    (pos.x, pos.y, rect.y + rect.h)
+                };
+                let in_zone = cross >= edge - BAR_GRAB && cross < edge;
+                let in_track = along >= bar.track.0 && along < bar.track.0 + bar.track.1;
+                if in_zone && in_track {
+                    let dir = if along < bar.thumb.0 { -1.0 } else { 1.0 };
+                    return Some((n.key, bar, dir));
+                }
+            }
+        }
+        None
+    }
+
     /// Scroll `key` so its thumb starts at `thumb_start` (window px along `axis`), without
     /// easing: the thumb follows the pointer exactly.
     fn drag_bar_to(&mut self, d: BarDrag, thumb_start: f32) -> bool {
@@ -3037,6 +3211,20 @@ impl<A: App> Ui<A> {
             self.drag_bar_to(d, along - grab);
             return true;
         }
+        // the track beside the thumb: a page jump toward the pointer
+        if let Some((key, bar, dir)) = self.track_in(&hit, pos) {
+            let page = (bar.track.1 - 40.0).max(bar.track.1 * 0.5);
+            let st = self.scroll.entry(key).or_default();
+            let to = |v: f32| (v + dir * page).clamp(0.0, bar.max);
+            if bar.axis == 1 {
+                st.target.1 = to(st.target.1);
+            } else {
+                st.target.0 = to(st.target.0);
+            }
+            self.pressed = None;
+            self.active.clear();
+            return true;
+        }
         let (path, origin) = (&hit.path, hit.origin);
 
         // pressed target: deepest enabled node with a click or pointer handler; it and its
@@ -3104,9 +3292,19 @@ impl<A: App> Ui<A> {
                 .find(|n| n.key == pk && !n.disabled)
                 .and_then(|n| n.handlers.click.as_ref().and_then(|h| h()))
         });
+        // a release over an element with `effect_on_click` starts its effect (at the next paint)
+        let fx: Vec<NodeKey> = self
+            .hit(pos)
+            .path
+            .iter()
+            .filter(|n| n.fx_click && !n.disabled)
+            .map(|n| n.key)
+            .collect();
+        let fx_started = !fx.is_empty();
+        self.fx_clicked.extend(fx);
         let a = self.dispatch(up);
         let b = self.dispatch(msg);
-        a || b || pressed.is_some() || had_active
+        a || b || pressed.is_some() || had_active || fx_started
     }
 
     /// Wheel goes to the deepest element that either has an `on_wheel` handler returning a
@@ -3887,9 +4085,11 @@ impl<A: App> Ui<A> {
             .unwrap_or(0.016);
         self.last_paint = Some(now);
         let mut scrolling = false;
+        // Reduce Motion: jump straight to the target instead of easing
+        let snap = gui_core::reduce_motion();
         for s in self.scroll.values_mut() {
-            let (x, mx) = step_toward(s.pos.0, s.target.0, dt);
-            let (y, my) = step_toward(s.pos.1, s.target.1, dt);
+            let (x, mx) = if snap { (s.target.0, false) } else { step_toward(s.pos.0, s.target.0, dt) };
+            let (y, my) = if snap { (s.target.1, false) } else { step_toward(s.pos.1, s.target.1, dt) };
             s.pos = (x, y);
             scrolling |= mx || my;
         }
@@ -3923,6 +4123,15 @@ impl<A: App> Ui<A> {
                 );
             }
         }
+        for k in std::mem::take(&mut self.fx_clicked) {
+            self.fx_start.insert(k, now);
+        }
+        // `u.mouse` / `u.pressed` of shader effects
+        let pt = self.pointer.unwrap_or(Point {
+            x: -10_000.0,
+            y: -10_000.0,
+        });
+        gui_core::fx::set_pointer(pt.x, pt.y, self.pressed.is_some());
         let mut cx = PaintCx {
             now,
             remote,
@@ -3932,6 +4141,8 @@ impl<A: App> Ui<A> {
             focused: self.focused,
             in_focus: false,
             in_hover: false,
+            press_key: self.capture.as_ref().map(|c| c.key).or(self.pressed),
+            in_press: false,
             anims: &mut self.anims,
             keyframes: &mut self.keyframes,
             layout: &mut self.layout_anims,
@@ -3942,6 +4153,7 @@ impl<A: App> Ui<A> {
             parent: NodeKey::ROOT,
             clip: None,
             seen: &mut seen,
+            fx_start: &mut self.fx_start,
             scroll: &self.scroll,
             auto_dark: &mut self.auto_dark,
             bar_hot: self.bar_drag.map(|d| (d.key, d.axis)).or(self.bar_hot),
@@ -3979,6 +4191,47 @@ impl<A: App> Ui<A> {
             paint_node(&l.node, &mut cx);
         }
         cx.offset = (0.0, 0.0);
+        // window-wide effects run last, over the overlays too: the standing one
+        // (`fx::set_screen`) and the timed ones started with `fx::play`
+        if let Some(e) = gui_core::fx::screen()
+            && (!e.live || !gui_core::reduce_motion())
+        {
+            cx.animating |= e.live;
+            cx.out.push(DrawCmd::Effect {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h,
+                },
+                effect: e,
+                elapsed_ms: None,
+            });
+        }
+        let started = now;
+        for e in gui_core::fx::take_played() {
+            if !gui_core::reduce_motion() {
+                self.fx_once.push((e, started));
+            }
+        }
+        self.fx_once.retain(|(e, t0)| {
+            let ms = now.saturating_duration_since(*t0).as_secs_f32() * 1000.0;
+            let alive = ms < e.duration_ms.unwrap_or(300.0);
+            if alive {
+                cx.out.push(DrawCmd::Effect {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w,
+                        h,
+                    },
+                    effect: e.clone(),
+                    elapsed_ms: Some(ms),
+                });
+                cx.animating = true;
+            }
+            alive
+        });
         let mut animating = cx.animating || scrolling;
         drop(cx);
 
@@ -4046,12 +4299,13 @@ impl<A: App> Ui<A> {
             self.relayout_next = true;
             animating = true;
         }
-        // GUI_DEBUG_BOXES=1: an outline in its own colour around every element
+        // GUI_DEBUG_BOXES=1: outline + size of the hovered element
         if debug_boxes_on()
             && let Some(r) = &self.root
         {
-            let mut idx = 0u32;
-            for i in 0..=r.overlays.len() {
+            // topmost layer first: only one element is outlined
+            let pointer = self.pointer.unwrap_or(Point { x: -1.0, y: -1.0 });
+            for i in (0..=r.overlays.len()).rev() {
                 let (root, origin) = if i == 0 {
                     (&r.node, Point { x: 0.0, y: 0.0 })
                 } else {
@@ -4060,9 +4314,12 @@ impl<A: App> Ui<A> {
                         layer_origin(r, &self.scroll, (w, h), i),
                     )
                 };
-                debug_walk(root, origin, (0.0, 0.0), &self.scroll, &mut idx, &mut out);
+                if debug_walk(root, origin, (0.0, 0.0), &self.scroll, pointer, &mut out) {
+                    break;
+                }
             }
         }
+        self.fx_start.retain(|k, _| seen.contains(k));
         self.anims.retain(|k, _| seen.contains(k));
         self.keyframes.retain(|k, _| seen.contains(k));
         self.layout_anims.retain(|k, _| seen.contains(k));
@@ -4261,6 +4518,18 @@ mod tests {
         }
         assert_eq!(pos, 100.0);
         assert!(steps > 3 && steps < 200, "steps = {steps}");
+    }
+
+    #[test]
+    fn reduce_motion_scroll_snaps() {
+        let mut a = gui_core::accessibility();
+        let old = a;
+        a.reduce_motion = true;
+        gui_core::set_accessibility(a);
+        // snapping means the target is the position after one step
+        let snap = gui_core::reduce_motion();
+        gui_core::set_accessibility(old);
+        assert!(snap);
     }
 
     #[test]

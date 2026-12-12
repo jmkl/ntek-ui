@@ -1,0 +1,205 @@
+# Window control
+
+`gui::window()` returns a handle with these methods. Setters take effect right after the current `update` returns; sizes and positions are logical px. With no window (tests) every call is a no-op. Generated from the source by `tools/gen_book_reference.py`.
+
+## General
+
+### `size`
+
+```rust
+fn size(&self) -> (f32, f32)
+```
+
+Client area size `(w, h)`, logical px; `(0, 0)` without a window.
+
+### `set_size`
+
+```rust
+fn set_size(&self, w: f32, h: f32)
+```
+
+Resize the client area (logical px).
+
+### `position`
+
+```rust
+fn position(&self) -> (f32, f32)
+```
+
+Top-left of the window frame on the virtual screen, logical px.
+
+### `set_position`
+
+```rust
+fn set_position(&self, x: f32, y: f32)
+```
+
+Move the window frame to `x`, `y` on the virtual screen, logical px.
+
+### `center`
+
+```rust
+fn center(&self)
+```
+
+Center on the monitor the window is on.
+
+### `set_topmost`
+
+```rust
+fn set_topmost(&self, on: bool)
+```
+
+Keep the window above all non-topmost windows.
+
+### `is_topmost`
+
+```rust
+fn is_topmost(&self) -> bool
+```
+
+Whether the window is topmost.
+
+### `set_undecorated_shadow`
+
+```rust
+fn set_undecorated_shadow(&self, on: bool)
+```
+
+The system drop shadow (and the Windows 11 rounded corners) of a frameless window, like tao's `set_undecorated_shadow`. On by default; `WindowOptions::no_shadow` starts without. Windows with a system frame always have theirs.
+
+### `has_undecorated_shadow`
+
+```rust
+fn has_undecorated_shadow(&self) -> bool
+```
+
+Whether the frameless-window shadow is on.
+
+### `set_title`
+
+```rust
+fn set_title(&self, title: &str)
+```
+
+Set the window title.
+
+### `minimize`
+
+```rust
+fn minimize(&self)
+```
+
+Minimize to the taskbar.
+
+### `maximize`
+
+```rust
+fn maximize(&self)
+```
+
+Maximize the window.
+
+### `restore`
+
+```rust
+fn restore(&self)
+```
+
+Restore from minimized or maximized.
+
+### `close`
+
+```rust
+fn close(&self)
+```
+
+Close like the X button (so `WM_CLOSE` cleanup still runs).
+
+### `quit`
+
+```rust
+fn quit(&self)
+```
+
+Exit the application now, even when closing the window only hides it.
+
+### `set_visible`
+
+```rust
+fn set_visible(&self, on: bool)
+```
+
+Hide the window (it stays alive, e.g. behind a tray icon) or bring it back, restored and in front.
+
+### `is_visible`
+
+```rust
+fn is_visible(&self) -> bool
+```
+
+Whether the window is visible.
+
+### `set_close_hides`
+
+```rust
+fn set_close_hides(&self, on: bool)
+```
+
+The X button / `close()` hide the window instead of ending the app: the tray keeps it running. `quit()` still exits.
+
+### `is_maximized`
+
+```rust
+fn is_maximized(&self) -> bool
+```
+
+Whether the window is maximized.
+
+### `set_backdrop`
+
+```rust
+fn set_backdrop(&self, b: Backdrop) -> bool
+```
+
+Returns false if the window can't do it (not created transparent, or the OS is too old).
+
+### `backdrop`
+
+```rust
+fn backdrop(&self) -> Backdrop
+```
+
+The active backdrop material.
+
+### `set_desktop_glass`
+
+```rust
+fn set_desktop_glass(&self, on: bool) -> bool
+```
+
+Turn glass over the desktop on or off (the window must have been created `transparent`, or with `desktop_glass`). The window is then left out of screen captures (screenshots, recordings), as it has to be for the glass not to see itself. False if it can't be done.
+
+### `desktop_glass`
+
+```rust
+fn desktop_glass(&self) -> bool
+```
+
+Whether glass over the desktop is on.
+
+### `is_translucent`
+
+```rust
+fn is_translucent(&self) -> bool
+```
+
+A non-opaque backdrop is showing: leave your root background transparent.
+
+### `set_dark_mode`
+
+```rust
+fn set_dark_mode(&self, on: bool)
+```
+
+Use the dark title bar and dark backdrop material (`true`) or the light ones.

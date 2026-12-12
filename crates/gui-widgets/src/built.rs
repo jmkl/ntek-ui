@@ -33,8 +33,8 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
         self
     }
 
-    /// Replace the widget with a changed one (for settings that are built by value).
-    pub fn map(mut self, f: impl FnOnce(W) -> W) -> Self {
+    // Replace the widget with a changed one (for settings that are built by value).
+    pub(crate) fn map(mut self, f: impl FnOnce(W) -> W) -> Self {
         self.widget = f(self.widget);
         self
     }

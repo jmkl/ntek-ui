@@ -9,8 +9,10 @@ use std::ffi::c_void;
 use std::num::NonZeroIsize;
 use std::ops::Range;
 
+mod fx;
 mod glass;
 
+use fx::{FxGpu, FxJob};
 use glass::{GlassGpu, GlassU};
 use gui_core::{Color, DrawCmd, GlassKind, Rect};
 use gui_text::{TextSystem, quantize};
@@ -87,6 +89,8 @@ enum Kind {
     Capture(usize),
     /// glass draw number i
     Glass(usize, GlassKind, bool),
+    /// run shader effect number i (see `fx.rs`); ends the render pass like a capture
+    Effect(usize),
     Text(TextKey),
     Image(u64),
 }
@@ -190,6 +194,7 @@ pub struct Gpu {
     inst_buf: wgpu::Buffer,
     inst_cap: usize,
     glass: GlassGpu,
+    fx: FxGpu,
     /// the surface can be copied from (needed to capture the backdrop); else glass falls back to a tinted box
     glass_ok: bool,
     /// the newest picture of the desktop behind the window, not yet uploaded: BGRA, w, h
@@ -412,6 +417,7 @@ impl Gpu {
         let inst_buf = make_inst_buf(&device, inst_cap);
 
         let glass = GlassGpu::new(&device, format);
+        let fx = FxGpu::new(&device, format);
         Ok(Self {
             instance,
             display,
@@ -436,6 +442,7 @@ impl Gpu {
             inst_buf,
             inst_cap,
             glass,
+            fx,
             glass_ok,
             desktop_pending: None,
             desktop_size: None,
@@ -731,6 +738,7 @@ impl Gpu {
         let mut groups: Vec<Vec<(u64, Rect)>> = Vec::new();
         let mut desk_items: Vec<(u64, Rect)> = Vec::new();
         let mut dirty = true;
+        let mut fx_jobs: Vec<FxJob> = Vec::new();
         self.glass.poll_luma(&self.device);
 
         for cmd in cmds {
@@ -822,6 +830,33 @@ impl Gpu {
                         kind: Kind::Glass(glass_u.len(), *kind, on_desktop),
                     });
                     glass_u.push(u);
+                }
+                DrawCmd::Effect {
+                    rect,
+                    effect,
+                    elapsed_ms,
+                } => {
+                    // reading the frame needs COPY_SRC, like glass; with no room left it is skipped
+                    if self.glass_ok && fx_jobs.len() < fx::MAX_PER_FRAME {
+                        let clip = *clips.last().unwrap();
+                        flush(&instances, &mut batches, &mut start, clip);
+                        let dev = Rect {
+                            x: rect.x * scale,
+                            y: rect.y * scale,
+                            w: rect.w * scale,
+                            h: rect.h * scale,
+                        };
+                        batches.push(Batch {
+                            clip: clip.intersect(&dev),
+                            range: 0..0,
+                            kind: Kind::Effect(fx_jobs.len()),
+                        });
+                        fx_jobs.push(FxJob {
+                            effect: effect.clone(),
+                            region: dev,
+                            elapsed_ms: *elapsed_ms,
+                        });
+                    }
                 }
                 DrawCmd::Rect {
                     rect,
@@ -998,6 +1033,13 @@ impl Gpu {
             self.glass.upload(&self.queue, &glass_u);
         }
 
+        if !fx_jobs.is_empty() {
+            self.fx.begin_frame();
+        }
+        for (i, j) in fx_jobs.iter().enumerate() {
+            self.fx.prepare(&self.queue, i, j, (w, h), scale);
+        }
+
         // --- draw ---
         let view = frame
             .texture
@@ -1035,7 +1077,7 @@ impl Gpu {
         // the frame is drawn in segments: each capture of the backdrop ends one pass and starts the next (which loads what was drawn)
         let mut bounds = vec![0usize];
         for (i, b) in batches.iter().enumerate() {
-            if matches!(b.kind, Kind::Capture(_)) {
+            if matches!(b.kind, Kind::Capture(_) | Kind::Effect(_)) {
                 bounds.push(i);
             }
         }
@@ -1043,6 +1085,25 @@ impl Gpu {
         for si in 0..bounds.len() - 1 {
             let (mut lo, hi) = (bounds[si], bounds[si + 1]);
             if si > 0 {
+                if let Kind::Effect(i) = batches[lo].kind {
+                    let c = &batches[lo].clip;
+                    let x = c.x.max(0.0).floor() as u32;
+                    let y = c.y.max(0.0).floor() as u32;
+                    let cw = ((c.x + c.w).ceil().min(w as f32) as u32).saturating_sub(x);
+                    let ch = ((c.y + c.h).ceil().min(h as f32) as u32).saturating_sub(y);
+                    if let Some(job) = fx_jobs.get(i) {
+                        self.fx.run(
+                            &self.device,
+                            &mut enc,
+                            &frame.texture,
+                            &view,
+                            i,
+                            &job.effect.name,
+                            (x, y, cw, ch),
+                            (w, h),
+                        );
+                    }
+                }
                 if let Kind::Capture(g) = batches[lo].kind {
                     self.glass.capture(&mut enc, &frame.texture);
                     if !asked_luma && let Some(items) = groups.get(g) {
@@ -1092,7 +1153,7 @@ impl Gpu {
                 }
                 pass.set_scissor_rect(x, y, cw, ch);
                 match &b.kind {
-                    Kind::Capture(_) => continue,
+                    Kind::Capture(_) | Kind::Effect(_) => continue,
                     Kind::Glass(i, kind, desk) => {
                         self.glass.draw(&mut pass, *i, *kind, *desk);
                         pass.set_vertex_buffer(0, self.inst_buf.slice(..));

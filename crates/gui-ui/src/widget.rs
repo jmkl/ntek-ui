@@ -37,6 +37,7 @@ pub struct WidgetCx {
     pub(crate) density: i8,
     pub(crate) disabled: bool,
     pub(crate) ctx: Option<Rc<CtxNode>>,
+    pub(crate) id: u64,
 }
 
 pub(crate) struct CtxNode {
@@ -54,7 +55,15 @@ impl WidgetCx {
             density: 0,
             disabled: false,
             ctx: None,
+            id: 0,
         }
+    }
+
+    /// A number that identifies this widget's place in the tree. It is the same on every
+    /// rebuild and different for every instance, also for several made by one call site in a
+    /// loop (give each an `.id(..)` if the list reorders). Key your own per-widget state by it.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The inherited font.

@@ -126,7 +126,13 @@ enum Msg {
     GridGo(usize),
     GridPage(i32),
     Tray(TrayAct),
-    Range(usize, RangeValue),
+    Range(usize, RangeValue, bool),
+    Colors([Color; 3]),
+    Query(w::TextField),
+    Day(w::Date),
+    Well(Color),
+    Sheet(bool),
+    ActionSheet(bool),
     Spring,
     SpinCtl(&'static str),
     MotionTab(usize),
@@ -172,6 +178,8 @@ enum WinAct {
     HyperGlass,
     /// no window color at all: the desktop shows through wherever the UI paints nothing
     Clear,
+    /// a shader effect over the whole window (`gui::fx`): None switches it off
+    Fx(Option<&'static str>),
     Title,
     Minimize,
     Maximize,
@@ -214,6 +222,8 @@ struct Gallery {
     glass: gui::GlassParams,
     /// WinAct::Clear: the root paints no background
     bare: bool,
+    /// the window-wide shader effect (Window page)
+    fx: Option<&'static str>,
     shuffle: Vec<u32>,
     /// Big grid page: 3000 named thumbnails, made on first sight
     names: Rc<Vec<String>>,
@@ -226,6 +236,14 @@ struct Gallery {
     close_hides: bool,
     /// Ranges page: one value per slider
     ranges: [RangeValue; 7],
+    /// how many times a range slider reported a finished interaction (pointer released, key step)
+    range_commits: u32,
+    colors: [Color; 3],
+    query: w::TextField,
+    day: w::Date,
+    well: Color,
+    sheet_open: bool,
+    action_open: bool,
     /// Sizes page text inputs
     size_text: TextField,
     items: Vec<u32>,
@@ -351,6 +369,7 @@ impl Gallery {
             glass_tab: 0,
             glass: gui::GlassParams::DEFAULT,
             bare: false,
+            fx: None,
             shuffle: (1..=5).collect(),
             names: Rc::new((0..3000).map(thumb_name).collect()),
             thumbs: Rc::default(),
@@ -359,6 +378,13 @@ impl Gallery {
             grid_active: None,
             grid_page: 0,
             close_hides: false,
+            query: w::TextField::default(),
+            day: w::Date::new(2026, 12, 11),
+            well: Color::hex(0x1634d3),
+            sheet_open: false,
+            action_open: false,
+            colors: [Color::hex(0x0b3d0b), Color::hex(0xe6e6e6), Color::hex(0xc26a00)],
+            range_commits: 0,
             ranges: [
                 RangeValue::single(40.0),
                 RangeValue::pair(20.0, 70.0),
@@ -507,7 +533,18 @@ impl App for Gallery {
                 self.grid_page = 0;
                 self.grid_active = None;
             }
-            Msg::Range(i, v) => self.ranges[i] = v,
+            Msg::Range(i, v, commit) => {
+                self.ranges[i] = v;
+                if commit {
+                    self.range_commits += 1;
+                }
+            }
+            Msg::Colors(c) => self.colors = c,
+            Msg::Query(q) => self.query = q,
+            Msg::Day(d) => self.day = d,
+            Msg::Well(c) => self.well = c,
+            Msg::Sheet(o) => self.sheet_open = o,
+            Msg::ActionSheet(o) => self.action_open = o,
             Msg::GridActive(i) => self.grid_active = Some(i),
             Msg::GridGo(i) => {
                 if let Some(id) = self.grid_hits().get(self.grid_page * GRID_PAGE + i) {
@@ -601,6 +638,10 @@ impl App for Gallery {
                     WinAct::Center => win.center(),
                     WinAct::Topmost(on) => win.set_topmost(on),
                     WinAct::Shadow(on) => win.set_undecorated_shadow(on),
+                    WinAct::Fx(name) => {
+                        self.fx = name;
+                        gui::fx::set_screen(name.map(gui::fx::Effect::new));
+                    }
                     WinAct::Clear => {
                         self.bare = true;
                         win.set_desktop_glass(false);
@@ -1096,7 +1137,7 @@ impl Gallery {
                 div()
                     .flex_col()
                     .gap(2.0)
-                    .child(w::slider(self.volume, Msg::Volume))
+                    .child(w::slider(self.volume, |v, _| Msg::Volume(v)))
                     .child(w::muted(format!("volume {:.0}%", self.volume * 100.0))),
             ))
     }
@@ -1223,7 +1264,7 @@ impl Gallery {
             .child(div().flex_col().gap(2.0).child(stripes).child(fading))
             .child(captioned(
                 &format!("opacity {:.2}", self.fade),
-                div().w(60.0).child(w::slider(self.fade, Msg::Fade)),
+                div().w(60.0).child(w::slider(self.fade, |v, _| Msg::Fade(v))),
             ));
 
         let front = self.picked.unwrap_or(0).min(2);
@@ -1631,6 +1672,24 @@ impl Gallery {
                     .child(pick("Mica Alt", WinAct::Backdrop(B::Tabbed), !hyper && now == B::Tabbed))
                     .child(pick("HyperGlass", WinAct::HyperGlass, hyper)),
             ))
+            .child(section(
+                "Shader effects",
+                "gui::fx runs a WGSL function over the frame, Shadertoy style: register(name, source) once, then fx::set_screen(..) for the whole window or .effect(name) on one element. Move the pointer: the ripple follows it. A shader that does not compile is reported on stderr and skipped.",
+                row()
+                    .child(pick("Off", WinAct::Fx(None), self.fx.is_none()))
+                    .child(pick("Ripple", WinAct::Fx(Some("ripple")), self.fx == Some("ripple")))
+                    .child(pick("Vignette", WinAct::Fx(Some("vignette")), self.fx == Some("vignette")))
+                    .child(
+                        button("Pulse (300 ms on click)", Msg::Win(WinAct::Fx(self.fx)))
+                            .effect_on_click(gui::fx::Effect::new("pulse").color(Color::hex(0x4D99FF))),
+                    )
+                    .child(
+                        // the wrapper's padding leaves room for the squash and the overshoot
+                        div().p(3.0).child(button("Bounce", Msg::Win(WinAct::Fx(self.fx)))).effect_on_click(
+                            gui::fx::Effect::new("bounce").duration_ms(800.0),
+                        ),
+                    ),
+            ))
     }
 
     /// Ids of the thumbnails that pass the filter.
@@ -1842,7 +1901,7 @@ impl Gallery {
                 )
                 .child(labeled(
                     "Slider",
-                    w::slider(self.volume, Msg::Volume).into(),
+                    w::slider(self.volume, |v, _| Msg::Volume(v)).into(),
                 ))
                 .child(labeled(
                     "Segmented Control",
@@ -2002,17 +2061,59 @@ impl Gallery {
                 .into(),
         );
 
+        let more = group(
+            "More components",
+            "Search field, progress ring, color well, navigation bar, sheets and a calendar.",
+            col()
+                .child(w::search_field(&self.query, Msg::Query))
+                .child(
+                    row()
+                        .child(labeled(
+                            "Progress Ring",
+                            w::progress_ring(self.level as f32 / 10.0).size(9.0).into(),
+                        ))
+                        .child(labeled(
+                            "Color Well",
+                            w::color_well(self.well, Msg::Well).into(),
+                        )),
+                )
+                .child(w::nav_bar("Settings").back("Home", click()).action(
+                    w::button("Done", click()).soft(),
+                ))
+                .child(
+                    row()
+                        .child(w::button("Action Sheet", Msg::ActionSheet(true)))
+                        .child(w::button("Sheet", Msg::Sheet(true))),
+                )
+                .child(w::date_picker(self.day, Msg::Day))
+                .into(),
+        );
+
         div()
             .flex_col()
             .gap(4.0)
             .p(4.0)
+            .overlay_if(self.action_open, || {
+                w::action_sheet("Delete this photo?", Msg::ActionSheet(false))
+                    .item("Delete", Msg::ActionSheet(false))
+                    .destructive()
+                    .item("Archive", Msg::ActionSheet(false))
+                    .into_overlay()
+            })
+            .overlay_if(self.sheet_open, || {
+                w::sheet(
+                    w::muted("A half sheet: tap outside or the grabber to close."),
+                    Msg::Sheet(false),
+                )
+                .into_overlay()
+            })
             .child(w::heading("Liquid Glass"))
             .child(w::muted(
                 "Switch on HyperGlass on the Window page. F12 saves a screenshot (gui-screenshot-N.png).",
             ))
             .child(row().items_start().child(buttons).child(selection))
             .child(row().items_start().child(navigation).child(menus))
-            .child(row().items_start().child(feedback))
+            .child(row().items_start().child(feedback).child(more))
             .into()
     }
 
@@ -2141,7 +2242,7 @@ impl Gallery {
                 .items_center()
                 .gap(3.0)
                 .child(w::muted(label.to_string()).w(14.0))
-                .child(div().w(60.0).child(w::slider(v / 100.0, move |x| {
+                .child(div().w(60.0).child(w::slider(v / 100.0, move |x, _| {
                     Msg::GlassParam(which, x * 100.0)
                 })))
                 .child(w::muted(format!("{v:.0}")))
@@ -2450,7 +2551,7 @@ impl Gallery {
                     .child(w::radio("Radio", self.radio == 0, Msg::Radio(0)))
                     .child(w::toggle("Toggle", self.toggle, Msg::Toggle))
                     .child(w::badge("badge"))
-                    .child(div().w(40.0).child(w::slider(self.volume, Msg::Volume)))
+                    .child(div().w(40.0).child(w::slider(self.volume, |v, _| Msg::Volume(v))))
                     .sized(size)
             }
             .into()
@@ -2505,11 +2606,13 @@ impl Gallery {
             .flex_col()
             .gap(4.0)
             .child(w::heading("Range sliders"))
-            .child(w::muted(
-                "One RangeValue per slider in your state; handles, pips and value bubbles like \
+            .child(w::muted(format!(
+                "Commits so far: {} (on_change's second argument is true when a drag is released or a key steps). \
+                 One RangeValue per slider in your state; handles, pips and value bubbles like \
                  svelte-range-slider-pips. Drag a handle, click the rail, or Tab to a handle and \
                  use arrows / PageUp / PageDown / Home / End.",
-            ))
+                self.range_commits
+            )))
             .child(section(
                 "Single handle",
                 "range(0, 100).step(5), bubble while dragging.",
@@ -2517,7 +2620,7 @@ impl Gallery {
                     .flex_col()
                     .gap(2.0)
                     .child(
-                        range_slider(&r[0], |v| Msg::Range(0, v))
+                        range_slider(&r[0], |v, c| Msg::Range(0, v, c))
                             .range(0.0, 100.0)
                             .step(5.0),
                     )
@@ -2530,7 +2633,7 @@ impl Gallery {
                     .flex_col()
                     .gap(2.0)
                     .child(
-                        range_slider(&r[1], |v| Msg::Range(1, v))
+                        range_slider(&r[1], |v, c| Msg::Range(1, v, c))
                             .range(0.0, 100.0)
                             .step(5.0)
                             .pips(Pips::Labeled)
@@ -2547,7 +2650,7 @@ impl Gallery {
                     .flex_col()
                     .gap(2.0)
                     .child(
-                        range_slider(&r[2], |v| Msg::Range(2, v))
+                        range_slider(&r[2], |v, c| Msg::Range(2, v, c))
                             .range(0.0, 100.0)
                             .step(1.0)
                             .pushy(true)
@@ -2564,7 +2667,7 @@ impl Gallery {
                     .flex_col()
                     .gap(3.0)
                     .child(
-                        range_slider(&r[3], |v| Msg::Range(3, v))
+                        range_slider(&r[3], |v, c| Msg::Range(3, v, c))
                             .range(0.0, 10.0)
                             .step(0.5)
                             .sized(Size::Sm)
@@ -2572,7 +2675,7 @@ impl Gallery {
                             .format(|v| format!("{v:.1}")),
                     )
                     .child(
-                        range_slider(&r[4], |v| Msg::Range(4, v))
+                        range_slider(&r[4], |v, c| Msg::Range(4, v, c))
                             .range(0.0, 100.0)
                             .sized(Size::Lg)
                             .fill(RangeFill::Max),
@@ -2585,7 +2688,7 @@ impl Gallery {
                     .flex_col()
                     .gap(2.0)
                     .child(
-                        range_slider(&r[6], |v| Msg::Range(6, v))
+                        range_slider(&r[6], |v, c| Msg::Range(6, v, c))
                             .stops(vec![0.0, 12.0, 30.0, 58.0, 100.0])
                             .pips(Pips::Labeled)
                             .float(Float::Always)
@@ -2599,7 +2702,7 @@ impl Gallery {
             .child(section(
                 "Disabled",
                 ".disabled(true)",
-                range_slider(&r[5], |v| Msg::Range(5, v))
+                range_slider(&r[5], |v, c| Msg::Range(5, v, c))
                     .range(0.0, 1.0)
                     .step(0.1)
                     .disabled(true),
@@ -2689,7 +2792,7 @@ impl Gallery {
                             .gap(3.0)
                             .child(div().w(60.0).child(w::slider(
                                 (self.font_size - 10.0) / 38.0,
-                                Msg::FontSize,
+                                |v, _| Msg::FontSize(v),
                             )))
                             .child(w::muted(format!("{} px", self.font_size))),
                     ),
@@ -2762,6 +2865,17 @@ impl Gallery {
             .flex_col()
             .gap(4.0)
             .child(w::heading("Inputs"))
+            .child(section(
+                "Color picker",
+                "w::color_picker(&colors, Msg::Colors): click a slot, then drag the square and strip or click a swatch. Predefined colors come from .palette([..]); picked ones are remembered.",
+                w::color_picker(&self.colors, Msg::Colors).palette([
+                    Color::hex(0x5b2a2a),
+                    Color::hex(0x0b3d0b),
+                    Color::hex(0xe6e6e6),
+                    Color::hex(0xc26a00),
+                    Color::hex(0x1634d3),
+                ]),
+            ))
             .child(section(
                 "Text input",
                 "Type, select (shift+arrows, drag, double/triple click), ctrl+arrows jump words, \
@@ -3247,6 +3361,10 @@ fn transparent_enabled() -> bool {
 }
 
 fn main() {
+    gui::fx::register("ripple", gui::fx::examples::RIPPLE);
+    gui::fx::register("vignette", gui::fx::examples::VIGNETTE);
+    gui::fx::register("pulse", gui::fx::examples::PULSE);
+    gui::fx::register("bounce", gui::fx::examples::BOUNCE);
     // shown from the start (the Window page can hide / show it again)
     gui::core::tray().show(tray_spec());
     // an app-defined theme: change a few tokens of a built-in, switch to it by name

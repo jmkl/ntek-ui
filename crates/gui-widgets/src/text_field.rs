@@ -505,7 +505,12 @@ pub struct TextInput<M> {
     rows: usize,
     width: Option<f32>,
     on_submit: Option<Rc<dyn Fn() -> M>>,
+    highlight: Option<Highlighter>,
 }
+
+/// Colors for ranges of a text: `(byte range, color)`, in any order, for the parts that should differ from the
+/// normal text color. See `Built::highlight`.
+pub type Highlighter = Rc<dyn Fn(&str) -> Vec<(Range<usize>, Color)>>;
 
 /// One-line input. Enter does nothing unless you set `.on_submit(..)`.
 #[track_caller]
@@ -540,6 +545,7 @@ impl<M: 'static> TextInput<M> {
             rows: 4,
             width: None,
             on_submit: None,
+            highlight: None,
         }
     }
 }
@@ -560,6 +566,16 @@ impl<M: 'static> Built<TextInput<M>, M> {
     /// Outer width in px. Inputs fill their parent when unset.
     pub fn width(mut self, px: f32) -> Self {
         self.widget.width = Some(px);
+        self
+    }
+
+    /// Color parts of the text, for a code editor: `f` gets the whole text and returns `(byte range, color)`
+    /// pairs (anything not listed keeps the normal color). It runs on every view of the input, so keep it
+    /// linear in the text. Ranges must fall on `char` boundaries; overlaps are resolved first-come.
+    ///
+    /// Use a fixed-width `.font_family("Consolas")` so that colored parts line up with the caret.
+    pub fn highlight(mut self, f: impl Fn(&str) -> Vec<(Range<usize>, Color)> + 'static) -> Self {
+        self.widget.highlight = Some(Rc::new(f));
         self
     }
 
@@ -593,6 +609,7 @@ impl<M: 'static> Widget<M> for TextInput<M> {
             rows,
             width,
             on_submit,
+            highlight,
         } = self;
         // geometry at view time: line height and where the lines break
         let outer_w = if multiline {
@@ -614,11 +631,14 @@ impl<M: 'static> Widget<M> for TextInput<M> {
                 let (line, col) = lay.locate(field.caret);
                 (line, m.caret_x(&lay.lines[line], size, col))
             };
-            (lay, sel, caret)
+            let runs = highlight
+                .as_ref()
+                .map(|h| color_runs(&field.text, &lay, &h(&field.text), size, m));
+            (lay, sel, caret, runs)
         });
         let line_h = measured
             .as_ref()
-            .map_or(size * 1.3, |(l, _, _)| l.line_height);
+            .map_or(size * 1.3, |(l, _, _, _)| l.line_height);
         let view_h = if multiline {
             rows as f32 * line_h
         } else {
@@ -632,7 +652,7 @@ impl<M: 'static> Widget<M> for TextInput<M> {
             .basis(0.0)
             .h_px(view_h)
             .overflow_hidden();
-        if let Some((lay, sel, (caret_line, caret_x))) = &measured {
+        if let Some((lay, sel, (caret_line, caret_x), runs)) = &measured {
             let empty = field.text.is_empty();
             for (i, span) in sel.iter().enumerate() {
                 if let Some((x0, x1)) = span {
@@ -656,11 +676,26 @@ impl<M: 'static> Widget<M> for TextInput<M> {
                         .left(0.0)
                         .top(0.0)
                         .text_size(size)
-                        .text_color(t::disabled_text()),
+                        .text_color_themed(t::disabled_text(), 0.5),
                 );
             }
             for (i, line) in lay.lines.iter().enumerate() {
                 if line.is_empty() {
+                    continue;
+                }
+                if let Some(runs) = runs {
+                    // colored: one text per run, each at its measured x
+                    for (piece, x, color) in &runs[i] {
+                        viewport = viewport.child(
+                            text(piece.clone())
+                                .nowrap()
+                                .absolute()
+                                .left((x - sx) / SCALE)
+                                .top((i as f32 * line_h - sy) / SCALE)
+                                .text_size(size)
+                                .text_color_themed(color.unwrap_or(if disabled { t::disabled_text() } else { t::text() }), if disabled { 0.5 } else { 1.0 }),
+                        );
+                    }
                     continue;
                 }
                 viewport = viewport.child(
@@ -670,11 +705,14 @@ impl<M: 'static> Widget<M> for TextInput<M> {
                         .left(-sx / SCALE)
                         .top((i as f32 * line_h - sy) / SCALE)
                         .text_size(size)
-                        .text_color(if disabled {
-                            t::disabled_text()
-                        } else {
-                            t::text()
-                        }),
+                        .text_color_themed(
+                            if disabled {
+                                t::disabled_text()
+                            } else {
+                                t::text()
+                            },
+                            if disabled { 0.5 } else { 1.0 },
+                        ),
                 );
             }
             // the caret only shows while the field has focus
@@ -785,6 +823,54 @@ impl<M: 'static> Widget<M> for TextInput<M> {
     }
 }
 
+/// Split every laid-out line into runs of one color: `(text, x in px, color)`; `None` = the normal text color.
+fn color_runs(
+    text: &str,
+    lay: &TextLayout,
+    spans: &[(Range<usize>, Color)],
+    size: f32,
+    m: &mut dyn TextMeasure,
+) -> Vec<Vec<(String, f32, Option<Color>)>> {
+    // one color per byte would be simplest; spans are sorted instead and walked once per line
+    let mut spans: Vec<(Range<usize>, Color)> = spans
+        .iter()
+        .filter(|(r, _)| r.start < r.end && r.end <= text.len())
+        .cloned()
+        .collect();
+    spans.sort_by_key(|(r, _)| r.start);
+    let mut out = Vec::with_capacity(lay.lines.len());
+    let mut first = 0usize; // spans before this one end before the current line
+    for (i, line) in lay.lines.iter().enumerate() {
+        let (start, end) = (lay.starts[i], lay.starts[i] + lay.lines[i].len());
+        while first < spans.len() && spans[first].0.end <= start {
+            first += 1;
+        }
+        let mut runs: Vec<(String, f32, Option<Color>)> = Vec::new();
+        let mut at = start;
+        let mut push = |from: usize, to: usize, color: Option<Color>, m: &mut dyn TextMeasure| {
+            if from < to && text.is_char_boundary(from) && text.is_char_boundary(to) {
+                let x = m.caret_x(line, size, from - start);
+                runs.push((text[from..to].to_string(), x, color));
+            }
+        };
+        for (r, c) in &spans[first..] {
+            if r.start >= end {
+                break;
+            }
+            let (a, b) = (r.start.max(at), r.end.min(end));
+            if a >= b {
+                continue; // overlapped by an earlier span
+            }
+            push(at, a, None, m);
+            push(a, b, Some(*c), m);
+            at = b;
+        }
+        push(at, end, None, m);
+        out.push(runs);
+    }
+    out
+}
+
 /// For each line, the x range of the selected part (None when the line has none).
 fn selection_spans(
     f: &TextField,
@@ -872,6 +958,19 @@ mod tests {
     /// Run `apply_key` with the Mono measurer; returns whether the key was handled.
     fn press(f: &mut TextField, k: KeyEvent, e: &Env) -> bool {
         apply_key(f, &k, e, &mut Mono)
+    }
+
+    #[test]
+    fn color_runs_split_lines_at_span_edges() {
+        let text = "ab cd\nef";
+        let lay = env(true, 1000.0, 100.0).lay(&TextField::new(text), &mut Mono);
+        let red = gui_core::rgb(0xff0000);
+        let spans = [(3..5, red), (6..7, red)];
+        let runs = color_runs(text, &lay, &spans, 14.0, &mut Mono);
+        let line0: Vec<_> = runs[0].iter().map(|(s, x, c)| (s.as_str(), *x, c.is_some())).collect();
+        assert_eq!(line0, [("ab ", 0.0, false), ("cd", 30.0, true)]);
+        let line1: Vec<_> = runs[1].iter().map(|(s, x, c)| (s.as_str(), *x, c.is_some())).collect();
+        assert_eq!(line1, [("e", 0.0, true), ("f", 10.0, false)]);
     }
 
     // ---- model

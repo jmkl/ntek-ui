@@ -583,6 +583,19 @@ mod ffi {
             WebCmd::Forward => wv.go_forward(),
             WebCmd::Zoom(z) => host.controller().set_zoom_factor(z),
             WebCmd::Post(text) => wv.post_web_message_as_string(text.as_str()),
+            WebCmd::AddScript(js) => {
+                // for the pages to come ...
+                let r = wv.add_script_to_execute_on_document_created(js.as_str(), |r| {
+                    if let Err(e) = r {
+                        eprintln!("gui: add_script registration failed: {e:?}");
+                    }
+                });
+                if let Err(e) = r {
+                    eprintln!("gui: add_script registration failed: {e:?}");
+                }
+                // ... and the page that is already there
+                wv.execute_script(js.as_str(), |_: windows_core::Result<String>| {})
+            }
             WebCmd::Script { id, js } => {
                 let em = em.clone();
                 wv.execute_script(js.as_str(), move |res: windows_core::Result<String>| {

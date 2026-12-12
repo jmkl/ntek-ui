@@ -772,6 +772,11 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
                 }
             }
         }
+        sys::WM_SETTINGCHANGE => {
+            // Animation / Transparency effects or a contrast theme was switched
+            gui_core::set_accessibility(sys::read_accessibility());
+            sys::invalidate(hwnd);
+        }
         sys::WM_DPICHANGED => {
             rt.set_scale((wparam & 0xFFFF) as f32 / 96.0);
             sys::apply_suggested_rect(hwnd, lparam); // triggers WM_SIZE
@@ -961,6 +966,7 @@ pub fn run_with<A: App + 'static>(
     let runtime: Rc<RefCell<Option<Rt<A>>>> = Rc::new(RefCell::new(None));
 
     sys::enable_dpi_awareness();
+    gui_core::set_accessibility(sys::read_accessibility());
     sys::set_clear_transparent(options.transparent);
 
     let transparent =

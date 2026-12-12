@@ -64,20 +64,26 @@ impl<M: Clone + 'static> Widget<M> for Select<M> {
                             .h(sp.row_h * 0.875)
                             .px(2.0)
                             .items_center()
-                            .rounded(1.0)
+                            .rounded(if crate::hyper::active() { 9999.0 } else { 1.0 })
                             .bg(if i == selected {
                                 t::accent().with_alpha(0.28)
                             } else {
                                 gui_core::Color::TRANSPARENT
                             })
-                            .hover(|s| s.bg(t::surface_hi()))
+                            .hover(|s| {
+                                s.bg(if crate::hyper::active() {
+                                    crate::hyper::fill(1)
+                                } else {
+                                    t::surface_hi()
+                                })
+                            })
                             .focus(|s| s.border(1.0).border_color(t::focus()))
                             .transition(100.0)
                             .child(
                                 text(o.clone())
                                     .text_size(size)
                                     .nowrap()
-                                    .text_color(t::text()),
+                                    .text_color_themed(t::text(), 1.0),
                             );
                         match f {
                             Some(f) => row.on_click_with(move || f(i)),
@@ -102,7 +108,7 @@ impl<M: Clone + 'static> Widget<M> for Select<M> {
             .hover(|s| s.bg(t::surface_hover()))
             .focus(|s| s.border(2.0).border_color(t::focus()))
             .transition(120.0)
-            .child(text(current).text_size(size).nowrap().text_color(t::text()))
+            .child(text(current).text_size(size).nowrap().text_color_themed(t::text(), 1.0))
             .child(chevron(if open { -90.0 } else { 90.0 }, sp.icon * 0.9));
         let trigger = match on_toggle {
             Some(m) => trigger.on_click(m),

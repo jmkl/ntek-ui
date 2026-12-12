@@ -9,11 +9,16 @@ mod screenshot;
 pub use font::{FamilyId, FontId, FontKey, LoadedFont};
 pub use screenshot::{request_screenshot, take_screenshot};
 mod svg;
+pub use a11y::{
+    Accessibility, accessibility, on_accessibility_change, reduce_motion, set_accessibility,
+};
 pub use glass::{
     GlassKind, GlassLook, GlassParams, GlassShadow, GlassVariant, LensLook, backdrop_luma_of,
     publish_backdrop_luma,
 };
 pub use svg::{Icon, icon_named, icon_svg, register_icon};
+mod a11y;
+pub mod fx;
 mod glass;
 pub mod proxy;
 pub use proxy::{Proxy, proxy};
@@ -867,6 +872,15 @@ pub enum DrawCmd {
         tint: Color,
         /// corner radii, px
         radius: Corners,
+    },
+    /// Run a shader effect (`fx`) over everything drawn so far inside `rect`.
+    Effect {
+        /// the area it covers (logical px)
+        rect: Rect,
+        /// which shader and its parameters
+        effect: fx::Effect,
+        /// milliseconds since a timed effect started (`None`: it runs continuously)
+        elapsed_ms: Option<f32>,
     },
     /// A glass panel (or lens): frosts and bends everything drawn before it. `tag` names it for
     /// `backdrop_luma_of`; `alpha` fades it (0..1); `radius` is its corner radius.

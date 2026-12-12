@@ -12,7 +12,6 @@
 //! monitor while it is captured; Windows 11 lets an app turn that off (asked for, and ignored
 //! when the system refuses).
 
-use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Graphics::Capture::{

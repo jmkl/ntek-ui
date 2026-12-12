@@ -6,6 +6,7 @@ use gui_core::Color;
 use gui_style::{Animation, Styled};
 use gui_ui::{Element, Widget, WidgetCx, div, icon, text};
 
+use crate::range_slider::Commit;
 use crate::built::{Built, WidgetExt};
 use crate::theme as t;
 use crate::tone::Tone;
@@ -210,11 +211,7 @@ impl<M: 'static> Widget<M> for Toggle<M> {
             .items_center()
             .rounded_full()
             .bg(if self.on {
-                if hy && self.tone == Tone::Primary {
-                    Tone::Success.color()
-                } else {
-                    self.tone.color()
-                }
+                self.tone.color()
             } else if crate::hyper::active() {
                 crate::hyper::track_off()
             } else {
@@ -229,6 +226,14 @@ impl<M: 'static> Widget<M> for Toggle<M> {
                     .rounded_full()
                     .bg(Color::WHITE)
                     .shadow(0.0, 1.0, sh_blur, t::shadow().with_alpha(sh_a))
+                    .group_active(move |s| {
+                        // HyperGlass: the knob is glass while held
+                        if kw > 1.0 {
+                            s.bg(Color::TRANSPARENT).glass_with(crate::hyper::lens())
+                        } else {
+                            s
+                        }
+                    })
                     .layout_transition(150.0),
             );
         let track = if self.on { track.justify_end() } else { track };
@@ -283,7 +288,7 @@ fn bead() -> (f32, f32, f32) {
 /// labels use [`range_slider`](crate::range_slider).
 pub struct Slider<M> {
     pub(crate) value: f32,
-    pub(crate) on_change: Rc<dyn Fn(f32) -> M>,
+    pub(crate) on_change: Rc<dyn Fn(f32, Commit) -> M>,
     pub(crate) tone: Tone,
     pub(crate) min: f32,
     pub(crate) max: f32,
@@ -295,6 +300,18 @@ pub struct Slider<M> {
     pub(crate) track_r: Option<f32>,
 }
 
+/// `v`, or `fallback` when it is NaN or infinite (a NaN reaching layout or `clamp` poisons it).
+pub(crate) fn finite(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
+/// A usable `(min, max)`: finite, in order and not empty.
+pub(crate) fn sane_range(min: f32, max: f32) -> (f32, f32) {
+    let (a, b) = (finite(min, 0.0), finite(max, 1.0));
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    if b > a { (a, b) } else { (a, a + 1.0) }
+}
+
 impl<M: 'static> Widget<M> for Slider<M> {
     fn view(self, cx: &WidgetCx) -> Element<M> {
         let sp = t::spec(cx);
@@ -304,7 +321,8 @@ impl<M: 'static> Widget<M> for Slider<M> {
         let thumb_px = thumb * kw * gui_style::SCALE;
         let dflt = self.default;
         let (th, tr) = (self.track_h, self.track_r);
-        let (min, max, step) = (self.min, self.max.max(self.min + f32::EPSILON), self.step);
+        let (min, max) = sane_range(self.min, self.max);
+        let step = finite(self.step, 0.0);
         let span = max - min;
         let snap = move |x: f32| {
             let x = x.clamp(min, max);
@@ -314,10 +332,10 @@ impl<M: 'static> Widget<M> for Slider<M> {
                 x
             }
         };
-        let value = snap(self.value);
+        let value = snap(finite(self.value, min));
         let v = ((value - min) / span).clamp(0.0, 1.0);
         let f = self.on_change;
-        let (fd, fm, fk) = (f.clone(), f.clone(), f);
+        let (fd, fm, fk, fu) = (f.clone(), f.clone(), f.clone(), f);
         // thumb centre travels between thumb/2 and width - thumb/2
         let at = move |e: &gui_core::PointerEvent| {
             let k = ((e.local.x - thumb_px / 2.0) / (e.size.0 - thumb_px).max(1.0)).clamp(0.0, 1.0);
@@ -350,6 +368,17 @@ impl<M: 'static> Widget<M> for Slider<M> {
                     .border(if kw > 1.0 { 0.0 } else { 2.0 })
                     .border_color(tone)
                     .shadow(0.0, 1.0, sh_blur, t::shadow().with_alpha(sh_a))
+                    .group_active(move |s| {
+                        // HyperGlass: glass, and a little bigger, while held
+                        if kw > 1.0 {
+                            s.bg(Color::TRANSPARENT)
+                                .glass_with(crate::hyper::lens())
+                                .scale(1.2)
+                        } else {
+                            s
+                        }
+                    })
+                    .transition(150.0)
                     .layout_transition(70.0),
             )
             .child(
@@ -367,10 +396,12 @@ impl<M: 'static> Widget<M> for Slider<M> {
                     .layout_transition(70.0),
             )
             .on_pointer_down(move |e| match dflt {
-                Some(d) if e.click_count >= 2 => Some(fd(snap(d))),
-                _ => Some(fd(at(e))),
+                Some(d) if e.click_count >= 2 => Some(fd(snap(d), false)),
+                _ => Some(fd(at(e), false)),
             })
-            .on_pointer_drag(move |e| Some(fm(at(e))))
+            .on_pointer_drag(move |e| Some(fm(at(e), false)))
+            // the press or drag is over: the value in the app is the final one
+            .on_pointer_up(move |_| Some(fu(value, true)))
             .on_key_down(move |k| {
                 let st = if step > 0.0 { step } else { span * 0.05 };
                 let to = match k.key {
@@ -380,7 +411,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
                     gui_core::Key::End => max,
                     _ => return None,
                 };
-                Some(fk(snap(to)))
+                Some(fk(snap(to), true))
             })
     }
 }
@@ -389,7 +420,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
 #[track_caller]
 pub fn slider<M: 'static>(
     value: f32,
-    on_change: impl Fn(f32) -> M + 'static,
+    on_change: impl Fn(f32, Commit) -> M + 'static,
 ) -> Built<Slider<M>, M> {
     Slider {
         value,
@@ -408,8 +439,7 @@ pub fn slider<M: 'static>(
 impl<M: 'static> Built<Slider<M>, M> {
     /// The value range (default 0..=1); `on_change` and `value` use it.
     pub fn range(mut self, min: f32, max: f32) -> Self {
-        self.widget.min = min;
-        self.widget.max = max;
+        (self.widget.min, self.widget.max) = sane_range(min, max);
         self
     }
 
@@ -459,20 +489,21 @@ mod tests {
         }
     }
 
-    struct Demo(f32);
+    struct Demo(f32, Vec<bool>);
     impl App for Demo {
-        type Msg = f32;
-        fn update(&mut self, v: f32) {
+        type Msg = (f32, bool);
+        fn update(&mut self, (v, commit): (f32, bool)) {
             self.0 = v;
+            self.1.push(commit);
         }
-        fn view(&self, _: &ViewCx) -> Element<f32> {
-            div().size_full().flex_col().child(slider(self.0, |v| v))
+        fn view(&self, _: &ViewCx) -> Element<(f32, bool)> {
+            div().size_full().flex_col().child(slider(self.0, |v, c| (v, c)))
         }
     }
 
     #[test]
     fn slider_follows_a_captured_drag() {
-        let mut ui = Ui::new(Demo(0.0));
+        let mut ui = Ui::new(Demo(0.0, vec![]));
         let t = Instant::now();
         let m = Modifiers::default();
         let at = |x: f32| Point { x, y: 10.0 };
@@ -500,5 +531,34 @@ mod tests {
             },
             t,
         );
+        // values streamed while pressed are not commits; the release is the one commit
+        let log = &ui.app.1;
+        assert_eq!(log.last(), Some(&true), "{log:?}");
+        assert_eq!(log.iter().filter(|c| **c).count(), 1, "{log:?}");
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn ranges_are_made_usable() {
+        assert_eq!(sane_range(0.0, 10.0), (0.0, 10.0));
+        assert_eq!(sane_range(10.0, 0.0), (0.0, 10.0));
+        assert_eq!(sane_range(5.0, 5.0), (5.0, 6.0));
+        assert_eq!(sane_range(f32::NAN, f32::INFINITY), (0.0, 1.0));
+        assert_eq!(finite(f32::NAN, 2.0), 2.0);
+    }
+
+    #[test]
+    fn a_bad_date_does_not_panic() {
+        let d = crate::extras::Date {
+            year: 2026,
+            month: 0,
+            day: 99,
+        };
+        let _ = d.weekday();
+        let _ = crate::extras::days_in_month(2026, 13);
     }
 }

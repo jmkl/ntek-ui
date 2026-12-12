@@ -39,10 +39,12 @@ pub mod theme;
 mod built;
 mod built_fwd;
 mod button;
+mod color_picker;
 #[cfg(test)]
 mod cascade_tests;
 mod controls;
 mod display;
+mod extras;
 mod icons;
 mod liquid;
 mod nav;
@@ -55,10 +57,16 @@ mod tone;
 
 pub use built::{Built, WidgetExt};
 pub use button::{Button, button, icon_button};
+pub use color_picker::{ColorPicker, color_picker, color_picker_list, hsv_to_rgb, rgb_to_hsv};
 pub use controls::{Checkbox, Radio, Slider, Toggle, checkbox, radio, slider, toggle};
 pub use display::{
     Avatar, Badge, Card, Panel, Progress, Separator, Spinner, Table, WebView, avatar, badge, card,
     panel, progress, separator, spinner, table, webview,
+};
+pub use extras::{
+    ActionSheet, ColorWell, Date, DatePicker, NavBar, ProgressRing, SearchField, Sheet,
+    action_sheet, color_well, date_picker, days_in_month, nav_bar, progress_ring, search_field,
+    sheet,
 };
 pub use gui_ui::{Widget, WidgetCx};
 pub use liquid::{
@@ -67,9 +75,9 @@ pub use liquid::{
 };
 pub use nav::{Accordion, ListView, Tabs, TreeRow, accordion, list_view, tabs, tree_row};
 pub use overlays::{Dialog, Menu, MenuItem, Select, dialog, menu, menu_item, select};
-pub use range_slider::{Float, Pips, RangeFill, RangeSlider, RangeValue, range_slider};
+pub use range_slider::{Commit, Float, Pips, RangeFill, RangeSlider, RangeValue, range_slider};
 pub use text::{Label, heading, label, muted, subheading};
-pub use text_field::{TextField, TextInput, text_area, text_input};
+pub use text_field::{Highlighter, TextField, TextInput, text_area, text_input};
 pub use theme::Size;
 pub use titlebar::{Titlebar, titlebar};
 pub use tone::{Tone, Variant};

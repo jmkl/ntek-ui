@@ -167,7 +167,7 @@ pub struct Progress {
 
 impl<M: 'static> Widget<M> for Progress {
     fn view(self, cx: &WidgetCx) -> Element<M> {
-        let f = self.fraction.clamp(0.0, 1.0);
+        let f = crate::controls::finite(self.fraction, 0.0).clamp(0.0, 1.0);
         div()
             .w_full()
             .h(t::spec(cx).rail * 4.0 / 3.0)

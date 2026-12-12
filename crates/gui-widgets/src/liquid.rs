@@ -17,7 +17,7 @@ use crate::theme as t;
 fn capsule<M: 'static>(el: Element<M>, radius: f32) -> Element<M> {
     if hyper::active() {
         el.rounded(radius)
-            .glass_with(hyper::pane().thin_rim(14.0).shadow(0.16, 4.0, 16.0))
+            .glass_with(hyper::pane().thin_rim(14.0).shadow(hyper::soft(0.16), 4.0, 16.0))
     } else {
         el.rounded(radius)
             .bg(t::surface_hi())

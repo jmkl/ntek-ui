@@ -464,6 +464,9 @@ pub struct StyleRefinement {
     pub transition_ms: Option<f32>,
     /// Icon rotation in degrees (clockwise); tweens with `transition_ms`.
     pub rotate: Option<f32>,
+    /// Size factor about the element's center (1.0 = as laid out); tweens with `transition_ms`.
+    /// Layout and hit-testing keep the unscaled box.
+    pub scale: Option<f32>,
     /// When this element's box moves or resizes inside its parent after a layout change, it
     /// glides there over this many ms instead of jumping (visual only; hit-testing and
     /// siblings use the final layout). Give moving siblings one too to make a list flow.
@@ -478,6 +481,8 @@ pub struct StyleRefinement {
     pub hover: Option<Box<StyleRefinement>>,
     /// Applies while the pointer is over this node or any ancestor of it (`.group_hover(..)`).
     pub group_hover: Option<Box<StyleRefinement>>,
+    /// Applies while this node is, or sits inside, the pressed element (`.group_active(..)`).
+    pub group_active: Option<Box<StyleRefinement>>,
     /// Layer applied while this node is pressed.
     pub active: Option<Box<StyleRefinement>>,
     /// Layer applied while this node is keyboard-focused.
@@ -495,6 +500,8 @@ pub struct StyleState {
     pub hover: bool,
     /// the pointer is over this node or one of its ancestors
     pub group_hover: bool,
+    /// the node is, or sits inside, the pressed element (the one holding the press)
+    pub group_active: bool,
     /// the node is pressed
     pub active: bool,
     /// the node is keyboard-focused
@@ -517,7 +524,7 @@ impl StyleRefinement {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
                flex_shrink, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, layout_transition_ms, ease, glass, density);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, scale, layout_transition_ms, ease, glass, density);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -547,6 +554,7 @@ impl StyleRefinement {
         }
         layer(&mut self.hover, &o.hover);
         layer(&mut self.group_hover, &o.group_hover);
+        layer(&mut self.group_active, &o.group_active);
         layer(&mut self.active, &o.active);
         layer(&mut self.focus, &o.focus);
         layer(&mut self.focus_inside, &o.focus_inside);
@@ -563,6 +571,7 @@ impl StyleRefinement {
         let mut out = StyleRefinement {
             hover: None,
             group_hover: None,
+            group_active: None,
             active: None,
             focus: None,
             focus_inside: None,
@@ -576,6 +585,11 @@ impl StyleRefinement {
         } else {
             if st.group_hover {
                 if let Some(g) = &self.group_hover {
+                    out.refine(g);
+                }
+            }
+            if st.group_active {
+                if let Some(g) = &self.group_active {
                     out.refine(g);
                 }
             }
@@ -1088,6 +1102,14 @@ pub trait Styled: Sized {
         self
     }
 
+    /// While this element, or an ancestor, is the one being pressed (or dragged): a slider's
+    /// knob turns to glass while the slider is held: `.group_active(|s| s.scale(1.1))`.
+    fn group_active(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
+        let r = f(StyleRefinement::default());
+        self.style_mut().group_active = Some(Box::new(r));
+        self
+    }
+
     /// While the pointer is over this element or any ancestor (a hovered card shows its
     /// buttons): `.group_hover(|s| s.opacity(1.0))`. Pointer only, keyboard focus never
     /// triggers it. Pair with a base `.opacity(0.0)` and `.transition(..)`.
@@ -1186,6 +1208,12 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Scale the element about its center: `.active(|s| s.scale(0.96))` is a press effect
+    /// (give it `.transition(..)` to ease it).
+    fn scale(mut self, k: f32) -> Self {
+        self.style_mut().scale = Some(k.max(0.0));
+        self
+    }
     /// Rotate an icon (degrees, clockwise); animates with `.transition(ms)`.
     fn rotate(mut self, deg: f32) -> Self {
         self.style_mut().rotate = Some(deg);
@@ -1317,6 +1345,7 @@ mod tests {
         let st = StyleState {
             hover: true,
             group_hover: true,
+            group_active: true,
             active: true,
             focus: true,
             focus_inside: true,

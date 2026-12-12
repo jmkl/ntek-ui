@@ -65,6 +65,14 @@ leave. `on_mouse_move` goes to the deepest hovered element that answers `Some`. 
 `on_click`, `on_pointer_down/drag/up/cancel` and `on_wheel` complete the set. Disabled
 elements get none.
 
+## Scale, press effects, group_active
+
+`.scale(k)` scales an element about its center (layout and hit-testing keep the unscaled box); with `.transition(ms)` it eases, so `.active(|s| s.scale(0.96)).transition(120.0)` is a press effect. `.group_active(f)` applies while the element **or an ancestor** is the one being pressed (a slider is held, its knob styles itself): the press counterpart of `group_hover`.
+
+## Scroll edge
+
+`.scroll_edge(color, size)` on a scroll container fades the edges that content is scrolled under into `color` over `size` px (the top edge once you scrolled down, the bottom edge while more is below, the same for horizontal), instead of a hard cut. Use the color of the bar or background the content slides under.
+
 ## Tooltips
 
 `.tooltip("Save the file")` works on every `div` and every widget:
@@ -93,3 +101,7 @@ is re-evaluated against the active theme every time it is used:
 
 Use theme accessors (`t::accent()`, `t::text()`, `t::muted()`, ...) rather than literals so
 that switching themes recolors everything.
+
+## Debugging layout
+
+Run with `GUI_DEBUG_BOXES=1` and hover an element: it is outlined and tagged with its size (`W x H`, logical px). Only the deepest element under the pointer is drawn, including plain text and divs with no handlers.

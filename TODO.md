@@ -102,15 +102,15 @@
 - [x] `WebView` widget keeps its `WebOptions`; `web_init_script` / `web_allow_origin` / `web_allow_navigation` / `web_no_context_menu` / `web_dev_tools` / `web_options` live on the widget (the first port silently dropped them)
 - [x] init scripts: plain source in a function + try (no `eval`, so page CSP can't block them), one registration per script, each carrying the bridge (order-independent)
 - [x] examples/gpt: ChatGPT image bridge (script + Rust caller + base64)
-- [ ] `web(name).add_script(js)` / `remove_script(id)` at runtime (registers for later loads and runs in the current page)
-- [ ] scrollbar: track click (page jump), horizontal drag test, avoid the extra hit test per mouse move (reuse the one `refresh_hover` makes)
+- [x] `web(name).add_script(js)` at runtime (runs now and on every later load; compile-checked only on Windows). `remove_script` still open: needs the backend's unregister call
+- [x] scrollbar track click: `.scrollbar_track_click(true)` (opt-in so the edge stays clickable). Open: horizontal drag test, avoid the extra hit test per mouse move (reuse the one `refresh_hover` makes)
 
 ## Glass text (out76)
 - [x] `.text_on_glass(on_dark, on_light)`: text/icon color from the measured backdrop brightness of a named glass element, with hysteresis
 - [x] plain `text(..)` now inherits `.text_color(..)` from ancestors (it never did; docs said it did)
 - [x] `table` fills its parent's width (percentage columns had nothing to divide)
 - [x] theme widgets following `text_on_glass` via `.text_color_themed(c, strength)` (label/muted, checkbox/radio labels, ghost button, nav tabs, chevrons); explicit `.text_color` still wins (test in gui-ui)
-- [ ] still theme-colored on glass: select/menu/dialog text, text fields, range slider labels, titlebar, table headers (convert with `text_color_themed` as needed)
+- [x] still theme-colored on glass: select/menu/dialog text, text fields, range slider labels, titlebar, table headers (convert with `text_color_themed` as needed)
 
 ## Windows.Graphics.Capture (out77)
 - [x] `wgc` feature, default on (gui-platform/src/wgc.rs), `GUI_CAPTURE=gdi` forces GDI, GDI fallback, `desktop capture:` / `desktop snapshot N ms` in `GUI_TRACE` log; documented in concepts/glass.md
@@ -123,9 +123,9 @@
 
 ## HyperGlass style set (out83)
 - [x] `widgets::hyper`: own style set (theme gives only tint + text color), Regular/Clear variants (`Glass::variant/clear/tint_color/dim`, `GlassLook::clear/tinted/dimmed`), materials, vibrancy levels, prominent buttons, capsule controls, concentric helper; gallery HyperGlass uses it (replaces the translucent-theme sync); Glass page shows the variants
-- [ ] knobs (slider/toggle) become glass while pressed; press scale/shimmer on controls
+- [x] knobs (slider/toggle) become glass while pressed; press scale/shimmer on controls
 - [ ] glass morphing container (`GlassEffectContainer`): merge nearby glass shapes in the renderer
-- [ ] scroll edge effect under bars; background extension under sidebars
+- [x] scroll edge effect under bars; background extension under sidebars
 - [ ] Reduce Transparency / Increase Contrast / Reduce Motion fallbacks from Windows settings
 - [ ] verify on Windows: clear variant looks (blur 0.3x, lum 1.0, tint 0.15x are first guesses), prominent tint, specular border, text contrast in hyper palette
 
@@ -135,9 +135,9 @@
 - [x] HyperGlass v2: tint strength owned by the set (`Glass::tint_alpha`), rounder radii (`theme::radius_*` follow the set), sheen gradients + lit edges on buttons/cards, glass-bead knobs, gallery enables the set directly (the window command had not run yet when it was read back)
 - [x] corrected: cards/panels are content layer (plain material + hairline, no sheen or lit edge); sheen only on controls. TODO: real glass for buttons (lens per control) instead of the gradient approximation, once performance allows
 - [x] reference look (user image): glass cards/panels (`HyperSet::glass_cards`), glossy solid buttons with glow, white glass neutral buttons, glass checkbox/radio/rails, gallery "Liquid Glass" page
-- [ ] reference widgets missing: stepper, search field (clear button), tooltip, notification banner, date picker, color well, half/full sheet, action sheet, sidebar selected pill, toolbar capsule groups
+- [x] reference widgets missing: stepper, search field (clear button), tooltip, notification banner, date picker, color well, half/full sheet, action sheet, sidebar selected pill, toolbar capsule groups
 - [x] F12 screenshot (renderer readback, gui-core png encoder), widgets stepper/tab_bar/toolbar/banner/tooltip/disclosure_row, sidebar pill, capsule tabs/menus/fields; Liquid Glass page follows the reference layout
-- [ ] still missing from the reference: search field with clear button, circular progress ring, date picker, color well, half/full sheets, action sheet, nav bar (back + title + actions), glass knob while pressed, toggle knob as wide pill
+- [x] still missing from the reference: search field with clear button, circular progress ring, date picker, color well, half/full sheets, action sheet, nav bar (back + title + actions), glass knob while pressed, toggle knob as wide pill
 - [x] HyperGlass v3 (user list): buttons are lens glass (no outline, no gradient), flat white pill knobs, green toggle, flatter menu/dialog corners and no outline; range slider stops + step union; `on_mouse_enter/leave/move` on every element; `WindowOptions::transparent` clears to transparent (no root background); styling docs for hover-reveal
 - [ ] verify HyperGlass v3 on Windows with F12 screenshots (button lens tint strengths, knob size 1.6:1, toggle track width)
 - [x] HyperGlass v3.1: range-slider pill handles, text area / accordion corners, stronger solid button tint, gallery paints opaque root when no material is active
@@ -145,3 +145,29 @@
 - [x] `Visibility::{Visible,Invisible,Hidden}` + `.visibility(..)` on every element/widget (layout, paint, hit-test, focus); transparent windows extend the DWM frame so Opaque+transparent no longer shows black (verify on Windows)
 - [x] `slider().range(min,max).step(s)`; range slider: held handle grows + spring follow, `Pips::Stops` (marks only at the stops)
 - [x] `Element::tooltip(text)` on every element/widget (0.5 s delay, overlay bubble); slider/range_slider `.default(v)` double-click reset, `.track_height/.track_radius`; held range handle stays centred on the rail
+- [x] `w::color_picker` / `color_picker_list` (square, hue strip, palette + recent, N slots); todo: hex text entry, alpha strip, eyedropper
+- [x] color picker: hex text box (type/paste moves the pointer), square drawn as two layers for smoother edges
+- [x] book: custom widget settings are an extension trait (inherent impl on `Built` is E0116 outside the library); example compiled in crates/gui/tests/custom_widget.rs
+- [x] search_field, progress_ring, color_well, nav_bar, action_sheet, sheet, date_picker (widgets/extras.md); open: accessibility fallbacks (Reduce Transparency / Increase Contrast / Reduce Motion), themed text on remaining widgets, remove_script
+- [x] accessibility: Reduce Motion / Reduce Transparency / High Contrast read from Windows (concepts/accessibility.md); open: system backdrops + desktop glass under Reduce Transparency, scroll easing, verify on Windows
+- [x] HyperGlass v4: press scale (`scale`, `.active(scale 0.96)`), glass knob while held (`group_active`), `scroll_edge(color, px)`; still open: glass morphing (shape merge needs a renderer pass; `layout_transition` already glides a glass pane), real blur under scroll edges
+- [x] `Pips::StopLabels`: ticks at every step, labels only at the declared stops
+- [x] Themed text on remaining widgets (menu/select/text field/range labels use text_color_themed).
+- [x] Reduce Motion: scroll offsets snap to their target instead of easing
+- [x] HyperGlass: select dropdown rows are capsules with vibrancy hover (like menu items)
+- [x] HyperGlass buttons: tone-colored glow, top highlight band (reference image); verify look on Windows
+- [x] `GUI_DEBUG_BOXES=1` now outlines only the hovered element and tags it with `W x H` (replaces the all-elements view)
+- [x] HyperGlass: toggle follows the theme's Primary color (no forced green); button highlight inset inside the capsule curve; light themes get fainter glass shadows (`hyper::soft`) and lighter neutral buttons
+- [x] HyperGlass buttons: one consistent construction (top highlight + complementary bottom glow), soft tinted labels readable; `GUI_DEBUG_BOXES` now picks the deepest element under the pointer, with or without event handlers
+- [x] hardening: `WidgetCx::id()` keys per-widget state (color picker / well / date picker no longer share state when made in a loop); slider, range slider, progress and date picker repair NaN / inverted / empty input; `Built::map` and `hyper::sheen` removed from the public surface; the prelude lists every widget constructor
+- [x] book: guides for events/keys/focus, responsive + virtual lists, fonts/icons/images, window/clipboard/tray; generated Reference section (`tools/gen_book_reference.py`, `--check` in CI), `tools/check_book_links.py`
+- [x] HyperGlass buttons: removed the bottom complementary glow; tinted buttons are translucent with an inner glow of their own color (frosted-glass reference)
+- [x] HyperGlass buttons: removed the inner glow blob; tinted buttons keep the translucent tint, top highlight and an even outer glow
+- [x] HyperGlass: the slider knob grows 20 % while held (scale tween), besides turning to glass (toggle only turns to glass)
+- [x] HyperGlass: neutral buttons use the same tinted-glass recipe (ink tint + faint glow) as the colored ones
+- [x] shader effects (`gui::fx`): WGSL post-process registry, `Effect`, `Element::effect`, `fx::set_screen`, `DrawCmd::Effect`, renderer pass in `gui-render/src/fx.rs` (**GPU side not compiled offline: verify on Windows**; error scope is `push_error_scope(..)` guard + `.pop()` in wgpu 30); gallery Window page has Ripple / Vignette
+- [x] fx timed effects: `Effect::duration_ms/color`, `Element::effect_on_click`, `fx::play`, `u.t/progress/dt/frame/color`, Shadertoy `mainImage` mode (**renderer side uncompiled offline**)
+- [x] shader studio (`examples/shaderlab`): folder of .wgsl files + watcher (Live Preview), targets Button / TextInput / Card / Canvas / Window, always or on click, `// @param` sliders, API reference panel; `TextInput::highlight` stays in the library
+- [ ] studio: per-shader saved slider values, error line numbers shown next to the file name, recompile warm-up for on-click effects
+- [x] slider and range_slider: `on_change(value, Commit)` (commit = drag released / key step / reset); pips row height was in the wrong unit (huge blank space)
+- [ ] fx: per-element shard "explode" effect (captures a rectangle, draws triangle shards); effect parameters animated by the `Animation` system

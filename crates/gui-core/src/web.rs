@@ -405,6 +405,8 @@ pub enum WebCmd {
         /// the script source
         js: String,
     },
+    /// Run the script now and at the start of every later page load of this view.
+    AddScript(String),
     /// Send a framed message to the page.
     Post(String),
     /// DevTools window (when `WebOptions::dev_tools` allows it)
@@ -501,6 +503,12 @@ impl WebController {
         });
         self.send(WebCmd::Script { id, js: js.into() });
         id
+    }
+    /// Run `js` in the current page now and at the start of every page the view loads
+    /// later (before the page's own scripts, like `web_init_script` but at runtime). The
+    /// script stays registered for the life of the view.
+    pub fn add_script(&self, js: impl Into<String>) {
+        self.send(WebCmd::AddScript(js.into()))
     }
     /// Send text to the page: `window.ipc.onmessage` gets it. For structured data send JSON
     /// text and `JSON.parse` it there.
