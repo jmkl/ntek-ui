@@ -23,12 +23,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Cargo.toml points `windows-window` / `windows-webview` at ../windows-rs (a path outside this repo).
-      # Put your windows-rs checkout next to the workspace; replace OWNER (a private repo needs a token:
-      # https://x-access-token:${{ secrets.WINDOWS_RS_TOKEN }}@github.com/OWNER/windows-rs.git).
+      # Cargo.toml uses a local windows-rs checkout (path dependencies in ../windows-rs). CI only builds the API
+      # reference when it can fetch that checkout: set the repository variable WINDOWS_RS_REPO
+      # (Settings > Secrets and variables > Actions > Variables) to "owner/windows-rs"; a private repo also needs
+      # the secret WINDOWS_RS_TOKEN. Without the variable only the book is built and published.
       - name: Fetch windows-rs (path dependency)
+        if: ${{ vars.WINDOWS_RS_REPO != '' }}
         shell: pwsh
-        run: git clone --depth 1 https://github.com/jmkl/windows-rs.git ../windows-rs
+        run: git clone --depth 1 "https://x-access-token:${{ secrets.WINDOWS_RS_TOKEN }}@github.com/${{ vars.WINDOWS_RS_REPO }}.git" ../windows-rs
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -55,7 +57,8 @@ jobs:
         run: mdbook build docs/book
 
       - name: Build the API reference
-        run: cargo doc --workspace --no-deps --document-private-items=false
+        if: ${{ vars.WINDOWS_RS_REPO != '' }}
+        run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -64,8 +67,10 @@ jobs:
         run: |
           mkdir -p site
           cp -r docs/book/book/. site/
-          cp -r target/doc site/api
-          echo '<meta http-equiv="refresh" content="0; url=gui/index.html">' > site/api/index.html
+          if [ -d target/doc ]; then
+            cp -r target/doc site/api
+            echo '<meta http-equiv="refresh" content="0; url=gui/index.html">' > site/api/index.html
+          fi
 
       - uses: actions/upload-pages-artifact@v3
         with:
