@@ -35,14 +35,12 @@ gui          = { path = "crates/gui" }
 # external (pinned)
 wgpu           = { version = "30.0.1", default-features = false, features = ["std", "dx12", "wgsl"] }
 taffy          = "0.16.1"
-windows-window = {path = "../windows-rs/crates/libs/window"}
-# only built with the `webview` feature (paths inside your windows-rs checkout)
-windows-webview = {path = "../windows-rs/crates/libs/webview"}
-windows-core    = {path = "../windows-rs/crates/libs/core"}
 bytemuck       = { version = "1.25.2", features = ["derive"] }
 pollster       = "1.0.3"
 
-# only built with the `wgc` feature: Windows.Graphics.Capture for the desktop glass
+windows-window = {path = "../windows-rs/crates/libs/window"}
+windows-webview = {path = "../windows-rs/crates/libs/webview"}
+windows-core    = {path = "../windows-rs/crates/libs/core"}
 windows = { path = "../windows-rs/crates/libs/windows", features = [
     "Foundation",
     "Graphics_Capture",

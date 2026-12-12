@@ -28,7 +28,7 @@ jobs:
       # https://x-access-token:${{ secrets.WINDOWS_RS_TOKEN }}@github.com/OWNER/windows-rs.git).
       - name: Fetch windows-rs (path dependency)
         shell: pwsh
-        run: git clone --depth 1 https://github.com/OWNER/windows-rs.git ../windows-rs
+        run: git clone --depth 1 https://github.com/jmkl/windows-rs.git ../windows-rs
 
       - uses: dtolnay/rust-toolchain@stable
 
