@@ -3088,3 +3088,106 @@ fn reduce_motion_skips_timed_effects() {
     gui_core::set_accessibility(old);
     assert_eq!(e, None);
 }
+
+// ---- shortcut priority: top-most layer > focus > everything else
+
+fn prio_view(p: &Probe) -> Element<String> {
+    root()
+        .overlay_if(is_dialog_open(p), || {
+            Overlay::new(
+                div()
+                    .w_px(80.0)
+                    .h_px(60.0)
+                    .child(div().w_px(80.0).h_px(20.0).hotkey("f3").on_click("dialog-f3".to_string())),
+                Placement::Center,
+            )
+            .modal()
+        })
+        .child(div().w_px(100.0).h_px(30.0).on_click("open".to_string()))
+        .child(div().w_px(100.0).h_px(20.0).hotkey("f3").on_click("page-f3".to_string()))
+        .child(div().w_px(100.0).h_px(20.0).hotkey("f4").on_click("page-f4".to_string()))
+        .child(div().w_px(100.0).h_px(20.0).hotkey("f7").on_click("first-f7".to_string()))
+        .child(div().w_px(100.0).h_px(20.0).hotkey("f7").on_click("second-f7".to_string()))
+}
+
+fn prio_keys() -> Keymap<String> {
+    Keymap::new()
+        .bind("f5", Action::msg("app-f5".to_string()))
+        .bind("f6", Action::msg("app-f6".to_string()))
+        .global()
+}
+
+#[test]
+fn a_dialog_shuts_out_the_page_shortcuts() {
+    let mut h = H::with_keys(prio_view, prio_keys);
+    h.key(Key::F(3));
+    h.key(Key::F(4));
+    h.key(Key::F(5));
+    assert_eq!(h.log(), ["page-f3", "page-f4", "app-f5"]);
+    h.click(10.0, 10.0); // open the modal dialog
+    h.key(Key::F(3)); // the dialog's own wins over the page's
+    h.key(Key::F(4)); // the page's: shut out
+    h.key(Key::F(5)); // the keymap: shut out
+    h.key(Key::F(6)); // a global bind still fires
+    assert_eq!(
+        h.log()[3..],
+        ["open", "dialog-f3", "app-f6"],
+        "{:?}",
+        h.log()
+    );
+}
+
+#[test]
+fn the_focused_element_beats_the_rest_of_the_page() {
+    let mut h = H::with_keys(prio_view, prio_keys);
+    h.key(Key::F(7)); // nothing focused: tree order
+    assert_eq!(h.log(), ["first-f7"]);
+    for _ in 0..5 {
+        h.key(Key::Tab); // open, f3, f4, first, second
+    }
+    h.key(Key::F(7));
+    assert_eq!(h.log().last().copied(), Some("second-f7"), "{:?}", h.log());
+}
+
+#[test]
+fn view_cx_reports_focus_by_name() {
+    let cx = ViewCx {
+        width: 1.0,
+        height: 1.0,
+        maximized: false,
+        focused: Some("search".into()),
+    };
+    assert!(cx.has_focus("search") && !cx.has_focus("grid"));
+}
+
+// ---- modifiers pressed or released in the middle of a drag
+
+fn shift_drag_view(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .w_px(100.0)
+            .h_px(30.0)
+            .on_pointer_down(|e| Some(format!("down shift={}", e.mods.shift)))
+            .on_pointer_drag(|e| Some(format!("drag shift={}", e.mods.shift))),
+    )
+}
+
+#[test]
+fn shift_pressed_or_released_mid_drag_reaches_the_drag_handler_at_once() {
+    let shift = Modifiers { shift: true, ..NO_MODS };
+    let mut h = H::new(shift_drag_view);
+    h.down(10.0, 10.0);
+    h.mv(20.0, 10.0);
+    // Shift goes down without the mouse moving
+    h.send(Event::KeyDown(KeyEvent { key: Key::Other(0x10), mods: shift, repeat: false }));
+    // ...and up again
+    h.send(Event::KeyUp(KeyEvent { key: Key::Other(0x10), mods: NO_MODS, repeat: false }));
+    assert_eq!(
+        h.log(),
+        ["down shift=false", "drag shift=false", "drag shift=true", "drag shift=false"]
+    );
+    // later mouse moves keep the latest modifiers
+    h.send(Event::KeyDown(KeyEvent { key: Key::Other(0x10), mods: shift, repeat: false }));
+    h.mv(30.0, 10.0);
+    assert_eq!(h.log().last().copied(), Some("drag shift=true"));
+}

@@ -92,23 +92,21 @@ pub enum RangeFill {
     Between,
 }
 
-/// Marks under the rail.
+/// Marks under the rail: small arrows you can click, and the value in a tooltip. Clicking one moves the
+/// nearest handle to it. There is never a mark per step, however fine the step is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pips {
-    /// no pips
+    /// no marks
     Off,
-    /// ticks and labels at both ends
+    /// an arrow at each end
     Ends,
-    /// a tick every `pip_step`, labels at both ends
+    /// an arrow every `pip_step`
     Steps,
-    /// a tick and a label every `pip_step`
+    /// an arrow with its value written under it every `pip_step` (keep the number of marks small, or the
+    /// labels run into each other)
     Labeled,
-    /// a tick and a label only at the values given with `.stops(..)` (the ends if there are
-    /// none); the step grid gets no marks
+    /// an arrow at each value given with `.stops(..)` (the ends if there are none)
     Stops,
-    /// a tick at every step (and at every stop), but a label only at the values given with
-    /// `.stops(..)` (at both ends if there are none)
-    StopLabels,
 }
 
 /// The value bubble over a handle.
@@ -121,6 +119,15 @@ pub enum Float {
     /// over every handle
     Always,
 }
+
+/// The pip arrow: an upward triangle.
+const ARROW_SVG: &str = r#"<svg viewBox="0 0 8 6"><path d="M4 0 8 6H0z" fill="currentColor"/></svg>"#;
+
+/// With Shift held: how close (px) the pointer must be to a stop for the handle to jump onto it.
+const STOP_PULL_PX: f32 = 10.0;
+
+/// Width of the clickable area around a pip arrow, px.
+const PIP_HIT: f32 = 18.0;
 
 /// A slider with one or more handles over a range (0..=100 and step 1 by default); build it with `range_slider`.
 pub struct RangeSlider<M> {
@@ -141,11 +148,14 @@ pub struct RangeSlider<M> {
     color: Option<Color>,
     handle_color: Option<Color>,
     track: [Option<Color>; 3],
+    seg_cols: Vec<Color>,
     /// rail thickness in scale units (default: the theme's rail) and its corner radius
     track_h: Option<f32>,
     track_r: Option<f32>,
     /// value a double click on handle `i` resets it to
     defaults: Vec<f32>,
+    /// names this slider's handles for focus (`uid#i`): the call site
+    uid: String,
 }
 
 /// A slider with one handle per value of `value` (one, two for a range, or more).
@@ -171,9 +181,14 @@ pub fn range_slider<M: 'static>(
         color: None,
         handle_color: None,
         track: [None; 3],
+        seg_cols: Vec::new(),
         track_h: None,
         track_r: None,
         defaults: Vec::new(),
+        uid: {
+            let l = std::panic::Location::caller();
+            format!("range-slider@{}:{}:{}", l.file(), l.line(), l.column())
+        },
     }
     .build()
 }
@@ -188,50 +203,106 @@ fn default_format(v: f32) -> String {
 
 // ------------------------------------------------------------------ pure logic
 
-/// Where values may land: a regular step, or a list of stops.
+/// Where values may land: a regular step, a list of stops, or both. Nothing here grows with the range:
+/// snapping is O(log stops) and the step grid is arithmetic.
 struct Grid {
     min: f32,
     max: f32,
     step: f32,
-    /// sorted; when not empty it replaces the step grid
+    /// sorted; the declared stops (not the step grid)
     stops: Vec<f32>,
+    /// the step grid can be picked too (always without stops; with stops only after `.step(..)`)
+    on_grid: bool,
 }
 
 impl Grid {
-    fn snap(&self, v: f32) -> f32 {
-        if self.stops.is_empty() {
-            return snap(v, self.min, self.max, self.step);
+    fn nearest_stop(&self, v: f32) -> Option<f32> {
+        let i = self.stops.partition_point(|s| *s < v);
+        let hi = self.stops.get(i).copied();
+        let lo = i.checked_sub(1).and_then(|j| self.stops.get(j)).copied();
+        match (lo, hi) {
+            (Some(l), Some(h)) => Some(if (v - l) <= (h - v) { l } else { h }),
+            (l, h) => l.or(h),
         }
-        self.stops
-            .iter()
-            .copied()
-            .min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()))
-            .unwrap_or(v)
     }
 
-    /// `n` grid steps (stops) from `v`.
+    #[cfg(test)]
+    fn snap(&self, v: f32) -> f32 {
+        let grid = self.on_grid.then(|| snap(v, self.min, self.max, self.step));
+        match (grid, self.nearest_stop(v)) {
+            (Some(g), Some(s)) => {
+                if (s - v).abs() <= (g - v).abs() {
+                    s
+                } else {
+                    g
+                }
+            }
+            (Some(g), None) => g,
+            (None, Some(s)) => s,
+            (None, None) => v.clamp(self.min, self.max),
+        }
+    }
+
+    /// Where a free drag lands: just the step's resolution (never a stop).
+    fn free(&self, v: f32) -> f32 {
+        snap(v, self.min, self.max, self.step)
+    }
+
+    /// Hold Shift: a stop within `pull` (value units, `STOP_PULL_PX` worth) captures the handle;
+    /// elsewhere the drag stays free. On a long range one px is many steps, so the pull is
+    /// what makes a stop easy to land on.
+    fn snap_stop(&self, v: f32, pull: f32) -> f32 {
+        match self.nearest_stop(v) {
+            Some(s) if (s - v).abs() <= pull => s,
+            _ => self.free(v),
+        }
+    }
+
+    /// The next landing place above (`up`) or below `v`, or `v` itself at the end.
+    fn next(&self, v: f32, up: bool) -> f32 {
+        const EPS: f32 = 1e-4;
+        let stop = if up {
+            self.stops.iter().copied().find(|s| *s > v + EPS)
+        } else {
+            self.stops.iter().rev().copied().find(|s| *s < v - EPS)
+        };
+        let grid = self.on_grid.then(|| {
+            let k = (v - self.min) / self.step;
+            let g = if up {
+                self.min + ((k + EPS).floor() + 1.0) * self.step
+            } else {
+                self.min + ((k - EPS).ceil() - 1.0) * self.step
+            };
+            snap(g, self.min, self.max, self.step)
+        });
+        let grid = grid.filter(|g| if up { *g > v + EPS } else { *g < v - EPS });
+        match (stop, grid) {
+            (Some(a), Some(b)) => {
+                if up {
+                    a.min(b)
+                } else {
+                    a.max(b)
+                }
+            }
+            (a, b) => a.or(b).unwrap_or(v),
+        }
+    }
+
+    /// `n` landing places from `v`.
     fn shift(&self, v: f32, n: i32) -> f32 {
         if self.stops.is_empty() {
             return snap(v + n as f32 * self.step, self.min, self.max, self.step);
         }
-        let i = self
-            .stops
-            .iter()
-            .position(|s| (*s - v).abs() < 1e-4)
-            .unwrap_or_else(|| self.stops.iter().rposition(|s| *s <= v).unwrap_or(0));
-        let j = (i as i32 + n).clamp(0, self.stops.len() as i32 - 1);
-        self.stops[j as usize]
+        let mut v = v;
+        for _ in 0..n.unsigned_abs() {
+            let w = self.next(v, n > 0);
+            if w == v {
+                break;
+            }
+            v = w;
+        }
+        v
     }
-}
-
-/// `stops` plus every step of the grid from `min` to `max`, sorted, without doubles.
-fn with_grid(stops: &[f32], min: f32, max: f32, step: f32) -> Vec<f32> {
-    let n = (((max - min) / step + 1e-4).floor() as usize).min(10_000);
-    let mut v: Vec<f32> = stops.to_vec();
-    v.extend((0..=n).map(|k| min + k as f32 * step));
-    v.sort_by(|a, b| a.total_cmp(b));
-    v.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-    v
 }
 
 /// Round to the step grid and clamp.
@@ -362,12 +433,11 @@ impl<M: 'static> RangeSlider<M> {
         self
     }
 
-    /// Only these values can be picked, e.g. `[0.0, 12.0, 30.0, 58.0, 100.0]`: handles snap to
-    /// the nearest one, the arrow keys step to the next, and the pips (if on) mark them.
-    /// **With `.step(s)` as well**, the step grid stays pickable too: stops `[0, 10, 14, 29, 40]`
-    /// with step 5 can land on 0, 5, 10, 14, 15, 20, 25, 29, 30, 35, 40 (the nearest of grid and
-    /// stops wins, so 14 and 15 are both reachable). Spacing
-    /// on the rail stays proportional to the values. The range becomes first ..= last. Pass a
+    /// Landing places to jump between, e.g. `[0.0, 12.0, 30.0, 58.0, 100.0]`. A drag is free
+    /// (it only keeps the `.step(..)` resolution); **hold Shift while dragging and a stop
+    /// within 10 px pulls the handle onto it** (also if Shift goes down mid-drag). The arrow keys step to the next stop (or the next step if that is nearer),
+    /// a click on a pip arrow moves the nearest handle onto its stop, and the pips (if on) mark
+    /// them. Spacing on the rail stays proportional to the values. The range becomes first ..= last. Pass a
     /// different list in the next `view()` to change them on the fly.
     pub fn stops(mut self, stops: impl Into<Vec<f32>>) -> Self {
         let mut s: Vec<f32> = stops.into();
@@ -391,6 +461,14 @@ impl<M: 'static> RangeSlider<M> {
         right: Option<Color>,
     ) -> Self {
         self.track = [left, center, right];
+        self
+    }
+
+    /// One color per bar segment, left to right: with `n` handles there are `n + 1` segments
+    /// (left of the first handle, between each pair, right of the last). A segment past the end
+    /// of the list falls back to `track_colors` / the default. Wins over `left_color` etc.
+    pub fn segment_colors(mut self, colors: impl Into<Vec<Color>>) -> Self {
+        self.seg_cols = colors.into();
         self
     }
 
@@ -450,9 +528,11 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             color,
             handle_color,
             track,
+            seg_cols,
             track_h,
             track_r,
             defaults,
+            uid,
         } = self;
         let sp = t::spec(cx);
         let disabled = cx.disabled();
@@ -466,21 +546,17 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
         let tw = thumb * kw;
         let half = tw * SCALE / 2.0;
         // stops alone replace the grid; stops with an explicit step add to it
-        let cands = if stops.is_empty() || !step_set {
-            stops.clone()
-        } else {
-            with_grid(&stops, min, max, step)
-        };
         let grid = Rc::new(Grid {
             min,
             max,
             step,
-            stops: cands.clone(),
+            stops: stops.clone(),
+            on_grid: stops.is_empty() || step_set,
         });
         let vals: Vec<f32> = value
             .values
             .iter()
-            .map(|v| grid.snap(crate::controls::finite(*v, min)))
+            .map(|v| grid.free(crate::controls::finite(*v, min)))
             .collect();
         let frac = move |v: f32| ((v - min) / (max - min)).clamp(0.0, 1.0);
         let fr: Vec<f32> = vals.iter().map(|v| frac(*v)).collect();
@@ -493,9 +569,8 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
         let active = value.active;
 
         let emit = {
-            let (vals, f, grid) = (vals.clone(), on_change.clone(), grid.clone());
+            let (vals, f) = (vals.clone(), on_change.clone());
             move |i: usize, to: f32, act: Option<usize>, commit: Commit| -> M {
-                let to = grid.snap(to);
                 f(
                     RangeValue {
                         values: move_handle(&vals, i, to, pushy),
@@ -509,8 +584,13 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
 
         // ---- the bar: segments between zero-width handle slots, so a handle's centre is at
         // its value's position (the pips use the same mapping)
-        let seg_color =
-            |part: usize, on: bool| track[part].unwrap_or(if on { accent } else { rail_c });
+        let seg_color = |id: usize, part: usize, on: bool| {
+            seg_cols
+                .get(id)
+                .copied()
+                .or(track[part])
+                .unwrap_or(if on { accent } else { rail_c })
+        };
         let seg = |id: usize, grow: f32, part: usize, on: bool| {
             div()
                 .id(("seg", id))
@@ -518,9 +598,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .basis(0.0)
                 .h(track_h.unwrap_or(sp.rail))
                 .rounded(track_r.unwrap_or(9999.0))
-                .bg(seg_color(part, on))
-                .layout_transition(200.0)
-                .ease(gui_style::Easing::spring(0.3))
+                .bg(seg_color(id, part, on))
         };
         let mut bars = div()
             .h(thumb * 1.5)
@@ -553,8 +631,9 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             let act = active == Some(i);
             let mut h = div()
                 .id(("h", i))
-                .w(if act { tw * 1.25 } else { tw })
-                .h(if act { thumb * 1.25 } else { thumb })
+                .focus_name(format!("{uid}#{i}"))
+                .w(tw)
+                .h(thumb)
                 .rounded_full()
                 .bg(Color::WHITE)
                 .border(if kw > 1.0 { 0.0 } else { 2.0 })
@@ -565,12 +644,10 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     if act { 12.0 } else if kw > 1.0 { 6.0 } else { 3.0 },
                     t::shadow().with_alpha(if kw > 1.0 && !act { 0.30 } else { 1.0 }),
                 )
-                // the handle grows while it is held and springs after the pointer, like
-                // svelte-range-slider-pips
-                .layout_transition(200.0)
-                .ease(gui_style::Easing::spring(0.3))
+                // the handle grows while it is held: a paint-only scale, so dragging never re-runs layout
+                .scale(if act { 1.25 } else { 1.0 })
                 .focus(|s| s.border_color(t::focus()))
-                .transition(100.0)
+                .transition(120.0)
                 .disabled(disabled);
             if act && kw > 1.0 {
                 // HyperGlass: the held knob turns to clear glass
@@ -623,18 +700,29 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             .child(bars)
             .child(handles);
         if !disabled && n > 0 {
-            let at = move |e: &PointerEvent| {
-                let f = ((e.local.x - half) / (e.size.0 - 2.0 * half).max(1.0)).clamp(0.0, 1.0);
-                min + f * (max - min)
+            // the value under the pointer: free (the step's resolution), or onto the nearest stop
+            // while Shift is held
+            let at = move |e: &PointerEvent, g: &Grid| {
+                let w = (e.size.0 - 2.0 * half).max(1.0);
+                let f = ((e.local.x - half) / w).clamp(0.0, 1.0);
+                let raw = min + f * (max - min);
+                if e.mods.shift {
+                    g.snap_stop(raw, STOP_PULL_PX * (max - min) / w)
+                } else {
+                    g.free(raw)
+                }
             };
+            let focus_names: Vec<String> = (0..n).map(|i| format!("{uid}#{i}")).collect();
             let (e1, e2, e3) = (emit.clone(), emit.clone(), on_change.clone());
             let (v1, v2) = (vals.clone(), vals.clone());
             let (g1, g2) = (grid.clone(), grid.clone());
             let up_vals = vals.clone();
             rail = rail
                 .on_pointer_down(move |e| {
-                    let to = g1.snap(at(e));
+                    let to = at(e, &g1);
                     let i = nearest(&v1, to);
+                    // arrow keys then act on the handle that was just taken
+                    gui_ui::set_focus(focus_names[i].clone());
                     if e.click_count >= 2 {
                         if let Some(d) = defaults.get(i).or(defaults.first().filter(|_| v1.len() == 1)) {
                             return Some(e1(i, *d, None, true));
@@ -643,7 +731,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     Some(e1(i, to, Some(i), false))
                 })
                 .on_pointer_drag(move |e| {
-                    let to = g2.snap(at(e));
+                    let to = at(e, &g2);
                     let i = active
                         .filter(|i| *i < v2.len())
                         .unwrap_or_else(|| nearest(&v2, to));
@@ -663,7 +751,9 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
         }
 
         // ---- rows that sit at value positions: bubbles above, pips below
-        let anchors = |id: &'static str, mut items: Vec<(f32, Element<M>)>, h: f32| {
+        // `slot`: px width of each item's box (0: it overflows centred; wider: it can be hit, and negative margins keep the
+        // flow width at 0 so the item is still centred on its value)
+        let anchors = |id: &'static str, mut items: Vec<(f32, Element<M>)>, h: f32, slot: f32| {
             items.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut row = div().w_full().flex_row().px(tw / 2.0).h_px(h);
             let mut at = 0.0;
@@ -678,7 +768,9 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     .child(
                         div()
                             .id((id, 2 * k + 1))
-                            .w_px(0.0)
+                            .w_px(slot)
+                            .ml(-slot / SCALE / 2.0)
+                            .mr(-slot / SCALE / 2.0)
                             .h_full()
                             .flex_col()
                             .items_center()
@@ -720,7 +812,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     (fr[i], bubble)
                 })
                 .collect();
-            root = root.child(anchors("float", bubbles, (sp.box_u + 1.0) * SCALE));
+            root = root.child(anchors("float", bubbles, (sp.box_u + 1.0) * SCALE, 0.0));
         }
         root = root.child(rail);
         if pips != Pips::Off {
@@ -732,7 +824,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 Pips::Ends => vec![min, max],
                 Pips::Stops if !stops.is_empty() => stops.clone(),
                 Pips::Stops => vec![min, max],
-                _ if !cands.is_empty() => cands.clone(),
+                _ if !stops.is_empty() => stops.clone(),
                 _ => pip_positions(min, max, pstep),
             };
             let (lo, hi) = (
@@ -745,35 +837,55 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 RangeFill::Max => n > 0 && v >= hi - 1e-4,
                 RangeFill::None => vals.iter().any(|x| (x - v).abs() < 1e-4),
             };
+            let arrow = gui_core::icon_svg(ARROW_SVG);
+            let labeled = pips == Pips::Labeled;
             let items: Vec<(f32, Element<M>)> = positions
                 .iter()
                 .enumerate()
                 .map(|(k, v)| {
-                    let on = selected(*v);
-                    let labeled = match pips {
-                        Pips::Labeled | Pips::Ends | Pips::Stops => true,
-                        Pips::StopLabels if stops.is_empty() => *v == min || *v == max,
-                        Pips::StopLabels => stops.iter().any(|s| (s - v).abs() < 1e-4),
-                        _ => *v == min || *v == max,
-                    };
+                    let (v, on) = (*v, selected(*v));
                     let c = if on { accent } else { t::border_hi() };
                     let mut col = div()
                         .id(("pip", k))
+                        .w_px(PIP_HIT)
                         .flex_col()
                         .items_center()
                         .gap(0.5)
-                        .child(div().w_px(1.0).h_px(4.0).bg(c));
+                        .rounded(2.0)
+                        .tooltip(fmt(v))
+                        .child(gui_ui::icon(arrow.clone()).icon_color(c).w_px(8.0).h_px(6.0).mt(0.5));
                     if labeled {
-                        col =
-                            col.child(text(fmt(*v)).nowrap().text_size(small).text_color_themed(
-                                if on { t::text() } else { t::muted() },
-                                if on { 1.0 } else { 0.65 },
-                            ));
+                        col = col.child(text(fmt(v)).nowrap().text_size(small).text_color_themed(
+                            if on { t::text() } else { t::muted() },
+                            if on { 1.0 } else { 0.65 },
+                        ));
                     }
-                    (frac(*v), col)
+                    if !disabled && n > 0 {
+                        col = col
+                            .cursor(gui_core::CursorIcon::Pointer)
+                            .hover(move |s| s.bg(accent.with_alpha(0.18)));
+                    }
+                    (frac(v), col)
                 })
                 .collect();
-            root = root.child(anchors("pips", items, 4.0 + 2.0 + small * 1.4));
+            let h = 6.0 + 4.0 + if labeled { small * 1.4 } else { 0.0 };
+            let mut row = anchors("pips", items, h, PIP_HIT);
+            if !disabled && n > 0 {
+                // A click near an arrow moves the nearest handle there. It is handled on the row (a
+                // full-width box) rather than on each arrow, whose own box is centred on the value and
+                // overlaps its neighbours' spacing; same pixel mapping as the rail.
+                let (ev, vs) = (emit.clone(), vals.clone());
+                row = row.on_pointer_down(move |e| {
+                    let span = (e.size.0 - 2.0 * half).max(1.0);
+                    let x = e.local.x - half;
+                    let (best, d) = positions
+                        .iter()
+                        .map(|p| (*p, (frac(*p) * span - x).abs()))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+                    (d <= PIP_HIT / 2.0 + 2.0).then(|| ev(nearest(&vs, best), best, None, true))
+                });
+            }
+            root = root.child(row);
         }
         root
     }
@@ -841,6 +953,116 @@ mod tests {
     }
 
     #[test]
+    fn the_pip_arrow_is_a_valid_svg() {
+        gui_core::Icon::from_svg(ARROW_SVG).expect("ARROW_SVG parses");
+    }
+
+    #[test]
+    fn segment_colors_are_one_per_segment() {
+        let v = RangeValue::new(vec![20.0, 50.0, 80.0]);
+        let cols = vec![Color::WHITE, Color::BLACK, Color::WHITE, Color::BLACK];
+        let w = range_slider::<()>(&v, |_, _| ()).segment_colors(cols.clone());
+        assert_eq!(w.widget.seg_cols, cols);
+    }
+
+    mod pips {
+        use super::*;
+        use gui_core::{Event, Modifiers, MouseButton, Point, TextMeasure};
+        use gui_ui::{App, Ui, ViewCx};
+        use std::time::Instant;
+
+        struct Mono;
+        impl TextMeasure for Mono {
+            fn measure(&mut self, t: &str, _: f32) -> (f32, f32) {
+                (t.chars().count() as f32 * 8.0, 16.0)
+            }
+        }
+        #[derive(Clone)]
+        struct Got(RangeValue, bool);
+        struct A {
+            v: RangeValue,
+            commits: usize,
+        }
+        impl App for A {
+            type Msg = Got;
+            fn update(&mut self, m: Got) {
+                self.v = m.0;
+                self.commits += m.1 as usize;
+            }
+            fn view(&self, _: &ViewCx) -> Element<Got> {
+                div().size_full().p(2.0).child(
+                    range_slider(&self.v, Got)
+                        .range(0.0, 4096.0)
+                        .step(5.0)
+                        .stops([0.0, 1872.0, 2497.0, 4096.0])
+                        .pips(Pips::Stops),
+                )
+            }
+        }
+
+        #[test]
+        fn a_big_range_draws_a_few_commands_and_an_arrow_click_moves_the_nearest_handle() {
+            let mut ui = Ui::new(A { v: RangeValue::pair(1540.0, 2790.0), commits: 0 });
+            let t = Instant::now();
+            let f = ui.paint(600.0, 200.0, &mut Mono, t);
+            assert!(f.cmds.len() < 60, "{} commands: one per step would be ~800", f.cmds.len());
+            let m = Modifiers::default();
+            // The arrows are drawn just under the rail (y about 58); press along that row until one reacts.
+            'scan: for y in (61..66).step_by(2) {
+                for x in (20..580).step_by(3) {
+                    let mut probe = Ui::new(A { v: RangeValue::pair(1540.0, 2790.0), commits: 0 });
+                    probe.paint(600.0, 200.0, &mut Mono, t);
+                    let p = Point { x: x as f32, y: y as f32 };
+                    probe.event(Event::MouseMove(p));
+                    probe.event(Event::MouseDown { pos: p, button: MouseButton::Left, mods: m });
+                    probe.event(Event::MouseUp { pos: p, button: MouseButton::Left, mods: m });
+                    probe.paint(600.0, 200.0, &mut Mono, t);
+                    if probe.app.v.values() != [1540.0, 2790.0] {
+                        ui = probe;
+                        break 'scan;
+                    }
+                }
+            }
+            // an arrow is a stop: exactly one handle moved there, and it counts as one finished change
+            let v = ui.app.v.values().to_vec();
+            let moved: Vec<_> = v.iter().zip([1540.0, 2790.0]).filter(|(a, b)| *a != b).collect();
+            assert_eq!(moved.len(), 1, "{v:?}");
+            assert!([0.0, 1872.0, 2497.0, 4096.0].contains(moved[0].0), "{v:?}");
+            assert_eq!(ui.app.commits, 1, "a click on an arrow is one finished change");
+        }
+
+        #[test]
+        fn pressing_the_rail_focuses_the_taken_handle_so_the_arrow_keys_work() {
+            use gui_core::{Key, KeyEvent};
+            let t = Instant::now();
+            let m = Modifiers::default();
+            let mut done = false;
+            for y in (36..60).step_by(2) {
+                let mut ui = Ui::new(A { v: RangeValue::pair(1540.0, 2790.0), commits: 0 });
+                ui.paint(600.0, 200.0, &mut Mono, t);
+                let p = Point { x: 150.0, y: y as f32 };
+                ui.event(Event::MouseMove(p));
+                ui.event(Event::MouseDown { pos: p, button: MouseButton::Left, mods: m });
+                ui.event(Event::MouseUp { pos: p, button: MouseButton::Left, mods: m });
+                ui.paint(600.0, 200.0, &mut Mono, t);
+                if ui.app.v.values()[0] == 1540.0 {
+                    continue; // missed the rail
+                }
+                let after = ui.app.v.values().to_vec();
+                ui.paint(600.0, 200.0, &mut Mono, t);
+                ui.event(Event::KeyDown(KeyEvent { key: Key::Right, mods: m, repeat: false }));
+                ui.paint(600.0, 200.0, &mut Mono, t);
+                let now = ui.app.v.values().to_vec();
+                assert!(now[0] > after[0], "Right moved nothing: {after:?} -> {now:?}");
+                assert_eq!(now[1], after[1], "only the focused handle moves");
+                done = true;
+                break;
+            }
+            assert!(done, "never hit the rail");
+        }
+    }
+
+    #[test]
     fn snapping_and_nearest() {
         assert_eq!(snap(47.0, 0.0, 100.0, 5.0), 45.0);
         assert_eq!(snap(-3.0, 0.0, 100.0, 5.0), 0.0);
@@ -859,6 +1081,7 @@ mod tests {
             max: 100.0,
             step: 1.0,
             stops: vec![0.0, 12.0, 30.0, 58.0, 100.0],
+            on_grid: false,
         };
         assert_eq!(g.snap(20.0), 12.0);
         assert_eq!(g.snap(22.0), 30.0);
@@ -868,30 +1091,52 @@ mod tests {
         assert_eq!(g.shift(12.0, -5), 0.0);
         assert_eq!(g.shift(100.0, 1), 100.0);
         assert_eq!(g.shift(30.0, 10), 100.0);
-        // a value that is no stop steps from the stop below it
+        // a value that is no stop steps to the next stop
         assert_eq!(g.shift(40.0, 1), 58.0);
+        assert_eq!(g.shift(40.0, -1), 30.0);
     }
 
     #[test]
     fn stops_with_a_step_keep_both() {
-        let c = with_grid(&[0.0, 10.0, 14.0, 29.0, 40.0], 0.0, 40.0, 5.0);
-        assert_eq!(
-            c,
-            [
-                0.0, 5.0, 10.0, 14.0, 15.0, 20.0, 25.0, 29.0, 30.0, 35.0, 40.0
-            ]
-        );
         let g = Grid {
             min: 0.0,
             max: 40.0,
             step: 5.0,
-            stops: c,
+            stops: vec![0.0, 10.0, 14.0, 29.0, 40.0],
+            on_grid: true,
         };
         assert_eq!(g.snap(14.2), 14.0);
         assert_eq!(g.snap(14.8), 15.0);
         assert_eq!(g.snap(28.0), 29.0, "29 is nearer than 25 or 30");
-        assert_eq!(g.shift(10.0, 1), 14.0, "arrow keys visit the stop too");
-        assert_eq!(g.shift(14.0, 1), 15.0);
+        assert_eq!(g.snap(500.0), 40.0);
+        // arrow keys visit grid and stops, in order
+        let mut v = 0.0;
+        let mut seen = vec![v];
+        for _ in 0..10 {
+            v = g.shift(v, 1);
+            seen.push(v);
+        }
+        assert_eq!(seen, [0.0, 5.0, 10.0, 14.0, 15.0, 20.0, 25.0, 29.0, 30.0, 35.0, 40.0]);
+        assert_eq!(g.shift(40.0, 1), 40.0);
+        assert_eq!(g.shift(14.0, -1), 10.0);
+        assert_eq!(g.shift(15.0, -2), 10.0);
+    }
+
+    #[test]
+    fn a_huge_range_costs_nothing_per_step() {
+        // 0..4096 step 5 with four stops: snapping is arithmetic plus a binary search
+        let g = Grid { min: 0.0, max: 4096.0, step: 5.0, stops: vec![0.0, 1872.0, 2497.0, 4096.0], on_grid: true };
+        assert_eq!(g.snap(1871.0), 1872.0);
+        // a free drag keeps the step's resolution and ignores stops; Shift picks the nearest stop
+        assert_eq!(g.free(1871.0), 1870.0);
+        // ~10 px on a 4096 range is a pull of about 40 units
+        assert_eq!(g.snap_stop(1840.0, 40.0), 1872.0);
+        assert_eq!(g.snap_stop(1800.0, 40.0), 1800.0, "too far: still free");
+        assert_eq!(g.snap(1000.0), 1000.0);
+        assert_eq!(g.snap(4095.0), 4095.0, "on the grid");
+        assert_eq!(g.snap(4098.0), 4096.0);
+        assert_eq!(g.shift(1870.0, 1), 1872.0);
+        assert_eq!(g.shift(1872.0, 1), 1875.0);
     }
 
     #[test]
@@ -973,8 +1218,8 @@ impl<M: 'static> Built<RangeSlider<M>, M> {
     pub fn format(self, f: impl Fn(f32) -> String + 'static) -> Self {
         self.map(|w| w.format(f))
     }
-    /// Only these values can be picked; handles snap to the nearest, arrow keys step to the
-    /// next, pips mark them.
+    /// Stops to jump between: Shift+drag is pulled onto stops within 10 px, arrow keys step to the next, a
+    /// click on a pip arrow moves the nearest handle there.
     pub fn stops(self, stops: impl Into<Vec<f32>>) -> Self {
         self.map(|w| w.stops(stops))
     }
@@ -986,6 +1231,11 @@ impl<M: 'static> Built<RangeSlider<M>, M> {
         right: Option<Color>,
     ) -> Self {
         self.map(|w| w.track_colors(left, center, right))
+    }
+    /// One color per bar segment, left to right (`n + 1` segments for `n` handles).
+    pub fn segment_colors(self, colors: impl Into<Vec<Color>>) -> Self {
+        let colors = colors.into();
+        self.map(move |w| w.segment_colors(colors.clone()))
     }
     /// Color of the left rail segment.
     pub fn left_color(self, c: Color) -> Self {

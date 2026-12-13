@@ -12,6 +12,8 @@ Every element takes the same event methods (full list in [Element methods](../re
 | Keyboard | `on_key_down`, `on_char` (typed text, after layout and IME) |
 | Tooltip | `tooltip("text")`: a bubble after 500 ms of hovering |
 
+`PointerEvent::mods` is live during a drag: pressing or releasing Shift/Ctrl/Alt while the button is held runs `on_pointer_drag` again at once (same position, new modifiers), so a drag can change behavior with a modifier without the mouse having to move.
+
 A pointer press is *captured* by the element it started on: drag and up events keep arriving there even when
 the pointer leaves it, with `local` possibly negative or beyond `size`. That is what sliders use.
 
@@ -43,6 +45,27 @@ fn keys(&self) -> Keymap<Msg> {
 - `Action` is `msg(m)`, `send(|| m)`, `focus(name)`, `press(name)` (click a named element),
   `nav(name, Nav::Down)` (move the cursor of a [virtual list](responsive.md#virtual-lists)) or `chain([..])`.
 - `Keymap::merge` combines keymaps, so a page can add its own bindings to the app's.
+
+### Who gets the key
+
+Element `.hotkey("..")`s are tried in this order: the **top-most layer** (an open popup, menu or
+dialog), then the **focused element** and its ancestors (innermost first), then everything else
+(top layer first, then the page). The app's `Keymap` comes last.
+
+A **modal** overlay (a dialog) shuts out everything below it: the page's element hotkeys and the
+`Keymap` do not fire while it is open. A bind that must still work (quit, say) opts in:
+
+```rust
+Keymap::new()
+    .bind("ctrl+q", Action::msg(Msg::Quit)).global()   // fires even behind a dialog
+```
+
+### Asking for focus
+
+`cx.has_focus("search")` in `view` is true while the element named `.name("search")` has keyboard
+focus (`cx.focused` is the name, if any). The view is rebuilt when focus moves, so it can show or
+hide things by it, e.g. a hint under a field only while it is being edited. For pure styling, `.focus_of(target, |s| ..)`
+restyles a named element while another has focus, with no rebuild logic in your code.
 
 ## Window dragging
 

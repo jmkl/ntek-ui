@@ -1389,6 +1389,10 @@ fn collect_named_anims<M>(n: &Node<M>, out: &mut Vec<(String, NodeKey, Animation
 }
 
 /// First node (this one included) the predicate accepts, depth first.
+fn find_key<M>(n: &Node<M>, key: NodeKey) -> bool {
+    n.key == key || n.children.iter().any(|c| find_key(c, key))
+}
+
 fn find_where<'a, M>(n: &'a Node<M>, f: &dyn Fn(&Node<M>) -> bool) -> Option<&'a Node<M>> {
     if f(n) {
         return Some(n);
@@ -2571,6 +2575,8 @@ pub struct Ui<A: App> {
     tip_shown: Option<(NodeKey, Rc<str>, Point)>,
     /// element that receives drag/up events until the button is released
     capture: Option<Capture>,
+    /// modifiers as of the latest key event, so a drag sees Shift pressed or released mid-way
+    live_mods: Option<Modifiers>,
     /// `text_on_glass` choices, by node
     auto_dark: HashMap<NodeKey, bool>,
     /// a scrollbar thumb being dragged
@@ -2650,6 +2656,7 @@ impl<A: App> Ui<A> {
             tip_pending: None,
             tip_shown: None,
             capture: None,
+            live_mods: None,
             bar_drag: None,
             auto_dark: HashMap::new(),
             bar_hot: None,
@@ -3009,10 +3016,13 @@ impl<A: App> Ui<A> {
             } => self.mouse_up(pos, mods),
             Event::MouseDown { .. } | Event::MouseUp { .. } => false,
             Event::Wheel { pos, dx, dy } => self.wheel(pos, dx, dy),
-            Event::KeyDown(k) => self.key_down(k),
-            Event::KeyUp(_) => {
+            Event::KeyDown(k) => {
+                let drag = self.mods_changed_mid_drag(k.mods);
+                self.key_down(k) | drag
+            }
+            Event::KeyUp(k) => {
                 self.swallow_char = false;
-                false
+                self.mods_changed_mid_drag(k.mods)
             }
             Event::Char(c) => self.char_input(c),
             Event::WindowFocus(focused) => {
@@ -3041,6 +3051,19 @@ impl<A: App> Ui<A> {
         changed
     }
 
+    /// A modifier went down or up while a pointer is captured (Shift held mid-drag): run the
+    /// drag handler again at the same spot, so the element sees the new modifiers at once
+    /// instead of at the next mouse move.
+    fn mods_changed_mid_drag(&mut self, mods: Modifiers) -> bool {
+        let was = self.live_mods.replace(mods);
+        if self.capture.is_none() || was == Some(mods) {
+            return false;
+        }
+        let Some(p) = self.pointer else { return false };
+        let msg = self.captured_msg(p, None, |h| h.pointer_drag.as_ref());
+        self.dispatch(msg)
+    }
+
     /// Message from the capturing element's handler chosen by `pick`, if any.
     fn captured_msg(
         &self,
@@ -3059,7 +3082,7 @@ impl<A: App> Ui<A> {
             &self.scroll,
             origin,
             pos,
-            mods.unwrap_or(cap.mods),
+            mods.or(self.live_mods).unwrap_or(cap.mods),
             cap.clicks,
         )?;
         h(&ev)
@@ -3267,6 +3290,7 @@ impl<A: App> Ui<A> {
         self.active = active;
         self.focused = focus;
         self.capture = capture;
+        self.live_mods = Some(mods);
         self.dispatch(dismiss);
         self.dispatch(msg);
         true
@@ -3452,17 +3476,57 @@ impl<A: App> Ui<A> {
     }
 
     /// Element hotkeys, then the app's keymap. True when a shortcut took the key.
+    ///
+    /// Priority: the top-most layer, then the focused element (and its ancestors, innermost
+    /// first), then everything else. A modal overlay (a dialog) shuts out everything below
+    /// it: neither the page's element hotkeys nor the app's keymap (except binds marked
+    /// `.global()`) fire behind it.
     fn run_hotkeys(&mut self, ke: &KeyEvent) -> bool {
         let typing = self.typing();
-        let hit = self.roots().into_iter().find_map(|root| {
-            find_where(root, &|n| {
-                !n.disabled
-                    && n.hotkeys
-                        .iter()
-                        .any(|h| h.matches(ke) && !(typing && h.is_plain()))
-            })
-            .map(|n| n.key)
-        });
+        let wants = |n: &Node<A::Msg>| {
+            !n.disabled
+                && n.hotkeys
+                    .iter()
+                    .any(|h| h.matches(ke) && !(typing && h.is_plain()))
+        };
+        let modal = self
+            .root
+            .as_ref()
+            .is_some_and(|r| r.overlays.iter().any(|l| l.modal));
+        let mut roots = self.roots();
+        if modal {
+            // top-first: keep the layers down to and including the top modal
+            let n = self
+                .root
+                .as_ref()
+                .and_then(|r| r.overlays.iter().rev().position(|l| l.modal))
+                .map_or(roots.len(), |i| i + 1);
+            roots.truncate(n);
+        }
+        let layered = self.root.as_ref().is_some_and(|r| !r.overlays.is_empty());
+        let hit = (|| {
+            // 1. the top-most layer, when it is an overlay
+            if layered {
+                if let Some(k) = roots.first().and_then(|r| find_where(r, &wants)).map(|n| n.key) {
+                    return Some(k);
+                }
+            }
+            // 2. the focus path, innermost first (only layers that are not shut out)
+            if let Some((_, path)) = self.focused.and_then(|k| self.find(k)) {
+                if let Some(n) = path
+                    .iter()
+                    .rev()
+                    .find(|n| wants(n) && roots.iter().any(|r| find_key(r, n.key)))
+                {
+                    return Some(n.key);
+                }
+            }
+            // 3. everything else, top layer first
+            roots
+                .iter()
+                .find_map(|r| find_where(r, &wants))
+                .map(|n| n.key)
+        })();
         if let Some(k) = hit {
             if !ke.repeat {
                 let msg = self.press_node(k);
@@ -3473,6 +3537,9 @@ impl<A: App> Ui<A> {
         let map = self.app.keys();
         for b in &map.binds {
             if !b.hotkey.matches(ke) || (typing && b.hotkey.is_plain() && !b.typing) {
+                continue;
+            }
+            if modal && !b.global {
                 continue;
             }
             if !ke.repeat || b.repeat {
@@ -3948,10 +4015,15 @@ impl<A: App> Ui<A> {
             self.needs_rebuild = true;
         }
         if self.needs_rebuild || self.root.is_none() {
+            let focus_name = self
+                .focused
+                .and_then(|k| self.find(k))
+                .and_then(|(_, p)| p.last().and_then(|n| n.focus_name.clone()));
             let vcx = ViewCx {
                 width: w,
                 height: h,
                 maximized: self.maximized,
+                focused: focus_name,
             };
             // widgets that measure text while building (text fields) reach it through this
             let app = &self.app;

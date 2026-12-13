@@ -95,7 +95,7 @@
 - [x] Rect helpers (left/top/right/bottom/center/relative_to/inflate/intersects)
 - [x] `#![warn(missing_docs)]` per crate, all items documented
 - [x] mdBook (docs/book), rustdoc, Pages workflow (.github/workflows/docs.yml), gallery Shots page + tools/screenshots.ps1
-- [ ] Run tools/screenshots.ps1 on Windows and commit the PNGs; replace OWNER/REPO in docs/book/book.toml
+- [ ] CI: set the repo variable WINDOWS_RS_REPO (and secret WINDOWS_RS_TOKEN if private) so CI can build the rustdoc (local windows-rs path dependency); without it CI publishes the book only
 - [ ] Verify on Windows: gallery visuals after the port (nothing here has been run on a GPU)
 
 ## Web views (out72-74)
@@ -151,7 +151,7 @@
 - [x] search_field, progress_ring, color_well, nav_bar, action_sheet, sheet, date_picker (widgets/extras.md); open: accessibility fallbacks (Reduce Transparency / Increase Contrast / Reduce Motion), themed text on remaining widgets, remove_script
 - [x] accessibility: Reduce Motion / Reduce Transparency / High Contrast read from Windows (concepts/accessibility.md); open: system backdrops + desktop glass under Reduce Transparency, scroll easing, verify on Windows
 - [x] HyperGlass v4: press scale (`scale`, `.active(scale 0.96)`), glass knob while held (`group_active`), `scroll_edge(color, px)`; still open: glass morphing (shape merge needs a renderer pass; `layout_transition` already glides a glass pane), real blur under scroll edges
-- [x] `Pips::StopLabels`: ticks at every step, labels only at the declared stops
+- [x] `Pips::StopLabels` (removed again: pips are arrows now, never one per step)
 - [x] Themed text on remaining widgets (menu/select/text field/range labels use text_color_themed).
 - [x] Reduce Motion: scroll offsets snap to their target instead of easing
 - [x] HyperGlass: select dropdown rows are capsules with vibrancy hover (like menu items)
@@ -170,4 +170,7 @@
 - [x] shader studio (`examples/shaderlab`): folder of .wgsl files + watcher (Live Preview), targets Button / TextInput / Card / Canvas / Window, always or on click, `// @param` sliders, API reference panel; `TextInput::highlight` stays in the library
 - [ ] studio: per-shader saved slider values, error line numbers shown next to the file name, recompile warm-up for on-click effects
 - [x] slider and range_slider: `on_change(value, Commit)` (commit = drag released / key step / reset); pips row height was in the wrong unit (huge blank space)
+- [x] slider / range_slider performance: pips are clickable arrows (no per-step elements; was ~800 for 0..4096 step 5), O(log n) snapping, no layout transitions while dragging (paint-only scale for the held handle)
+- [x] shortcut priority: top layer > focus > rest; a modal shuts out page hotkeys and the keymap (`.global()` opts a bind in); `cx.has_focus(name)`
+- [x] range_slider: free drag, Shift snaps to stops; pressing the rail focuses the taken handle (arrow keys work)
 - [ ] fx: per-element shard "explode" effect (captures a rectangle, draws triangle shards); effect parameters animated by the `Animation` system

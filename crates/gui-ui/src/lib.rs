@@ -28,7 +28,7 @@ pub use widget::{Widget, WidgetCx};
 
 /// Window metrics handed to `view()` so layouts can respond to the available space.
 /// The view is rebuilt whenever the window size changes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ViewCx {
     /// logical px
     pub width: f32,
@@ -36,6 +36,9 @@ pub struct ViewCx {
     pub height: f32,
     /// the window is maximized (a custom titlebar shows "restore" instead of "maximize")
     pub maximized: bool,
+    /// the `.name(..)` of the element that has keyboard focus right now (`None`: nothing is
+    /// focused, or the focused element has no name). Prefer `has_focus`.
+    pub focused: Option<String>,
 }
 
 /// Tailwind's width breakpoints (min-width): `Sm` 640, `Md` 768, `Lg` 1024, `Xl` 1280.
@@ -54,6 +57,13 @@ pub enum Breakpoint {
 }
 
 impl ViewCx {
+    /// Whether the element named `name` (`.name(..)` / `.focus_name(..)`) has keyboard focus
+    /// now. The view is rebuilt when focus moves, so it can style itself by this:
+    /// `if cx.has_focus("search") { .. }`.
+    pub fn has_focus(&self, name: &str) -> bool {
+        self.focused.as_deref() == Some(name)
+    }
+
     /// The breakpoint for the current `width`.
     pub fn breakpoint(&self) -> Breakpoint {
         match self.width {

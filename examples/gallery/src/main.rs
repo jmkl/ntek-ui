@@ -235,7 +235,7 @@ struct Gallery {
     grid_page: usize,
     close_hides: bool,
     /// Ranges page: one value per slider
-    ranges: [RangeValue; 7],
+    ranges: [RangeValue; 8],
     /// how many times a range slider reported a finished interaction (pointer released, key step)
     range_commits: u32,
     colors: [Color; 3],
@@ -393,6 +393,7 @@ impl Gallery {
                 RangeValue::pair(30.0, 60.0),
                 RangeValue::single(0.5),
                 RangeValue::pair(12.0, 58.0),
+                RangeValue::pair(1540.0, 2790.0),
             ],
             size_text: TextField::new("Hello"),
             items: vec![1, 2, 3],
@@ -2628,7 +2629,7 @@ impl Gallery {
             ))
             .child(section(
                 "Range with pips",
-                "Two handles, a filled bar between them, labeled pips every 25, bubbles always on.",
+                "Two handles, a filled bar between them, arrows with their values every 25, bubbles always on.",
                 div()
                     .flex_col()
                     .gap(2.0)
@@ -2645,7 +2646,7 @@ impl Gallery {
             ))
             .child(section(
                 "Three handles, pushy",
-                "A handle that meets its neighbour shoves it. No fill; ticks every 10, labels at the ends.",
+                "A handle that meets its neighbour shoves it. No fill; an arrow every 10 (click one: the nearest handle goes there).",
                 div()
                     .flex_col()
                     .gap(2.0)
@@ -2656,7 +2657,13 @@ impl Gallery {
                             .pushy(true)
                             .pips(Pips::Steps)
                             .pip_step(10.0)
-                            .color(rgb(0xf43f5e)),
+                            .color(rgb(0xf43f5e))
+                            .segment_colors(vec![
+                                rgb(0x22c55e),
+                                rgb(0x84cc16),
+                                rgb(0xf59e0b),
+                                rgb(0xef4444),
+                            ]),
                     )
                     .child(show(&r[2])),
             ))
@@ -2682,8 +2689,23 @@ impl Gallery {
                     ),
             ))
             .child(section(
+                "A big range with a few stops",
+                "0 to 4096 in steps of 5, with arrows only at the stops [0, 1872, 2497, 4096]: a click on an arrow moves the nearest handle there, Shift+drag pulls onto a stop, hover shows the value. No mark per step, so it stays cheap.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        range_slider(&r[7], |v, c| Msg::Range(7, v, c))
+                            .range(0.0, 4096.0)
+                            .step(5.0)
+                            .stops(vec![0.0, 1872.0, 2497.0, 4096.0])
+                            .pips(Pips::Stops),
+                    )
+                    .child(show(&r[7])),
+            ))
+            .child(section(
                 "Stops and track colors",
-                ".stops([0, 12, 30, 58, 100]): handles snap to those values only (arrow keys step between them). left_color / center_color / right_color paint the three parts of the bar.",
+                ".stops([0, 12, 30, 58, 100]): drag freely, hold Shift to be pulled onto stops (arrow keys step between them). left_color / center_color / right_color paint the three parts of the bar.",
                 div()
                     .flex_col()
                     .gap(2.0)

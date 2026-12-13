@@ -32,18 +32,32 @@ range_slider(&self.range, |v, commit| Msg::Range(v, commit))   // RangeValue: on
 
 Rail and reset: `.track_height(2.0)` / `.track_radius(0.5)` change the rail's thickness and corners (4 px units, default the theme's rail and fully round). `.default(50.0)` makes a double click reset the nearest handle to that value; `.defaults([20.0, 80.0])` gives each handle its own. The held handle now grows around the rail's centre line.
 
-`.stops([..])` together with `.step(..)` gives the **union**: the handle moves in steps and also
-snaps to every stop. With stops `[0, 10, 14, 29, 40]` and step 5 you can pick 0, 5, 10, 14, 15,
-20, 25, 29, 30, 35 and 40; the arrow keys walk the same list. Without `.step(..)` only the
-stops can be picked.
+`.stops([..])` are landing places: **Shift+drag pulls the handle onto one within 10 px**, the arrow keys walk the
+stops (and the step grid too, when `.step(..)` is set: with stops `[0, 10, 14, 29, 40]` and step 5
+they visit 0, 5, 10, 14, 15, 20, 25, 29, 30, 35, 40). A plain drag only keeps the step's resolution.
 
-`Pips::Stops` marks and labels only the `.stops([..])` values (nothing for the step grid between them), so `.stops([0.0, 14.0, 29.0, 40.0]).step(5.0).pips(Pips::Stops)` shows four marks while 5-steps stay pickable.
+### Pips: arrows, not ticks
 
-`Pips::StopLabels` keeps a tick at every step but writes a label only at the declared stops: `.stops([0.0, 14.0, 29.0, 40.0]).step(5.0).pips(Pips::StopLabels)` has ticks at 0, 5, 10, 14, 15, … and numbers under 0, 14, 29 and 40.
+Marks under the rail are small **arrows**. They are never drawn per step, so `0..4096` with `.step(5.0)` costs the same as `0..100`.
 
-The handle that is being dragged grows a little and every handle, the bar and the value follow the pointer with a soft spring (as in svelte-range-slider-pips); see `Easing::spring` to tune the feel.
+* `Pips::Ends`: an arrow at each end. `Pips::Steps`: one every `.pip_step(..)`. `Pips::Stops`: one at each `.stops([..])` value.
+* `Pips::Labeled`: like `Steps`, with the value written under each arrow. Use it only when there are few marks, or the numbers run into each other.
+* Hovering an arrow shows its value. **Clicking an arrow moves the nearest handle to it** (one finished change: `commit` is `true`).
+
+```rust
+range_slider(&self.r, |v, c| Msg::R(v, c))
+    .range(0.0, 4096.0).step(5.0)
+    .stops([0.0, 1872.0, 2497.0, 4096.0])   // arrows only here; every multiple of 5 stays pickable
+    .pips(Pips::Stops)
+```
+
+Dragging is **free**: the handle follows the pointer at the `.step(..)` resolution and ignores the stops. **Hold Shift while dragging to be pulled onto stops**: a stop within 10 px of the pointer captures the handle, otherwise it stays free. Pressing or releasing Shift in the middle of a drag takes effect at once, without moving the mouse. (Without stops, Shift changes nothing.) Arrow keys step from stop to stop, and a click on a pip arrow jumps the nearest handle onto its stop.
+
+**Keyboard:** pressing the rail (or a handle) focuses the handle that was taken, so Left/Right/Up/Down, PageUp/PageDown, Home and End work right after a click, as on `slider`. Tab also walks the handles.
+
+Handles snap in O(log n) in the number of stops, whatever the range. The handle that is held grows (a paint-only scale, no layout), and the bar follows the pointer without easing: dragging never lags behind the hand.
 
 ![range slider](../img/widgets/dark/range-slider.png)
 
-Other settings: `.fill(RangeFill)`, `.pip_step(..)`, `.track_colors(left, center, right)` (or one segment at a time with `.left_color(c)`, `.center_color(c)`, `.right_color(c)`), `.handle_color(..)`,
+Other settings: `.fill(RangeFill)`, `.pip_step(..)`, `.track_colors(left, center, right)` (or one segment at a time with `.left_color(c)`, `.center_color(c)`, `.right_color(c)`), `.segment_colors(vec![..])` (one color per segment, left to right: `n + 1` for `n` handles; wins over the three above), `.handle_color(..)`,
 `.color(..)`, `.disabled(bool)`, `.sized(..)`.

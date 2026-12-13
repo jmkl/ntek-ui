@@ -355,8 +355,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
                     .basis(0.0)
                     .h(th.unwrap_or(sp.rail))
                     .rounded(tr.unwrap_or(9999.0))
-                    .bg(tone)
-                    .layout_transition(70.0),
+                    .bg(tone),
             )
             .child(
                 div()
@@ -378,8 +377,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
                             s
                         }
                     })
-                    .transition(150.0)
-                    .layout_transition(70.0),
+                    .transition(150.0),
             )
             .child(
                 div()
@@ -392,8 +390,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
                         crate::hyper::track_off()
                     } else {
                         t::surface_hi()
-                    })
-                    .layout_transition(70.0),
+                    }),
             )
             .on_pointer_down(move |e| match dflt {
                 Some(d) if e.click_count >= 2 => Some(fd(snap(d), false)),

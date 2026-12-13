@@ -110,6 +110,8 @@ pub(crate) struct Bind<M> {
     pub typing: bool,
     /// fires again while the key is held
     pub repeat: bool,
+    /// still fires while a modal overlay (a dialog) is open
+    pub global: bool,
 }
 
 /// Key combinations and what they do. Return one from `App::keys`; it is asked on every key
@@ -140,6 +142,7 @@ impl<M> Keymap<M> {
             action,
             typing,
             repeat,
+            global: false,
         });
         self
     }
@@ -166,6 +169,16 @@ impl<M> Keymap<M> {
     /// `bind_typing` + `bind_repeat`.
     pub fn bind_typing_repeat(self, spec: &str, action: Action<M>) -> Self {
         self.push(spec, action, true, true)
+    }
+
+    /// Make the bind added last fire even while a modal overlay (a dialog) is open. Without it
+    /// the keymap is silent behind a dialog (quit, help, ... can opt in):
+    /// `.bind("ctrl+q", Action::msg(Msg::Quit)).global()`.
+    pub fn global(mut self) -> Self {
+        if let Some(b) = self.binds.last_mut() {
+            b.global = true;
+        }
+        self
     }
 
     /// Add the binds of another keymap after these.
