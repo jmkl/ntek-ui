@@ -17,12 +17,59 @@ pixels; the renderer applies the monitor's scale.
 ```rust
 div().size_full().flex_col()                 // fill the parent, stack children
     .child(header)
-    .child(div().flex_1().min_h(0.0).overflow_y_scroll().child(body))   // body scrolls
+    .child(div().flex_1().overflow_y_scroll().child(body))   // body scrolls
 ```
 
-`flex_1()` makes a child take the remaining space of its parent; `h_full()` sets 100 % of the
-parent's height. On a child that also shares a column, prefer `flex_1()` plus `min_h(0.0)`:
-`h_full()` plus siblings overflows the parent.
+`flex_1()` makes a child take the remaining space of its parent **and lets it shrink below its
+content** (it sets `min_w` / `min_h` to 0, which CSS does not). `h_full()` sets 100 % of the parent's
+height; with siblings it overflows the parent, so prefer `flex_1()` there.
+
+**A list that runs off the window?** Every ancestor between the scroll box and the window must have a
+bounded height: `size_full()` / `h_full()` or `flex_1()`. One plain `flex_col()` wrapper in the chain
+takes its content's height and breaks it. Elements that are not `flex_1()` keep CSS's rule (they do
+not shrink below their content), because shrinking everything by default would squash buttons and
+text rows instead of letting them overflow.
+
+### A list that must not squeeze an image
+
+An element's size is decided in this order: its basis (`flex_1()` = 0, otherwise its own size), then
+free space is shared out by `flex_grow`, and only elements that may shrink (`flex_1()`, `shrink()`)
+give space back. A big list with `flex_grow(1.0)` keeps its full content height as its basis, so a
+`flex_1()` sibling is left with nothing. Give the list `flex_1()` and the thing that must keep its
+place a size of its own:
+
+```rust
+div().flex_col().size_full()
+    .child(header)
+    .child(div().flex_1().overflow_y_scroll().child(list))      // takes what is left
+    .child(
+        gui::ui::image(img)
+            .w_frac(0.8)
+            .keep_aspect()          // height follows the width, from the image's own proportions
+            .no_shrink()            // never squeezed by the list
+            .image_fit(ImageFit::Contain),
+    )
+```
+
+`aspect_ratio(16.0 / 9.0)` does the same for any element (`w_auto()` / `h_auto()` free the side that
+should follow); `no_shrink()` protects an element from a sibling's `flex_1()`.
+
+## Long text: wrap, clamp, truncate
+
+Text wraps at words to the width its parent gives it. To keep it short:
+
+```rust
+text(msg).truncate()          // one line, ends in "…" when it does not fit
+text(msg).line_clamp(3)       // at most 3 lines, the last one ends in "…" when text was cut
+label(msg).line_clamp(2)      // widgets take them too
+text(msg).nowrap()            // no wrapping, no cut: overflows (clip it with overflow_hidden)
+```
+
+Both cut to the **width the layout gives the text**, so the parent must limit it: a column or row with a
+definite width, `w_full()` / `flex_1()` inside a bounded parent. In a row next to an icon button,
+`div().flex_1().child(text(msg).truncate())` leaves the button its room. `truncate()` cuts between
+characters; `line_clamp` keeps words together and cuts the last kept line. Text that fits is untouched,
+and the element is only as tall as the lines it keeps. Use `.tooltip(full_text)` to show the rest.
 
 ## Where is that element?
 

@@ -7,7 +7,7 @@ pub use gui_core::font;
 pub use gui_core::fx;
 pub use gui_core::{
     CursorIcon, Hotkey, Icon, TrayEvent, TrayIcon, TrayItem, TraySpec, WebEvent, WebOptions,
-    icon_named, icon_svg, json_string, register_icon, tray, web,
+    icon_named, icon_svg, json_string, modifiers, register_icon, tray, web,
 };
 pub use gui_core::{GlassLook, GlassParams, GlassShadow, GlassVariant, LensLook};
 pub use gui_core::{Proxy, proxy};
@@ -28,17 +28,18 @@ pub mod prelude {
     pub use gui_core::font;
     pub use gui_core::{
         Backdrop, Color, Corners, Key, KeyEvent, Modifiers, MouseButton, PointerEvent, TrayEvent,
-        TrayIcon, TrayItem, TraySpec, WebEvent, json_string, rgb, web, window,
+        TrayIcon, TrayItem, TraySpec, WebEvent, bring_to_front, json_string, rgb, web, window,
     };
     pub use gui_platform::{WindowOptions, run, run_with};
     pub use gui_style::{
-        Animation, Easing, Edges, ExitSpace, Glass, Keyframe, Repeat, StyleRefinement, Styled,
+        Animation, Easing, Edges, ExitSpace, Glass, Keyframe, Repeat, StateStyle, StyleRefinement, Styled,
         Visibility, equal,
     };
     pub use gui_ui::{
         Action, App, Breakpoint, Element, Keymap, Nav, Toast, ViewCx, div, icon, image, text,
-        toast, virtual_grid, virtual_list,
+        toast, virtual_grid, virtual_list, virtual_list_heights,
     };
+    pub use gui_ui::{scroll_delta, scroll_direction};
     pub use gui_ui::{Overlay, Placement, Widget, WidgetCx, component};
     pub use gui_widgets::{
         Built, Date, RangeValue, Size, SizedExt, Tone, Variant, WidgetExt, accordion, action_sheet,

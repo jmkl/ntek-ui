@@ -7,6 +7,24 @@ anything:
 div().p(4.0).rounded(2.0).bg(t::surface()).border(1.0).border_color(t::border())
 ```
 
+## Decide as you build: `style` and `when`
+
+```rust
+// one closure, any number of properties, free to branch
+div().style(|s| match self.status {
+    1 => s.bg(t::accent()).text_color(t::text()).rounded(2.0),
+    2 => s.bg(t::error()),
+    _ => s,                                   // nothing for the other cases
+})
+
+// only when a condition holds; the closure gets the element, so children work too
+div().when(self.selected, |d| d.bg(t::accent()).child(icon(CHECK)))
+```
+
+Methods are by value, so the closure returns the style it was given, changed. The result is laid
+over the element's own style; later calls win, and `hover(..)` and friends work inside. `apply(&class)`
+does the same with a prepared `StyleRefinement` you keep and reuse.
+
 ## States
 
 ```rust
@@ -20,6 +38,15 @@ div()
 
 ## Styling from the other side
 
+* **State layers are paint-only.** The closure gets a `StateStyle`: `bg`, `gradient*`, `border`,
+  `border_color`, `rounded*`, `shadow*`, `opacity`, `text_color`, `cursor`, `transition`, `ease`,
+  `scale`, `rotate`, `glass*`, `density`. There is no `w`, `p`, `gap`, `text_size`, `truncate`,
+  `line_clamp`... on it, so `.hover(|s| s.w(10.0))` does not compile. Layout is computed once
+  from the base style and does not rerun when the pointer moves, so such a field could never take
+  effect. For a size or clamp that depends on hover, keep the state in your model
+  (`on_mouse_enter` / `on_mouse_leave`) and build a different element with `.when(cond, |e| ..)`.
+  This applies to `hover`, `active`, `focus`, `focus_inside`, `group_hover`, `group_active`,
+  `when_disabled` and the `*_of` forms.
 * `.group_hover(|s| ..)` applies while the pointer is over **this element or any ancestor**:
   a hovered card shows its buttons. Pair it with a base `.opacity(0.0)` and `.transition(..)`.
 * `.hover_of("card", |s| ..)`, `.active_of(..)` and `.focus_of(..)` are set on a *child* and
@@ -104,4 +131,4 @@ that switching themes recolors everything.
 
 ## Debugging layout
 
-Run with `GUI_DEBUG_BOXES=1` and hover an element: it is outlined and tagged with its size (`W x H`, logical px). Only the deepest element under the pointer is drawn, including plain text and divs with no handlers.
+Run with `GUI_DEBUG_BOXES=1` (or call `gui::window().set_debug_boxes(true)` / `.toggle_debug_boxes()` at run time, e.g. from a hotkey) and hover an element: it is outlined and tagged with its size (`W x H`, logical px). Only the deepest element under the pointer is drawn, including plain text and divs with no handlers.

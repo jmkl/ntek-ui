@@ -34,6 +34,9 @@ struct State {
     /// the hex input and the color it last showed / produced
     hex: TextField,
     hex_color: Option<Color>,
+    /// the square's saturation / value with the color they made: black and grays lose them in
+    /// RGB, so the marker would jump to the left edge
+    sv: Option<(f32, f32, Color)>,
 }
 
 thread_local! {
@@ -193,7 +196,10 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
         });
         let (sel, hue) = (st.sel, st.hue);
         let cur = colors[sel];
-        let (_, sat, val) = rgb_to_hsv(cur);
+        let (_, sat, val) = match st.sv {
+            Some((s, v, c)) if same(c, cur) => (0.0, s, v),
+            _ => rgb_to_hsv(cur),
+        };
         let sq_h = (w * 0.72).round();
 
         // sets the selected color and hands the new list to the app
@@ -229,9 +235,10 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
             .border_color(Color::WHITE)
             .bg(cur)
             .shadow(0.0, 1.0, 4.0, Color::BLACK.with_alpha(0.5));
-        let mut square = div()
-            .w_px(w)
-            .h_px(sq_h)
+        // the marker sits outside the clipped gradient, so it stays a full circle at the corners
+        let clipped = div()
+            .absolute()
+            .inset(0.0)
             .rounded(3.0)
             .overflow_hidden()
             // white to the pure hue, then transparent to black on top: two layers, not three,
@@ -243,15 +250,17 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
                     .inset(0.0)
                     .rounded(3.0)
                     .gradient_y(Color::BLACK.with_alpha(0.0), Color::BLACK),
-            )
-            .child(marker);
+            );
+        let mut square = div().w_px(w).h_px(sq_h).child(clipped).child(marker);
         if !disabled {
             let sq = {
                 let put = put.clone();
                 move |e: &PointerEvent| {
                     let s = (e.local.x / e.size.0.max(1.0)).clamp(0.0, 1.0);
                     let v = 1.0 - (e.local.y / e.size.1.max(1.0)).clamp(0.0, 1.0);
-                    put(hsv_to_rgb(with_state(key, |s| s.hue), s, v), false)
+                    let c = hsv_to_rgb(with_state(key, |st| st.hue), s, v);
+                    with_state(key, |st| st.sv = Some((s, v, c)));
+                    put(c, false)
                 }
             };
             let (d, m, u) = (sq.clone(), sq, put.clone());

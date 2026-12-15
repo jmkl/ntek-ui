@@ -38,5 +38,51 @@ virtual_list(self.items.len(), 28.0, {
 
 - `build` runs outside `view`: cache what is expensive (decoded images) in your state.
 - `cell_gap(x, y)`, `cell_stretch(true)` (grid rows fill the width) and `overscan(rows)` tune the layout.
-- Rows have a fixed height; overlays inside rows are not supported.
+- Rows have one height by default; for rows of different heights use
+  `virtual_list_heights(count, |i| height_px(i), build)` (see below).
 - Keep the cursor in your model: the list reports `on_cell_active(i)` and you pass it back with `active_cell(i)`.
+
+### Rows of different heights
+
+```rust
+virtual_list_heights(self.msgs.len(), {
+    let h = self.heights.clone();              // Rc<Vec<f32>>, measured or estimated by you
+    move |i| h[i]
+}, move |i| message_row(i))
+```
+
+`height_of(i)` is asked for every row on each rebuild of the view, so keep it a lookup. The total
+height, the scrollbar, PageUp/PageDown and `reveal` of the cursor row all follow the real heights;
+rows are found by binary search, so scrolling costs the same as with a fixed height. Lists only: a
+grid has one cell size. Values below 1 px count as 1; a NaN falls back to the default height.
+
+### Keyboard
+
+- Arrows, PageUp/PageDown, Home/End move the cursor and Enter activates it (as above).
+- **The cursor follows the focus**: when a focusable cell (a button or input inside a row) gets the
+  focus by Tab or a click, `on_cell_active(i)` reports its row, so the highlight and the arrow keys
+  carry on from there.
+- A focused cell keeps the focus across rebuilds while it is built; scrolled far away it is dropped
+  and the focus is lost.
+
+### Overlays inside cells
+
+A cell can open `Overlay`s (menus, popovers, tooltips, dialogs) like any element. They live while
+the cell is built: scroll the cell out of the built range and its overlay disappears; scroll it back
+and (if your state still says it is open) it reappears. Keep "which row's menu is open" in your model.
+
+### Scroll direction for enter animations
+
+Inside the cell builder, `scroll_direction()` is `1.0` when the list last scrolled down, `-1.0` when up
+(`0.0` before it ever scrolled), and `scroll_delta()` is how many px it moved since the previous frame.
+So new rows can slide in from the side they come from:
+
+```rust
+virtual_list(n, 28.0, |i| {
+    let from = 12.0 * gui::scroll_direction();   // rows enter from below when scrolling down
+    row(i).enter(Animation::slide_in(0.0, from, 180.0))
+})
+```
+
+The direction is kept after the list stops, so a cell built later (a keyboard jump, a rebuild) still gets
+the last direction. `scroll_delta()` is 0 when the cells are built for another reason than scrolling.

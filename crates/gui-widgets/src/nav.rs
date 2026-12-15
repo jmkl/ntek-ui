@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gui_core::Color;
-use gui_style::{Animation, ExitSpace, Styled};
+use gui_style::{Animation, ExitSpace, SCALE, Styled};
 use gui_ui::{Element, Widget, WidgetCx, div, text};
 
 use crate::built::{Built, WidgetExt};
@@ -18,6 +18,8 @@ pub struct Tabs<M> {
     pub(crate) labels: Vec<String>,
     pub(crate) selected: usize,
     pub(crate) on_select: Rc<dyn Fn(usize) -> M>,
+    /// names the bar and its tabs for measuring (`uid`, `uid.i`): the call site
+    pub(crate) uid: String,
 }
 
 impl<M: 'static> Widget<M> for Tabs<M> {
@@ -39,9 +41,38 @@ impl<M: 'static> Widget<M> for Tabs<M> {
             bar
         };
         let (selected, on_select) = (self.selected, self.on_select);
+        // glass: one lens slides under the selected tab. It is placed from the rects the last
+        // frame measured; until they exist (the first frame) the tab draws its own lens.
+        let uid = self.uid;
+        let slide = glass
+            .as_ref()
+            .and_then(|g| {
+                let b = gui_ui::rect_of(&uid)?;
+                let t = gui_ui::rect_of(&format!("{uid}.{selected}"))?;
+                Some((g.dark, t.x - b.x, t.y - b.y, t.w, t.h))
+            });
+        let pill = slide.map(|(dark, x, y, w, h)| {
+            div()
+                .id(10_000)
+                .absolute()
+                .left(x / SCALE)
+                .top(y / SCALE)
+                .w_px(w)
+                .h_px(h)
+                .rounded(if hyper { 9999.0 } else { t::radius_field() })
+                .glass_with(gui_style::Glass::lens().dark(dark))
+                .layout_transition(220.0)
+        });
+        let slid = pill.is_some();
+        let bar = bar.name(uid.clone());
+        let bar = match pill {
+            Some(p) => bar.child(p),
+            None => bar,
+        };
         bar.children(self.labels.into_iter().enumerate().map(|(i, l)| {
             let f = on_select.clone();
             let sel = i == selected;
+            let tab_name = format!("{uid}.{i}");
             let tab = div()
                 .id(i)
                 .h(sp.row_h)
@@ -55,10 +86,11 @@ impl<M: 'static> Widget<M> for Tabs<M> {
                     Color::TRANSPARENT
                 });
             let tab = match (&glass, sel) {
-                (Some(g), true) => tab.glass_with(gui_style::Glass::lens().dark(g.dark)),
+                (Some(g), true) if !slid => tab.glass_with(gui_style::Glass::lens().dark(g.dark)),
                 _ => tab,
             };
-            tab.hover(|s| s.bg(t::surface()))
+            tab.name(tab_name)
+                .hover(|s| s.bg(t::surface()))
                 .focus(|s| s.border(2.0).border_color(t::focus()))
                 .transition(120.0)
                 .child(text(l).text_size(size).nowrap().text_color_themed(
@@ -81,6 +113,10 @@ pub fn tabs<M: 'static>(
         labels: labels.into_iter().map(Into::into).collect(),
         selected,
         on_select: Rc::new(on_select),
+        uid: {
+            let l = std::panic::Location::caller();
+            format!("tabs@{}:{}:{}", l.file(), l.line(), l.column())
+        },
     }
     .build()
 }

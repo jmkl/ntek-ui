@@ -21,6 +21,14 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
         self
     }
 
+    /// Size the image by its own proportions: the height follows the width (a fixed `w(..)`,
+    /// `w_frac(..)` or a stretch) so it never needs a hand-computed height:
+    /// `image(img).w_frac(0.8).keep_aspect()`.
+    pub fn keep_aspect(mut self) -> Self  {
+        self.shell = self.shell.keep_aspect();
+        self
+    }
+
     /// Color of an `icon` (default: the text color it inherits).
     pub fn icon_color(mut self, c: Color) -> Self  {
         self.shell = self.shell.icon_color(c);
@@ -241,25 +249,25 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// div().name("card").transition(140.0)
     ///     .child(icon_button(..).hover_of("card", |s| s.bg(t::accent().with_alpha(0.2))))
     /// ```
-    pub fn style_of(mut self, target: impl Into<String>, on: Trigger, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self  {
+    pub fn style_of(mut self, target: impl Into<String>, on: Trigger, f: impl FnOnce(StateStyle) -> StateStyle) -> Self  {
         self.shell = self.shell.style_of(target, on, f);
         self
     }
 
     /// `style_of(target, Trigger::Hover, f)`: while the pointer is over this element.
-    pub fn hover_of(mut self, target: impl Into<String>, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self  {
+    pub fn hover_of(mut self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle) -> Self  {
         self.shell = self.shell.hover_of(target, f);
         self
     }
 
     /// `style_of(target, Trigger::Active, f)`: while this element is pressed.
-    pub fn active_of(mut self, target: impl Into<String>, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self  {
+    pub fn active_of(mut self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle) -> Self  {
         self.shell = self.shell.active_of(target, f);
         self
     }
 
     /// `style_of(target, Trigger::Focus, f)`: while this element has keyboard focus.
-    pub fn focus_of(mut self, target: impl Into<String>, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self  {
+    pub fn focus_of(mut self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle) -> Self  {
         self.shell = self.shell.focus_of(target, f);
         self
     }
@@ -308,6 +316,10 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// `duration_ms` it plays once, from when the element first appears. `.effect("ripple")`
     /// or `.effect(Effect::new("ripple").param(0, 0.8))`. A name that is not registered, or a shader
     /// that failed to compile, draws nothing extra.
+    ///
+    /// An element has **one** effect: calling `effect`, `effect_on_click` or `effect_on_change`
+    /// again replaces the earlier one (and its trigger). To run two, put the second on a wrapper
+    /// or on a child that fills the box.
     pub fn effect(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self  {
         self.shell = self.shell.effect(effect);
         self
@@ -318,6 +330,17 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Reduce Motion.
     pub fn effect_on_click(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self  {
         self.shell = self.shell.effect_on_click(effect);
+        self
+    }
+
+    /// Play a shader effect (`gui::fx`) over this element's box **each time `value` changes**
+    /// between two views: `.effect_on_change(self.tab, Effect::new("slot").duration_ms(900.0))`.
+    /// Nothing plays when the element first appears (an initial tab does not spin), and the
+    /// element keeps its identity, so scroll position, focus and hover inside it survive. The
+    /// effect plays for its `duration_ms` (300 ms when it has none) and is skipped under Reduce
+    /// Motion. `value` is anything `Hash`: an index, an enum, a string, a tuple.
+    pub fn effect_on_change(mut self, value: impl std::hash::Hash, effect: impl Into<gui_core::fx::Effect>) -> Self  {
+        self.shell = self.shell.effect_on_change(value, effect);
         self
     }
 
@@ -380,6 +403,14 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Emit whatever `f` returns when clicked. No `Clone` needed on the message.
     pub fn on_click_with(mut self, f: impl Fn() -> M + 'static) -> Self  {
         self.shell = self.shell.on_click_with(f);
+        self
+    }
+
+    /// Like `on_click_with`, told which modifier keys were held at the click:
+    /// `.on_click_mods(|m| if m.ctrl { Msg::OpenInNewTab } else { Msg::Open })`. Anywhere else,
+    /// `gui::modifiers()` answers the same question.
+    pub fn on_click_mods(mut self, f: impl Fn(gui_core::Modifiers) -> M + 'static) -> Self  {
+        self.shell = self.shell.on_click_mods(f);
         self
     }
 

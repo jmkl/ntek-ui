@@ -392,6 +392,8 @@ pub struct StyleRefinement {
     pub flex_grow: Option<f32>,
     /// Share of the overflow this element gives up when the line is too short.
     pub flex_shrink: Option<f32>,
+    /// width / height; with one side fixed (or a fraction of the parent) the other follows
+    pub aspect_ratio: Option<f32>,
     /// initial main size before grow/shrink (`0` + grow 1 = "share the free space")
     pub basis: Option<Length>,
     /// Children wrap onto further lines when they do not fit.
@@ -457,6 +459,8 @@ pub struct StyleRefinement {
     pub font_italic: Option<bool>,
     /// Text stays on one line (buttons, badges, tabs) instead of wrapping at the box width.
     pub nowrap: Option<bool>,
+    /// text: at most this many lines, the last one ends in "…" when text was cut
+    pub line_clamp: Option<u32>,
     /// Mouse cursor over this element (inherited by descendants without their own).
     pub cursor: Option<gui_core::CursorIcon>,
     /// Paint-only properties (colors, radius, border) tween over this many ms when the
@@ -518,13 +522,164 @@ macro_rules! merge {
     };
 }
 
+/// What a state layer (`hover`, `active`, `focus`, `focus_inside`, `group_hover`, `group_active`,
+/// `when_disabled`) may change: **paint only**.
+///
+/// Layout is computed once from the base style and does not rerun when the pointer moves, so a
+/// size, padding, gap, font size, wrap or clamp set in a state layer could never take effect.
+/// Instead of ignoring it silently, this type has no such methods: `.hover(|s| s.w(10.0))` does
+/// not compile. For something that changes layout, keep the state in your model and build a
+/// different element (`.when(cond, |e| ..)`).
+///
+/// ```compile_fail
+/// use gui_style::{StateStyle, Styled as _, StyleRefinement};
+/// let _ = StyleRefinement::default().hover(|s: StateStyle| s.w(10.0));
+/// ```
+///
+/// Available: `bg`, `gradient*`, `border`, `border_color`, `rounded*`, `shadow*`, `opacity`,
+/// `text_color`, `cursor`, `transition`, `ease`, `scale`, `rotate`, `glass*`, `density`.
+#[derive(Clone, Debug, Default)]
+pub struct StateStyle(StyleRefinement);
+
+impl StateStyle {
+    /// The layer as a plain style (for code that stores it).
+    pub fn into_inner(self) -> StyleRefinement {
+        self.0
+    }
+    /// Background fill.
+    pub fn bg(mut self, c: Color) -> Self {
+        self.0 = self.0.bg(c);
+        self
+    }
+    /// Border thickness in raw px (drawn inside the box, it does not move anything).
+    pub fn border(mut self, px: f32) -> Self {
+        self.0 = self.0.border(px);
+        self
+    }
+    /// Border color.
+    pub fn border_color(mut self, c: Color) -> Self {
+        self.0 = self.0.border_color(c);
+        self
+    }
+    /// Fully round corners.
+    pub fn rounded_full(mut self) -> Self {
+        self.0 = self.0.rounded_full();
+        self
+    }
+    /// Corner radius.
+    pub fn rounded(mut self, r: impl Into<Corners>) -> Self {
+        self.0 = self.0.rounded(r);
+        self
+    }
+    /// Drop shadow.
+    pub fn shadow(mut self, dx: f32, dy: f32, blur: f32, color: Color) -> Self {
+        self.0 = self.0.shadow(dx, dy, blur, color);
+        self
+    }
+    /// Shadow spread.
+    pub fn shadow_spread(mut self, spread: f32) -> Self {
+        self.0 = self.0.shadow_spread(spread);
+        self
+    }
+    /// Small shadow.
+    pub fn shadow_sm(mut self) -> Self {
+        self.0 = self.0.shadow_sm();
+        self
+    }
+    /// Medium shadow.
+    pub fn shadow_md(mut self) -> Self {
+        self.0 = self.0.shadow_md();
+        self
+    }
+    /// Large shadow.
+    pub fn shadow_lg(mut self) -> Self {
+        self.0 = self.0.shadow_lg();
+        self
+    }
+    /// No shadow.
+    pub fn shadow_none(mut self) -> Self {
+        self.0 = self.0.shadow_none();
+        self
+    }
+    /// Linear gradient at an angle.
+    pub fn gradient(mut self, from: Color, to: Color, angle_deg: f32) -> Self {
+        self.0 = self.0.gradient(from, to, angle_deg);
+        self
+    }
+    /// Top-to-bottom gradient.
+    pub fn gradient_y(mut self, top: Color, bottom: Color) -> Self {
+        self.0 = self.0.gradient_y(top, bottom);
+        self
+    }
+    /// Left-to-right gradient.
+    pub fn gradient_x(mut self, left: Color, right: Color) -> Self {
+        self.0 = self.0.gradient_x(left, right);
+        self
+    }
+    /// Opacity, 0..1.
+    pub fn opacity(mut self, o: f32) -> Self {
+        self.0 = self.0.opacity(o);
+        self
+    }
+    /// Text color.
+    pub fn text_color(mut self, c: Color) -> Self {
+        self.0 = self.0.text_color(c);
+        self
+    }
+    /// Text color, mixed with the theme text by `strength` (0..1).
+    pub fn text_color_themed(mut self, c: Color, strength: f32) -> Self {
+        self.0 = self.0.text_color_themed(c, strength);
+        self
+    }
+    /// Mouse cursor shape.
+    pub fn cursor(mut self, c: gui_core::CursorIcon) -> Self {
+        self.0 = self.0.cursor(c);
+        self
+    }
+    /// Animate the change over `ms`.
+    pub fn transition(mut self, ms: f32) -> Self {
+        self.0 = self.0.transition(ms);
+        self
+    }
+    /// Easing curve of the change.
+    pub fn ease(mut self, e: Easing) -> Self {
+        self.0 = self.0.ease(e);
+        self
+    }
+    /// Scale about the center.
+    pub fn scale(mut self, k: f32) -> Self {
+        self.0 = self.0.scale(k);
+        self
+    }
+    /// Rotate about the center, degrees.
+    pub fn rotate(mut self, deg: f32) -> Self {
+        self.0 = self.0.rotate(deg);
+        self
+    }
+    /// Draw the glass look.
+    pub fn glass(mut self) -> Self {
+        self.0 = self.0.glass();
+        self
+    }
+    /// Glass with explicit settings.
+    pub fn glass_with(mut self, g: Glass) -> Self {
+        self.0 = self.0.glass_with(g);
+        self
+    }
+    /// Density step.
+    pub fn density(mut self, step: i8) -> Self {
+        self.0 = self.0.density(step);
+        self
+    }
+}
+
 impl StyleRefinement {
     /// Overlay `o` on top of `self`.
     pub fn refine(&mut self, o: &StyleRefinement) {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
-               flex_shrink, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
+               flex_shrink, aspect_ratio, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, cursor, transition_ms, rotate, scale, layout_transition_ms, ease, glass, density);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, line_clamp, cursor, transition_ms, rotate, scale, layout_transition_ms, ease, glass, density);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -623,6 +778,23 @@ pub trait Styled: Sized {
     /// Access to the style being built; the one method an element implements.
     fn style_mut(&mut self) -> &mut StyleRefinement;
 
+    /// Style in one go, from a closure that may decide things as it builds:
+    /// `.style(|s| match status { 1 => s.bg(t::accent()).text_color(t::text()), _ => s })`.
+    /// The closure gets an empty style and returns it changed; it is laid over the element's own
+    /// (later calls win), so every `Styled` method works inside, `hover(..)` included.
+    fn style(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
+        let r = f(StyleRefinement::default());
+        self.style_mut().overlay(&r);
+        self
+    }
+
+    /// Change the element only when `cond` holds:
+    /// `div().when(selected, |d| d.bg(t::accent()).text_color(t::text()))`. Unlike `style`, the
+    /// closure gets the element itself, so it can add children or handlers too.
+    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if cond { f(self) } else { self }
+    }
+
     /// Lay a prepared style over this element's: reusable "classes" built with
     /// `StyleRefinement::default().p(2.0).rounded(1.0).hover(..)`. Later calls win.
     fn apply(mut self, style: &StyleRefinement) -> Self {
@@ -674,12 +846,16 @@ pub trait Styled: Sized {
     fn overflow_scroll(self) -> Self {
         self.overflow_x_scroll().overflow_y_scroll()
     }
-    /// CSS `flex: 1`: share the free space, may shrink below content size.
+    /// CSS `flex: 1`: share the free space, and may shrink below content size. Unlike CSS it also
+    /// sets `min_w` / `min_h` to 0 (unless you set them), so a `flex_1()` column holding a long
+    /// list fits its parent and a scroll box inside it scrolls, with no `min_h(0.0)` to remember.
     fn flex_1(mut self) -> Self {
         let s = self.style_mut();
         s.flex_grow = Some(1.0);
         s.flex_shrink = Some(1.0);
         s.basis = Some(Length::Px(0.0));
+        s.min_width.get_or_insert(Length::Px(0.0));
+        s.min_height.get_or_insert(Length::Px(0.0));
         self
     }
     /// Take free space in proportion 1 (`flex_grow(1.0)`), without changing shrink or basis.
@@ -695,6 +871,28 @@ pub trait Styled: Sized {
     /// Allow shrinking below the natural size when the line is too short.
     fn shrink(mut self) -> Self {
         self.style_mut().flex_shrink = Some(1.0);
+        self
+    }
+    /// Never shrink below the natural size, even when the line is too short (the default for
+    /// most elements; use it to protect something from a sibling's `flex_1()`).
+    fn no_shrink(mut self) -> Self {
+        self.style_mut().flex_shrink = Some(0.0);
+        self
+    }
+    /// Width follows the content / layout (undo a fixed width, e.g. the intrinsic size of an `image`).
+    fn w_auto(mut self) -> Self {
+        self.style_mut().width = Some(Length::Auto);
+        self
+    }
+    /// Height follows the content / layout (undo a fixed height, e.g. the intrinsic size of an `image`).
+    fn h_auto(mut self) -> Self {
+        self.style_mut().height = Some(Length::Auto);
+        self
+    }
+    /// Keep `width / height = ratio` (`16.0 / 9.0`). Give one side a size (`w_frac(0.8)`, `w(40.0)`)
+    /// and leave the other `auto`: the height follows the width, whatever the window size.
+    fn aspect_ratio(mut self, ratio: f32) -> Self {
+        self.style_mut().aspect_ratio = Some(ratio);
         self
     }
     /// Initial main size (scale units). With `grow` + `flex_wrap` on the parent this gives
@@ -1096,16 +1294,16 @@ pub trait Styled: Sized {
 
     // ---- state variants ----
     /// `.hover(|s| s.bg(rgb(0x475569)))`
-    fn hover(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        let r = f(StyleRefinement::default());
+    fn hover(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
+        let r = f(StateStyle::default()).0;
         self.style_mut().hover = Some(Box::new(r));
         self
     }
 
     /// While this element, or an ancestor, is the one being pressed (or dragged): a slider's
     /// knob turns to glass while the slider is held: `.group_active(|s| s.scale(1.1))`.
-    fn group_active(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        let r = f(StyleRefinement::default());
+    fn group_active(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
+        let r = f(StateStyle::default()).0;
         self.style_mut().group_active = Some(Box::new(r));
         self
     }
@@ -1113,36 +1311,36 @@ pub trait Styled: Sized {
     /// While the pointer is over this element or any ancestor (a hovered card shows its
     /// buttons): `.group_hover(|s| s.opacity(1.0))`. Pointer only, keyboard focus never
     /// triggers it. Pair with a base `.opacity(0.0)` and `.transition(..)`.
-    fn group_hover(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        let r = f(StyleRefinement::default());
+    fn group_hover(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
+        let r = f(StateStyle::default()).0;
         self.style_mut().group_hover = Some(Box::new(r));
         self
     }
 
     /// While pressed: `.active(|s| s.bg(rgb(0x1e293b)))`
-    fn active(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        let r = f(StyleRefinement::default());
+    fn active(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
+        let r = f(StateStyle::default()).0;
         self.style_mut().active = Some(Box::new(r));
         self
     }
 
     /// While keyboard-focused: `.focus(|s| s.border(2.0).border_color(..))`
-    fn focus(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        let r = f(StyleRefinement::default());
+    fn focus(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
+        let r = f(StateStyle::default()).0;
         self.style_mut().focus = Some(Box::new(r));
         self
     }
 
     /// While the element is the keyboard-focused one or inside it (a text field's caret).
-    fn focus_inside(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        let r = f(StyleRefinement::default());
+    fn focus_inside(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
+        let r = f(StateStyle::default()).0;
         self.style_mut().focus_inside = Some(Box::new(r));
         self
     }
 
     /// While the element (or an ancestor) is disabled.
-    fn when_disabled(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        let r = f(StyleRefinement::default());
+    fn when_disabled(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
+        let r = f(StateStyle::default()).0;
         self.style_mut().disabled = Some(Box::new(r));
         self
     }
@@ -1150,6 +1348,23 @@ pub trait Styled: Sized {
     /// Keep text on a single line.
     fn nowrap(mut self) -> Self {
         self.style_mut().nowrap = Some(true);
+        self
+    }
+
+    /// Show at most `lines` lines of text; when more was cut, the last line ends in "…".
+    /// Needs a width to cut at (a definite width, or a parent that limits it). The text keeps
+    /// wrapping at words; combine with `nowrap()` to break only at `\n`.
+    fn line_clamp(mut self, lines: u32) -> Self {
+        self.style_mut().line_clamp = Some(lines.max(1));
+        self
+    }
+
+    /// One line, ending in "…" when it does not fit (no wrapping). The text shrinks to the room
+    /// its parent gives it, so put it in a row or column with a bounded width.
+    fn truncate(mut self) -> Self {
+        let s = self.style_mut();
+        s.nowrap = Some(true);
+        s.line_clamp = Some(1);
         self
     }
 

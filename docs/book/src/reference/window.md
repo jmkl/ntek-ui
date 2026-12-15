@@ -132,6 +132,38 @@ fn set_visible(&self, on: bool)
 
 Hide the window (it stays alive, e.g. behind a tray icon) or bring it back, restored and in front.
 
+### `bring_to_front`
+
+```rust
+fn bring_to_front(&self)
+```
+
+Bring the window to the front: restored if minimized, shown if hidden (a tray app), raised above the other windows and given the keyboard focus, even when the app is in the background (a global hotkey, a key remapper, IPC): the input queue is attached to the foreground thread for the moment of the switch. Windows can still refuse in rare cases (a fullscreen game, an elevated foreground window); the window is then raised and its taskbar button flashes. Does not change `set_topmost`.
+
+### `set_debug_boxes`
+
+```rust
+fn set_debug_boxes(&self, on: bool)
+```
+
+Turn the debug boxes on or off: the element under the pointer is outlined and tagged with its size (`W x H`, logical px). Same as starting with `GUI_DEBUG_BOXES=1`. Takes effect at the next repaint (moving the pointer is enough).
+
+### `debug_boxes`
+
+```rust
+fn debug_boxes(&self) -> bool
+```
+
+Whether the debug boxes are on.
+
+### `toggle_debug_boxes`
+
+```rust
+fn toggle_debug_boxes(&self) -> bool
+```
+
+Flip the debug boxes; returns the new state.
+
 ### `is_visible`
 
 ```rust

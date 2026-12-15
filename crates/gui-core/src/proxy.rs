@@ -51,7 +51,9 @@ impl<M> Clone for Proxy<M> {
 impl<M> Copy for Proxy<M> {}
 
 /// A proxy for the app's message type `M`. Make it before `run` or inside the app, hand
-/// clones to your threads.
+/// clones to your threads. It is only a handle: there is **one** queue per process, so every
+/// `proxy::<M>()`, made on any thread (or cloned or copied), delivers to the same app. Make one
+/// wherever you need it. `M` must be the app's own message type, or the message is not delivered.
 pub fn proxy<M: Send + 'static>() -> Proxy<M> {
     Proxy { _m: PhantomData }
 }

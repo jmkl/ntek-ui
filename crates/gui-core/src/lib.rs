@@ -34,7 +34,8 @@ pub use web::{
     web,
 };
 pub use window::{
-    Backdrop, Window, WindowControl, set_translucent, set_window_control, translucent, window,
+    Backdrop, Window, WindowControl, bring_to_front, debug_boxes, set_front_hook, set_translucent,
+    set_window_control, translucent, window,
 };
 
 /// A point in 2D space; logical px from the UI, device px as events leave a backend.
@@ -616,6 +617,21 @@ pub enum MouseButton {
     Right,
     /// wheel / middle button
     Middle,
+}
+
+thread_local! {
+    static MODS: std::cell::Cell<Modifiers> = const { std::cell::Cell::new(Modifiers { shift: false, ctrl: false, alt: false }) };
+}
+
+/// The modifier keys as of the latest mouse or key event: ask it anywhere (a click handler, `view`,
+/// `update`), like `event.ctrlKey` in a browser. `if gui::modifiers().ctrl { .. }`.
+pub fn modifiers() -> Modifiers {
+    MODS.with(|m| m.get())
+}
+
+/// Record the modifier state (the UI does this for every event that carries one).
+pub fn set_modifiers(m: Modifiers) {
+    MODS.with(|c| c.set(m));
 }
 
 /// Which modifier keys were held when an event happened.

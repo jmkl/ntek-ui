@@ -46,6 +46,19 @@ fn keys(&self) -> Keymap<Msg> {
   `nav(name, Nav::Down)` (move the cursor of a [virtual list](responsive.md#virtual-lists)) or `chain([..])`.
 - `Keymap::merge` combines keymaps, so a page can add its own bindings to the app's.
 
+### Is Ctrl (Shift, Alt) held?
+
+```rust
+button("Open", Msg::Open).on_click_mods(|m| if m.ctrl { Msg::OpenInNewTab } else { Msg::Open })
+
+// or anywhere (update, view, a handler), like event.ctrlKey in a browser:
+if gui::modifiers().shift { /* .. */ }
+```
+
+`gui::modifiers()` is the state as of the latest mouse or key event (so it is right inside any click or key
+handler, and follows a modifier pressed or released on its own). Pointer handlers also get it as
+`PointerEvent::mods`.
+
 ### Who gets the key
 
 Element `.hotkey("..")`s are tried in this order: the **top-most layer** (an open popup, menu or
@@ -59,6 +72,18 @@ A **modal** overlay (a dialog) shuts out everything below it: the page's element
 Keymap::new()
     .bind("ctrl+q", Action::msg(Msg::Quit)).global()   // fires even behind a dialog
 ```
+
+**A keymap bind that "doesn't fire" inside a dialog** (with a text area in it, say) is usually this:
+the dialog is modal. For `Esc` you often need nothing: `Overlay::on_dismiss(msg)` already closes the
+top dialog on Esc, also while a text field has the focus. To run your own action there instead,
+add `.global()` after the bind:
+
+```rust
+Keymap::new()
+    .bind_typing("esc", Action::chain([Action::Blur, Action::msg(Msg::EscapeKey)])).global()
+```
+
+(`bind_typing` lets it fire while a field has focus; `.global()` lets it fire behind a modal.)
 
 ### Asking for focus
 

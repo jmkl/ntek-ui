@@ -58,7 +58,15 @@ An element made when the tree is built, with the inherited values (`WidgetCx`) k
 fn virtual_list<M>( count: usize, item_h: f32, build: impl Fn(usize) -> Element<M> + 'static, ) -> Element<M>
 ```
 
-A scrolling list of `count` equally tall rows (`item_h` logical px) of which only the visible ones exist: `build(i)` is called for the rows on screen (and a couple beyond), as the scroll position changes, never for the other thousands. Size it like any element (`.h(..)` / `.flex_1()`); it scrolls vertically by itself (wheel, keys, touch pad).  Rows get a fixed height and the full width; don't set those yourself. `build` runs outside `view()`, so cache whatever is expensive to make (decoded images) in your app state and clone it in. Overlays inside rows aren't supported.
+A scrolling list of `count` equally tall rows (`item_h` logical px) of which only the visible ones exist: `build(i)` is called for the rows on screen (and a couple beyond), as the scroll position changes, never for the other thousands. Size it like any element (`.h(..)` / `.flex_1()`); it scrolls vertically by itself (wheel, keys, touch pad).  Rows get a fixed height and the full width; don't set those yourself. `build` runs outside `view()`, so cache whatever is expensive to make (decoded images) in your app state and clone it in. Rows may hold overlays (menus, popovers, tooltips): see `virtual_list_heights`.
+
+### `virtual_list_heights`
+
+```rust
+fn virtual_list_heights<M>( count: usize, height_of: impl Fn(usize) -> f32 + 'static, build: impl Fn(usize) -> Element<M> + 'static, ) -> Element<M>
+```
+
+A virtual list whose rows have **different heights**: `height_of(i)` (logical px) says how tall row `i` is, and is asked for every row whenever the view is rebuilt, so keep it cheap (a lookup in a `Vec`, a line count times a line height; fine up to a few hundred thousand rows). The total height, the scrollbar and keyboard paging all follow the real heights. Rows are found by binary search, so scrolling costs what a fixed-height list does. List only (a grid has one cell size).  ```ignore virtual_list_heights(self.msgs.len(), { let h = self.heights.clone(); move |i| h[i] }, |i| row(i)) ```
 
 ### `virtual_grid`
 

@@ -12,6 +12,14 @@ fn image_fit(self, fit: ImageFit) -> Self
 
 How an `image` fills its box (default: stretch).
 
+### `keep_aspect`
+
+```rust
+fn keep_aspect(self) -> Self
+```
+
+Size the image by its own proportions: the height follows the width (a fixed `w(..)`, `w_frac(..)` or a stretch) so it never needs a hand-computed height: `image(img).w_frac(0.8).keep_aspect()`.
+
 ### `icon_color`
 
 ```rust
@@ -311,7 +319,7 @@ Give the element a name that keyboard shortcuts can address: `Action::focus("sea
 ### `style_of`
 
 ```rust
-fn style_of( self, target: impl Into<String>, on: Trigger, f: impl FnOnce(StyleRefinement) -> StyleRefinement, ) -> Self
+fn style_of( self, target: impl Into<String>, on: Trigger, f: impl FnOnce(StateStyle) -> StateStyle, ) -> Self
 ```
 
 Style another element by its `name`, driven by this element's state: while `on` holds here, `f`'s style is laid over the element called `target` (anywhere in the view, a parent, a sibling, a distant panel). Visual properties only (colors, border, opacity, shadow, glass, ...): layout does not change. `.transition(..)` on the target eases it.  ```ignore div().name("card").transition(140.0) .child(icon_button(..).hover_of("card", |s| s.bg(t::accent().with_alpha(0.2)))) ```
@@ -319,7 +327,7 @@ Style another element by its `name`, driven by this element's state: while `on` 
 ### `hover_of`
 
 ```rust
-fn hover_of( self, target: impl Into<String>, f: impl FnOnce(StyleRefinement) -> StyleRefinement, ) -> Self
+fn hover_of( self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle, ) -> Self
 ```
 
 `style_of(target, Trigger::Hover, f)`: while the pointer is over this element.
@@ -327,7 +335,7 @@ fn hover_of( self, target: impl Into<String>, f: impl FnOnce(StyleRefinement) ->
 ### `active_of`
 
 ```rust
-fn active_of( self, target: impl Into<String>, f: impl FnOnce(StyleRefinement) -> StyleRefinement, ) -> Self
+fn active_of( self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle, ) -> Self
 ```
 
 `style_of(target, Trigger::Active, f)`: while this element is pressed.
@@ -335,7 +343,7 @@ fn active_of( self, target: impl Into<String>, f: impl FnOnce(StyleRefinement) -
 ### `focus_of`
 
 ```rust
-fn focus_of( self, target: impl Into<String>, f: impl FnOnce(StyleRefinement) -> StyleRefinement, ) -> Self
+fn focus_of( self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle, ) -> Self
 ```
 
 `style_of(target, Trigger::Focus, f)`: while this element has keyboard focus.
@@ -378,7 +386,7 @@ A tooltip: a small label next to the pointer after it has rested on this element
 fn effect(self, effect: impl Into<gui_core::fx::Effect>) -> Self
 ```
 
-Run a shader effect (`gui::fx`) over everything drawn inside this element's box, its own content included, but not what is painted after it (later siblings, overlays). With a `duration_ms` it plays once, from when the element first appears. `.effect("ripple")` or `.effect(Effect::new("ripple").param(0, 0.8))`. A name that is not registered, or a shader that failed to compile, draws nothing extra.
+Run a shader effect (`gui::fx`) over everything drawn inside this element's box, its own content included, but not what is painted after it (later siblings, overlays). With a `duration_ms` it plays once, from when the element first appears. `.effect("ripple")` or `.effect(Effect::new("ripple").param(0, 0.8))`. A name that is not registered, or a shader that failed to compile, draws nothing extra.  An element has **one** effect: calling `effect`, `effect_on_click` or `effect_on_change` again replaces the earlier one (and its trigger). To run two, put the second on a wrapper or on a child that fills the box.
 
 ### `effect_on_click`
 
@@ -387,6 +395,14 @@ fn effect_on_click(self, effect: impl Into<gui_core::fx::Effect>) -> Self
 ```
 
 Play a shader effect (`gui::fx`) over this element's box each time it is clicked (mouse released over it), for the effect's `duration_ms` (300 ms when it has none). Skipped under Reduce Motion.
+
+### `effect_on_change`
+
+```rust
+fn effect_on_change( self, value: impl std::hash::Hash, effect: impl Into<gui_core::fx::Effect>, ) -> Self
+```
+
+Play a shader effect (`gui::fx`) over this element's box **each time `value` changes** between two views: `.effect_on_change(self.tab, Effect::new("slot").duration_ms(900.0))`. Nothing plays when the element first appears (an initial tab does not spin), and the element keeps its identity, so scroll position, focus and hover inside it survive. The effect plays for its `duration_ms` (300 ms when it has none) and is skipped under Reduce Motion. `value` is anything `Hash`: an index, an enum, a string, a tuple.
 
 ### `focusable`
 
@@ -459,6 +475,14 @@ fn on_click_with(self, f: impl Fn() -> M + 'static) -> Self
 ```
 
 Emit whatever `f` returns when clicked. No `Clone` needed on the message.
+
+### `on_click_mods`
+
+```rust
+fn on_click_mods(self, f: impl Fn(gui_core::Modifiers) -> M + 'static) -> Self
+```
+
+Like `on_click_with`, told which modifier keys were held at the click: `.on_click_mods(|m| if m.ctrl { Msg::OpenInNewTab } else { Msg::Open })`. Anywhere else, `gui::modifiers()` answers the same question.
 
 ### `on_click_opt`
 

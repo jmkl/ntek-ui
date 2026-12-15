@@ -10,7 +10,7 @@ use gui_core::{
 use gui_style::Animation;
 
 use crate::widget::WidgetCx;
-use gui_style::{StyleRefinement, Styled};
+use gui_style::{StateStyle, StyleRefinement, Styled};
 
 /// Event handlers. Key/char/wheel handlers return `None` to let the event bubble up.
 pub(crate) struct Handlers<M> {
@@ -165,6 +165,8 @@ pub struct Element<M> {
     pub(crate) tooltip: Option<Rc<str>>,
     pub(crate) effect: Option<gui_core::fx::Effect>,
     pub(crate) effect_click: bool,
+    /// `effect_on_change`: hash of the watched value; the effect plays when it changes
+    pub(crate) effect_change: Option<u64>,
     pub(crate) track_click: bool,
     pub(crate) scroll_edge: Option<(gui_core::Color, f32)>,
     pub(crate) disabled: bool,
@@ -194,6 +196,8 @@ pub(crate) struct VirtSpec<M> {
     /// `None`: one column as wide as the box (a list)
     pub item_w: Option<f32>,
     pub item_h: f32,
+    /// list only: the height of each row (replaces `item_h`)
+    pub heights: Option<Rc<dyn Fn(usize) -> f32>>,
     pub gap: (f32, f32),
     /// rows built beyond the visible ones on each side
     pub overscan: usize,
@@ -230,7 +234,7 @@ pub fn component<M>(f: impl FnOnce(&WidgetCx) -> Element<M> + 'static) -> Elemen
 ///
 /// Rows get a fixed height and the full width; don't set those yourself. `build` runs outside
 /// `view()`, so cache whatever is expensive to make (decoded images) in your app state and
-/// clone it in. Overlays inside rows aren't supported.
+/// clone it in. Rows may hold overlays (menus, popovers, tooltips): see `virtual_list_heights`.
 #[track_caller]
 pub fn virtual_list<M>(
     count: usize,
@@ -238,6 +242,29 @@ pub fn virtual_list<M>(
     build: impl Fn(usize) -> Element<M> + 'static,
 ) -> Element<M> {
     virtual_cells(count, None, item_h, Rc::new(build), Location::caller())
+}
+
+/// A virtual list whose rows have **different heights**: `height_of(i)` (logical px) says how tall
+/// row `i` is, and is asked for every row whenever the view is rebuilt, so keep it cheap (a lookup
+/// in a `Vec`, a line count times a line height; fine up to a few hundred thousand rows). The
+/// total height, the scrollbar and keyboard paging all follow the real heights. Rows are found by
+/// binary search, so scrolling costs what a fixed-height list does. List only (a grid has one
+/// cell size).
+///
+/// ```ignore
+/// virtual_list_heights(self.msgs.len(), { let h = self.heights.clone(); move |i| h[i] }, |i| row(i))
+/// ```
+#[track_caller]
+pub fn virtual_list_heights<M>(
+    count: usize,
+    height_of: impl Fn(usize) -> f32 + 'static,
+    build: impl Fn(usize) -> Element<M> + 'static,
+) -> Element<M> {
+    let mut e = virtual_cells(count, None, 28.0, Rc::new(build), Location::caller());
+    if let Some(v) = &mut e.virt {
+        v.heights = Some(Rc::new(height_of));
+    }
+    e
 }
 
 /// Like `virtual_list`, laid out as a grid of `item_w` x `item_h` cells (logical px) with as
@@ -271,6 +298,7 @@ fn virtual_cells<M>(
         count,
         item_w,
         item_h: item_h.max(1.0),
+        heights: None,
         gap: (0.0, 0.0),
         overscan: 2,
         stretch: false,
@@ -341,6 +369,20 @@ impl<M> Element<M> {
     pub fn image_fit(mut self, fit: ImageFit) -> Self {
         if let Some(i) = &mut self.image {
             i.fit = fit;
+        }
+        self
+    }
+
+    /// Size the image by its own proportions: the height follows the width (a fixed `w(..)`,
+    /// `w_frac(..)` or a stretch) so it never needs a hand-computed height:
+    /// `image(img).w_frac(0.8).keep_aspect()`.
+    pub fn keep_aspect(mut self) -> Self {
+        if let Some(i) = &self.image {
+            let (w, h) = (i.image.width as f32, i.image.height as f32);
+            if w > 0.0 && h > 0.0 {
+                self.style.aspect_ratio = Some(w / h);
+                self.style.height = Some(gui_style::Length::Auto);
+            }
         }
         self
     }
@@ -506,6 +548,7 @@ impl<M> Element<M> {
             tooltip: None,
             effect: None,
             effect_click: false,
+            effect_change: None,
             track_click: false,
             scroll_edge: None,
             disabled: false,
@@ -586,6 +629,7 @@ impl<M> Element<M> {
         inner.hotkeys.extend(o.hotkeys);
         inner.tooltip = o.tooltip.or(inner.tooltip);
         inner.effect_click |= o.effect_click;
+        inner.effect_change = o.effect_change.or(inner.effect_change);
         inner.effect = o.effect.or(inner.effect);
         inner.track_click |= o.track_click;
         inner.scroll_edge = o.scroll_edge.or(inner.scroll_edge);
@@ -752,12 +796,12 @@ impl<M> Element<M> {
         mut self,
         target: impl Into<String>,
         on: Trigger,
-        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+        f: impl FnOnce(StateStyle) -> StateStyle,
     ) -> Self {
         self.remote.push(Remote {
             target: target.into(),
             on,
-            style: f(StyleRefinement::default()),
+            style: f(StateStyle::default()).into_inner(),
         });
         self
     }
@@ -766,7 +810,7 @@ impl<M> Element<M> {
     pub fn hover_of(
         self,
         target: impl Into<String>,
-        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+        f: impl FnOnce(StateStyle) -> StateStyle,
     ) -> Self {
         self.style_of(target, Trigger::Hover, f)
     }
@@ -775,7 +819,7 @@ impl<M> Element<M> {
     pub fn active_of(
         self,
         target: impl Into<String>,
-        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+        f: impl FnOnce(StateStyle) -> StateStyle,
     ) -> Self {
         self.style_of(target, Trigger::Active, f)
     }
@@ -784,7 +828,7 @@ impl<M> Element<M> {
     pub fn focus_of(
         self,
         target: impl Into<String>,
-        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+        f: impl FnOnce(StateStyle) -> StateStyle,
     ) -> Self {
         self.style_of(target, Trigger::Focus, f)
     }
@@ -836,8 +880,14 @@ impl<M> Element<M> {
     /// `duration_ms` it plays once, from when the element first appears. `.effect("ripple")`
     /// or `.effect(Effect::new("ripple").param(0, 0.8))`. A name that is not registered, or a shader
     /// that failed to compile, draws nothing extra.
+    ///
+    /// An element has **one** effect: calling `effect`, `effect_on_click` or `effect_on_change`
+    /// again replaces the earlier one (and its trigger). To run two, put the second on a wrapper
+    /// or on a child that fills the box.
     pub fn effect(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self {
         self.effect = Some(effect.into());
+        self.effect_click = false;
+        self.effect_change = None;
         self
     }
 
@@ -852,6 +902,32 @@ impl<M> Element<M> {
             e.duration_ms(300.0)
         });
         self.effect_click = true;
+        self.effect_change = None;
+        self
+    }
+
+    /// Play a shader effect (`gui::fx`) over this element's box **each time `value` changes**
+    /// between two views: `.effect_on_change(self.tab, Effect::new("slot").duration_ms(900.0))`.
+    /// Nothing plays when the element first appears (an initial tab does not spin), and the
+    /// element keeps its identity, so scroll position, focus and hover inside it survive. The
+    /// effect plays for its `duration_ms` (300 ms when it has none) and is skipped under Reduce
+    /// Motion. `value` is anything `Hash`: an index, an enum, a string, a tuple.
+    pub fn effect_on_change(
+        mut self,
+        value: impl std::hash::Hash,
+        effect: impl Into<gui_core::fx::Effect>,
+    ) -> Self {
+        use std::hash::Hasher as _;
+        let e: gui_core::fx::Effect = effect.into();
+        self.effect = Some(if e.duration_ms.is_some() {
+            e
+        } else {
+            e.duration_ms(300.0)
+        });
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        value.hash(&mut h);
+        self.effect_change = Some(h.finish());
+        self.effect_click = false;
         self
     }
 
@@ -921,6 +997,13 @@ impl<M> Element<M> {
     pub fn on_click_with(mut self, f: impl Fn() -> M + 'static) -> Self {
         self.handlers.click = Some(Rc::new(move || Some(f())));
         self
+    }
+
+    /// Like `on_click_with`, told which modifier keys were held at the click:
+    /// `.on_click_mods(|m| if m.ctrl { Msg::OpenInNewTab } else { Msg::Open })`. Anywhere else,
+    /// `gui::modifiers()` answers the same question.
+    pub fn on_click_mods(self, f: impl Fn(gui_core::Modifiers) -> M + 'static) -> Self {
+        self.on_click_with(move || f(gui_core::modifiers()))
     }
 
     /// Like `on_click_with`, for a click that may have nothing to say (`None`): run a side

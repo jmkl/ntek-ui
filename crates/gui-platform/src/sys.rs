@@ -102,6 +102,7 @@ unsafe extern "system" {
     fn GlobalFree(mem: *mut c_void) -> *mut c_void;
     fn GlobalLock(mem: *mut c_void) -> *mut c_void;
     fn GlobalUnlock(mem: *mut c_void) -> i32;
+    fn GetCurrentThreadId() -> u32;
 }
 
 #[link(name = "user32")]
@@ -209,6 +210,17 @@ unsafe extern "system" {
         cy: i32,
         flags: u32,
     ) -> i32;
+    fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+    fn IsIconic(hwnd: *mut c_void) -> i32;
+    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    fn GetForegroundWindow() -> *mut c_void;
+    fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+    fn AttachThreadInput(from: u32, to: u32, attach: i32) -> i32;
+    fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+    fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+    fn AllowSetForegroundWindow(pid: u32) -> i32;
+    fn SetActiveWindow(hwnd: *mut c_void) -> *mut c_void;
+    fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
     fn OpenClipboard(hwnd: *mut c_void) -> i32;
     fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32;
@@ -797,6 +809,50 @@ pub fn set_topmost(hwnd: *mut c_void, on: bool) {
     }
 }
 
+/// Put the window in front of the others and give it the keyboard focus, restored if minimized
+/// and shown if hidden.
+///
+/// Windows only lets the foreground thread hand out the focus, so from the background a plain
+/// `SetForegroundWindow` just flashes the taskbar. The usual way around it is to attach our
+/// input queue to the foreground thread's for a moment: then we count as the foreground thread.
+/// The brief topmost toggle raises the window visually even if the focus is still refused.
+pub fn bring_to_front(hwnd: *mut c_void) {
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+    let was_top = is_topmost(hwnd);
+    unsafe {
+        ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg.is_null() || fg == hwnd {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        };
+        let me = GetCurrentThreadId();
+        // A process may take the foreground only if it got the last input event. A synthetic
+        // Alt press counts as that (the well-known trick); AllowSetForegroundWindow(ANY) is
+        // cheap insurance next to it.
+        AllowSetForegroundWindow(u32::MAX);
+        keybd_event(0x12, 0, 0, 0); // VK_MENU down
+        keybd_event(0x12, 0, 0x0002, 0); // ... and up (KEYEVENTF_KEYUP)
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+        set_topmost(hwnd, true);
+        if !was_top {
+            set_topmost(hwnd, false);
+        }
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        SetActiveWindow(hwnd);
+        SetFocus(hwnd);
+        if attached {
+            AttachThreadInput(me, fg_thread, 0);
+        }
+        if GetForegroundWindow() != hwnd {
+            eprintln!("gui: bring_to_front: Windows kept the focus elsewhere (the window was raised only)");
+        }
+    }
+}
+
 pub fn is_topmost(hwnd: *mut c_void) -> bool {
     unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
 }
@@ -1121,6 +1177,16 @@ pub fn call_proc(prev: isize, hwnd: *mut c_void, msg: u32, wparam: usize, lparam
 
 /// Private message: "run the queued window commands".
 pub const WM_DRAIN: u32 = 0x8001;
+
+/// Private message: "bring the window to the front" (posted from any thread).
+pub const WM_FRONT: u32 = 0x8005;
+
+/// Ask the window, from any thread, to come to the front.
+pub fn post_front(hwnd: usize) {
+    unsafe {
+        PostMessageW(hwnd as *mut c_void, WM_FRONT, 0, 0);
+    }
+}
 
 /// Private message: "messages from other threads are waiting" (see `gui_core::proxy`).
 pub const WM_PROXY: u32 = 0x8004;

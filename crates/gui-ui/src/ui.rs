@@ -66,6 +66,8 @@ struct TextCtx {
     text: String,
     size: f32,
     nowrap: bool,
+    /// `line_clamp`: lines kept (the last one is ellipsized when text was cut)
+    clamp: Option<usize>,
     font: gui_core::FontId,
 }
 
@@ -84,6 +86,8 @@ struct Node<M> {
     effect: Option<gui_core::fx::Effect>,
     /// the effect starts on a click (release) over this node
     fx_click: bool,
+    /// `effect_on_change`: the watched value's hash
+    fx_change: Option<u64>,
     track_click: bool,
     scroll_edge: Option<(Color, f32)>,
     /// effective: own flag or any ancestor's
@@ -192,6 +196,8 @@ struct Layer<M> {
     modal: bool,
     backdrop: Option<Color>,
     on_dismiss: Option<Rc<dyn Fn() -> M>>,
+    /// made for a cell of this virtual list: dropped and rebuilt with its cells
+    owner: Option<NodeKey>,
 }
 
 struct Retained<M> {
@@ -210,6 +216,8 @@ struct Retained<M> {
 struct Pending<M> {
     anchor: NodeKey,
     overlay: Overlay<M>,
+    /// the virtual list whose cell asked for it (rebuilt with the list's cells)
+    owner: Option<NodeKey>,
 }
 
 type PendingQueue<M> = VecDeque<Pending<M>>;
@@ -245,7 +253,12 @@ impl<M> Retained<M> {
         // overlays may spawn overlays; a per-anchor occurrence counter keeps their keys stable
         let mut seen: HashMap<NodeKey, Seen> = HashMap::new();
         let mut overlays = Vec::new();
-        while let Some(Pending { anchor, overlay }) = pending.pop_front() {
+        while let Some(Pending {
+            anchor,
+            overlay,
+            owner,
+        }) = pending.pop_front()
+        {
             let Overlay {
                 el,
                 placement,
@@ -269,6 +282,7 @@ impl<M> Retained<M> {
                 modal,
                 backdrop,
                 on_dismiss,
+                owner,
             });
         }
         let mut r = Retained {
@@ -309,9 +323,68 @@ impl<M> Retained<M> {
         if !self.has_virtual {
             return false;
         }
-        let mut any = realize_virtual(&mut self.node, &mut self.tree, scroll, text);
+        let mut pending = PendingQueue::new();
+        let mut rebuilt: Vec<NodeKey> = Vec::new();
+        let mut any = realize_virtual(
+            &mut self.node,
+            &mut self.tree,
+            scroll,
+            text,
+            &mut pending,
+            &mut rebuilt,
+        );
         for l in &mut self.overlays {
-            any |= realize_virtual(&mut l.node, &mut l.tree, scroll, text);
+            any |= realize_virtual(
+                &mut l.node,
+                &mut l.tree,
+                scroll,
+                text,
+                &mut pending,
+                &mut rebuilt,
+            );
+        }
+        // overlays the cells asked for: the old ones of a rebuilt list go, the new ones are built
+        // (and may spawn overlays of their own)
+        if !rebuilt.is_empty() {
+            self.overlays
+                .retain(|l| !l.owner.is_some_and(|o| rebuilt.contains(&o)));
+        }
+        let mut seen: HashMap<NodeKey, Seen> = HashMap::new();
+        while let Some(Pending {
+            anchor,
+            overlay,
+            owner,
+        }) = pending.pop_front()
+        {
+            let Overlay {
+                el,
+                placement,
+                modal,
+                backdrop,
+                on_dismiss,
+            } = overlay;
+            let before = pending.len();
+            let (tree, root, node) = build_tree(
+                el,
+                anchor,
+                seen.entry(anchor).or_default(),
+                text,
+                &mut pending,
+            );
+            for p in pending.iter_mut().skip(before) {
+                p.owner = owner; // what a cell's overlay spawns goes with it
+            }
+            self.overlays.push(Layer {
+                tree,
+                root,
+                node,
+                anchor,
+                placement,
+                modal,
+                backdrop,
+                on_dismiss,
+                owner,
+            });
         }
         if any {
             self.update_focus_order();
@@ -382,7 +455,7 @@ fn layout_tree<M>(
                         };
                         let key = (id, max.map_or(u32::MAX, f32::to_bits));
                         let m = *memo.entry(key).or_insert_with(|| {
-                            let l = text.layout(&t.text, t.size, max);
+                            let l = layout_text(text, &t.text, t.size, max, t.clamp, known.width.or(max));
                             Size {
                                 width: l.width,
                                 height: l.height(),
@@ -403,6 +476,54 @@ fn layout_tree<M>(
     )
     .unwrap();
     assign_rects(node, tree, (0.0, 0.0), text);
+}
+
+/// `text.layout`, then `line_clamp`: keep `clamp` lines, the last one cut to `room` px and ended
+/// with "…" when anything was left out (more lines, or one line wider than `room`). `max` is the
+/// wrapping width (`None`: only at '\n').
+fn layout_text(
+    text: &mut dyn TextMeasure,
+    s: &str,
+    size: f32,
+    max: Option<f32>,
+    clamp: Option<usize>,
+    room: Option<f32>,
+) -> gui_core::TextLayout {
+    let mut l = text.layout(s, size, max);
+    let Some(n) = clamp else { return l };
+    let more = l.lines.len() > n;
+    l.lines.truncate(n);
+    l.starts.truncate(n);
+    let Some(last) = l.lines.last_mut() else { return l };
+    let fits = room.is_none_or(|r| text.measure(last, size).0 <= r);
+    if !more && fits {
+        return l;
+    }
+    let ell = "\u{2026}";
+    let mut kept = last.trim_end().to_string();
+    if let Some(r) = room {
+        let target = r - text.measure(ell, size).0;
+        // longest prefix (by chars) whose width fits next to the ellipsis
+        let ends: Vec<usize> = kept
+            .char_indices()
+            .map(|(i, c)| i + c.len_utf8())
+            .collect();
+        let (mut lo, mut hi) = (0usize, ends.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if text.measure(&kept[..ends[mid - 1]], size).0 <= target {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        kept.truncate(if lo == 0 { 0 } else { ends[lo - 1] });
+        kept = kept.trim_end().to_string();
+    }
+    kept.push_str(ell);
+    *last = kept;
+    l.width = l.lines.iter().map(|x| text.measure(x, size).0).fold(0.0, f32::max);
+    l
 }
 
 /// The parent's face with this element's own font properties laid over it.
@@ -485,6 +606,7 @@ fn build<M>(
         tooltip,
         effect,
         effect_click,
+        effect_change,
         track_click,
         scroll_edge,
         overlays,
@@ -510,6 +632,7 @@ fn build<M>(
         pending.push_back(Pending {
             anchor: key,
             overlay,
+            owner: None,
         });
     }
     let overflow = (
@@ -521,17 +644,23 @@ fn build<M>(
     let (taffy, children) = match &kind {
         Kind::Text(s) => {
             let nowrap = style.nowrap.unwrap_or(false);
+            let clamp = style.line_clamp.map(|n| n.max(1) as usize);
             let ctx = TextCtx {
                 text: s.clone(),
                 size: style.text_size.unwrap_or(DEFAULT_TEXT_SIZE),
                 nowrap,
+                clamp,
                 font,
             };
             // wrapping text must be able to shrink below its one-line width (CSS default);
             // single-line text keeps its size
             let mut tstyle = tstyle;
             if style.flex_shrink.is_none() {
-                tstyle.flex_shrink = if nowrap { 0.0 } else { 1.0 };
+                tstyle.flex_shrink = if nowrap && clamp.is_none() { 0.0 } else { 1.0 };
+            }
+            // clamped text is cut to the room it gets, so it may be narrower than its one line
+            if clamp.is_some() && style.min_width.is_none() {
+                tstyle.min_size.width = LengthPercentageAuto::length(0.0);
             }
             let id = tree.new_leaf_with_context(tstyle, ctx).unwrap();
             (id, Vec::new())
@@ -577,6 +706,7 @@ fn build<M>(
         tooltip,
         effect,
         fx_click: effect_click,
+        fx_change: effect_change,
         track_click,
         scroll_edge,
         disabled,
@@ -594,6 +724,7 @@ fn build<M>(
         exit,
         exit_space,
         virt: virt.map(|spec| VirtNode {
+            offs: row_offsets(&spec),
             spec,
             realized: None,
             cx: cx_here.clone(),
@@ -659,7 +790,8 @@ fn assign_rects<M>(
             Some(node.rect.w + 0.5)
         };
         text.set_font(node.font);
-        let l = text.layout(s, size, max);
+        let clamp = node.style.line_clamp.map(|n| n.max(1) as usize);
+        let l = layout_text(text, s, size, max, clamp, Some(node.rect.w + 0.5));
         node.line_h = l.line_height;
         node.lines = l.lines;
     }
@@ -680,7 +812,7 @@ fn assign_rects<M>(
     if let Some(v) = &node.virt {
         node.content = (
             node.rect.w,
-            virt_geo(&v.spec, node.rect.w, &node.style).total_h,
+            virt_geo(v, node.rect.w, &node.style).total_h,
         );
     }
 }
@@ -689,6 +821,9 @@ fn assign_rects<M>(
 
 struct VirtNode<M> {
     spec: VirtSpec<M>,
+    /// variable row heights: the top of every row (`count + 1` entries, the last is the end),
+    /// gaps included, measured from the first row
+    offs: Option<Vec<f32>>,
     realized: Option<Realized>,
     /// what the cells inherit
     cx: crate::widget::WidgetCx,
@@ -702,19 +837,77 @@ struct Realized {
     cell_w: f32,
 }
 
-struct VirtGeo {
+struct VirtGeo<'a> {
     cols: usize,
     cell_w: f32,
     stride_x: f32,
+    /// a row's pitch; the average one when the heights vary
     stride_y: f32,
     rows: usize,
     /// the whole content height, padding included
     total_h: f32,
     pad_l: f32,
     pad_t: f32,
+    item_h: f32,
+    gap_y: f32,
+    /// variable row heights: see `VirtNode::offs`
+    offs: Option<&'a [f32]>,
 }
 
-fn virt_geo<M>(spec: &VirtSpec<M>, width: f32, style: &StyleRefinement) -> VirtGeo {
+impl VirtGeo<'_> {
+    /// Where row `r` starts, in the list's content.
+    fn row_top(&self, r: usize) -> f32 {
+        self.pad_t
+            + match self.offs {
+                Some(o) => o[r.min(o.len() - 1)],
+                None => r as f32 * self.stride_y,
+            }
+    }
+
+    fn row_h(&self, r: usize) -> f32 {
+        match self.offs {
+            Some(o) if r + 1 < o.len() => (o[r + 1] - o[r] - self.gap_y).max(1.0),
+            _ => self.item_h,
+        }
+    }
+
+    /// The row at content offset `y` (past the padding), at most `rows`.
+    fn row_floor(&self, y: f32) -> usize {
+        match self.offs {
+            Some(o) => o[..self.rows.min(o.len())]
+                .partition_point(|&t| t <= y)
+                .saturating_sub(1),
+            None => ((y / self.stride_y).floor() as usize).min(self.rows),
+        }
+    }
+
+    /// How many rows start above content offset `y` (past the padding): the end of a range
+    /// that reaches `y`.
+    fn row_ceil(&self, y: f32) -> usize {
+        match self.offs {
+            Some(o) => o[..self.rows.min(o.len())].partition_point(|&t| t < y),
+            None => ((y / self.stride_y).ceil() as usize).min(self.rows),
+        }
+    }
+}
+
+/// `virtual_list_heights`: the top of each row, from the heights the app gave.
+fn row_offsets<M>(spec: &VirtSpec<M>) -> Option<Vec<f32>> {
+    let f = spec.heights.as_ref()?;
+    let gy = spec.gap.1;
+    let mut o = Vec::with_capacity(spec.count + 1);
+    let mut y = 0.0f32;
+    for i in 0..spec.count {
+        o.push(y);
+        let h = f(i);
+        y += (if h.is_finite() { h.max(1.0) } else { spec.item_h }) + gy;
+    }
+    o.push(y);
+    Some(o)
+}
+
+fn virt_geo<'a, M>(v: &'a VirtNode<M>, width: f32, style: &StyleRefinement) -> VirtGeo<'a> {
+    let spec = &v.spec;
     let p = |i: usize| style.padding[i].unwrap_or(0.0);
     let (pad_t, pad_r, pad_b, pad_l) = (p(0), p(1), p(2), p(3));
     let avail = (width - pad_l - pad_r).max(1.0);
@@ -732,11 +925,19 @@ fn virt_geo<M>(spec: &VirtSpec<M>, width: f32, style: &StyleRefinement) -> VirtG
         }
     };
     let rows = spec.count.div_ceil(cols);
-    let stride_y = spec.item_h + gy;
-    let body = if rows == 0 {
-        0.0
-    } else {
-        rows as f32 * stride_y - gy
+    let offs = v.offs.as_deref().filter(|_| spec.item_w.is_none());
+    let (stride_y, body) = match offs {
+        Some(o) => {
+            let end = *o.last().unwrap_or(&0.0);
+            (
+                if rows == 0 { spec.item_h + gy } else { end / rows as f32 },
+                (end - gy).max(0.0),
+            )
+        }
+        None => {
+            let stride = spec.item_h + gy;
+            (stride, if rows == 0 { 0.0 } else { rows as f32 * stride - gy })
+        }
     };
     VirtGeo {
         cols,
@@ -747,6 +948,9 @@ fn virt_geo<M>(spec: &VirtSpec<M>, width: f32, style: &StyleRefinement) -> VirtG
         total_h: pad_t + body + pad_b,
         pad_l,
         pad_t,
+        item_h: spec.item_h,
+        gap_y: gy,
+        offs,
     }
 }
 
@@ -768,20 +972,34 @@ fn realize_virtual<M>(
     tree: &mut TaffyTree<TextCtx>,
     scroll: &HashMap<NodeKey, ScrollState>,
     text: &mut dyn TextMeasure,
+    pending: &mut PendingQueue<M>,
+    rebuilt: &mut Vec<NodeKey>,
 ) -> bool {
     let Some(v) = &node.virt else {
         let mut any = false;
         for c in &mut node.children {
-            any |= realize_virtual(c, tree, scroll, text);
+            any |= realize_virtual(c, tree, scroll, text, pending, rebuilt);
         }
         return any;
     };
-    let geo = virt_geo(&v.spec, node.rect.w, &node.style);
+    let geo = virt_geo(v, node.rect.w, &node.style);
     let (view_h, sy) = (node.rect.h, scroll_of(scroll, node.key).1);
+    // which way this list is scrolling, for the cells it builds now (`scroll_direction`)
+    VIRT_SCROLL.with(|m| {
+        let mut m = m.borrow_mut();
+        let e = m.entry(node.key).or_insert((sy, 0.0, 0.0));
+        let d = sy - e.0;
+        e.0 = sy;
+        e.1 = d;
+        if d != 0.0 {
+            e.2 = d.signum();
+        }
+        SCROLL_DELTA.with(|c| c.set((e.1, e.2)));
+    });
     // rows on screen
     let top = (sy - geo.pad_t).max(0.0);
-    let first_row = ((top / geo.stride_y).floor() as usize).min(geo.rows);
-    let last_row = (((top + view_h) / geo.stride_y).ceil() as usize).min(geo.rows);
+    let first_row = geo.row_floor(top);
+    let last_row = geo.row_ceil(top + view_h);
     let (vis_a, vis_b) = (
         first_row * geo.cols,
         (last_row * geo.cols).min(v.spec.count),
@@ -811,14 +1029,16 @@ fn realize_virtual<M>(
         .map(|v| v.cx.clone())
         .unwrap_or_else(crate::widget::WidgetCx::root);
     let mut built = Vec::with_capacity(hi.saturating_sub(lo));
+    rebuilt.push(key);
+    let pending_from = pending.len();
     for i in lo..hi {
         let (row, col) = (i / geo.cols, i % geo.cols);
         let mut el = (v.spec.build)(i).id(i);
         el.style.absolute = Some(true);
         el.style.width = Some(Length::Px(geo.cell_w));
-        el.style.height = Some(Length::Px(v.spec.item_h));
+        el.style.height = Some(Length::Px(geo.row_h(row)));
         el.style.inset[3] = Some(geo.pad_l + col as f32 * geo.stride_x);
-        el.style.inset[0] = Some(geo.pad_t + row as f32 * geo.stride_y);
+        el.style.inset[0] = Some(geo.row_top(row));
         built.push(build(
             tree,
             el,
@@ -826,19 +1046,18 @@ fn realize_virtual<M>(
             &cx,
             &mut Seen::new(),
             text,
-            &mut PendingQueue::new(),
+            pending,
         ));
+    }
+    for p in pending.iter_mut().skip(pending_from) {
+        p.owner = Some(key);
     }
     let ids: Vec<NodeId> = built.iter().map(|n| n.taffy).collect();
     let _ = tree.set_children(node.taffy, &ids);
     node.children = built;
+    let (cols, cell_w) = (geo.cols, geo.cell_w);
     if let Some(v) = &mut node.virt {
-        v.realized = Some(Realized {
-            first: lo,
-            last: hi,
-            cols: geo.cols,
-            cell_w: geo.cell_w,
-        });
+        v.realized = Some(Realized { first: lo, last: hi, cols, cell_w });
     }
     true
 }
@@ -1219,10 +1438,9 @@ fn bubble<M, R>(path: &[&Node<M>], f: impl Fn(&Node<M>) -> Option<R>) -> Option<
         .find_map(|n| if n.disabled { None } else { f(n) })
 }
 
-/// `GUI_DEBUG_BOXES` is set (and not `0`): the hovered element gets an outline and a W x H tag.
+/// `GUI_DEBUG_BOXES` is set (and not `0`) or `window().set_debug_boxes(true)` was called: the hovered element gets an outline and a W x H tag.
 fn debug_boxes_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("GUI_DEBUG_BOXES").is_ok_and(|v| v != "0" && !v.is_empty()))
+    gui_core::debug_boxes()
 }
 
 /// Outline the deepest node under the pointer (any element, with or without handlers) and tag it with its size.
@@ -1319,6 +1537,28 @@ thread_local! {
     static RECTS: std::cell::RefCell<HashMap<String, Rect>> = std::cell::RefCell::new(HashMap::new());
 }
 
+thread_local! {
+    /// per virtual list: the offset at the last frame, the move since, the last non-zero direction
+    static VIRT_SCROLL: std::cell::RefCell<HashMap<NodeKey, (f32, f32, f32)>> = std::cell::RefCell::new(HashMap::new());
+    /// what the cell builders being run see: (delta, direction)
+    static SCROLL_DELTA: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// For the cell builder of a `virtual_list` / `virtual_grid`: how far (logical px) the list
+/// scrolled since the previous frame; positive = down (content moves up, new rows come in at the
+/// bottom). 0 when it is not moving or the cells are built for another reason (a rebuild).
+pub fn scroll_delta() -> f32 {
+    SCROLL_DELTA.with(|c| c.get().0)
+}
+
+/// For the cell builder of a `virtual_list` / `virtual_grid`: `1.0` when the list last scrolled
+/// down, `-1.0` when up, `0.0` before it has scrolled at all. Unlike [`scroll_delta`] it stays
+/// when the list has stopped, so a cell built at that moment still knows where it came from.
+/// Use it to pick the side an `enter` animation starts from.
+pub fn scroll_direction() -> f32 {
+    SCROLL_DELTA.with(|c| c.get().1)
+}
+
 /// Where the element called `name` (`.name("..")` / `.focus_name("..")`) is in the window, as
 /// of the last laid-out frame: logical px, scroll offsets applied, like JavaScript's
 /// `getBoundingClientRect()`. `None` while it isn't in the view (or before the first frame).
@@ -1406,12 +1646,12 @@ type ActiveSpan = (NodeKey, Option<usize>, f32, f32, f32, f32, bool);
 
 fn collect_active_spans<M>(n: &Node<M>, out: &mut Vec<ActiveSpan>) {
     if let Some(v) = &n.virt {
-        let geo = virt_geo(&v.spec, n.rect.w, &n.style);
+        let geo = virt_geo(v, n.rect.w, &n.style);
         let (top, bottom, first_row) = match v.spec.active {
             Some(i) => {
                 let row = i.min(v.spec.count.saturating_sub(1)) / geo.cols;
-                let top = geo.pad_t + row as f32 * geo.stride_y;
-                (top, top + v.spec.item_h, row == 0)
+                let top = geo.row_top(row);
+                (top, top + geo.row_h(row), row == 0)
             }
             None => (0.0, 0.0, false),
         };
@@ -1560,6 +1800,8 @@ struct PaintCx<'a> {
     clip: Option<Rect>,
     seen: &'a mut HashSet<NodeKey>,
     fx_start: &'a mut HashMap<NodeKey, Instant>,
+    /// `effect_on_change`: the value each node showed last paint
+    fx_trig: &'a mut HashMap<NodeKey, u64>,
     scroll: &'a HashMap<NodeKey, ScrollState>,
     /// `text_on_glass`: whether each node last chose its dark-backdrop color
     auto_dark: &'a mut HashMap<NodeKey, bool>,
@@ -1996,11 +2238,17 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     // moving effect
     if let Some(e) = &node.effect {
         cx.seen.insert(node.key); // keeps its start time
+        // `effect_on_change`: a new value restarts it; the first value seen only gets recorded
+        if let Some(t) = node.fx_change {
+            if cx.fx_trig.insert(node.key, t).is_some_and(|old| old != t) {
+                cx.fx_start.insert(node.key, cx.now);
+            }
+        }
         let reduce = gui_core::reduce_motion();
         let run: Option<Option<f32>> = match e.duration_ms {
             None => (!e.live || !reduce).then_some(None),
             Some(d) if !reduce => {
-                let start = if node.fx_click {
+                let start = if node.fx_click || node.fx_change.is_some() {
                     cx.fx_start.get(&node.key).copied()
                 } else {
                     Some(*cx.fx_start.entry(node.key).or_insert(cx.now))
@@ -2560,6 +2808,7 @@ pub struct Ui<A: App> {
     pressed: Option<NodeKey>,
     /// when a timed element effect started (by appearing or by a click)
     fx_start: HashMap<NodeKey, Instant>,
+    fx_trig: HashMap<NodeKey, u64>,
     /// elements clicked since the last paint whose effect should start
     fx_clicked: Vec<NodeKey>,
     /// window-wide effects started with `fx::play`
@@ -2604,6 +2853,8 @@ pub struct Ui<A: App> {
     /// cursor cell of virtual lists moved by keys since the last build (the app hasn't
     /// handed the new value back yet; quick repeats must not read a stale one)
     virt_cursor: HashMap<NodeKey, usize>,
+    /// the focus the cursor of a virtual list last followed
+    cursor_focus: Option<NodeKey>,
     /// cursor cell each virtual list had when it was last scrolled into view
     virt_seen: HashMap<NodeKey, Option<usize>>,
 }
@@ -2647,6 +2898,7 @@ impl<A: App> Ui<A> {
             active: HashSet::new(),
             pressed: None,
             fx_start: HashMap::new(),
+            fx_trig: HashMap::new(),
             fx_clicked: Vec::new(),
             fx_once: Vec::new(),
             focused: None,
@@ -2675,6 +2927,7 @@ impl<A: App> Ui<A> {
             relayout_next: false,
             swallow_char: false,
             virt_cursor: HashMap::new(),
+            cursor_focus: None,
             virt_seen: HashMap::new(),
         }
     }
@@ -2979,6 +3232,42 @@ impl<A: App> Ui<A> {
 
     /// Like `event` with an explicit clock (multi-click timing); used by tests.
     pub fn event_at(&mut self, e: Event, now: Instant) -> bool {
+        let redraw = self.event_inner(e, now);
+        self.cursor_follows_focus() || redraw
+    }
+
+    /// A cell of a virtual list with `on_cell_active` got the focus (Tab, a click, `set_focus`):
+    /// its index becomes the cursor, so the highlight and the arrow keys carry on from there.
+    fn cursor_follows_focus(&mut self) -> bool {
+        if self.focused == self.cursor_focus {
+            return false;
+        }
+        self.cursor_focus = self.focused;
+        let found = {
+            let path = self.key_path();
+            path.windows(2).find_map(|w| {
+                let v = w[0].virt.as_ref()?;
+                let f = v.spec.on_active.as_ref()?;
+                let pos = w[0].children.iter().position(|c| c.key == w[1].key)?;
+                let i = v.realized.as_ref()?.first + pos;
+                let cur = self.virt_cursor.get(&w[0].key).copied().or(v.spec.active);
+                (cur != Some(i)).then(|| (w[0].key, i, f(i)))
+            })
+        };
+        let Some((key, i, msg)) = found else { return false };
+        self.virt_cursor.insert(key, i);
+        self.dispatch(Some(msg));
+        true
+    }
+
+    fn event_inner(&mut self, e: Event, now: Instant) -> bool {
+        match &e {
+            Event::MouseDown { mods, .. } | Event::MouseUp { mods, .. } => {
+                gui_core::set_modifiers(*mods)
+            }
+            Event::KeyDown(k) | Event::KeyUp(k) => gui_core::set_modifiers(k.mods),
+            _ => {}
+        }
         match e {
             Event::MouseMove(p) => {
                 self.pointer = Some(p);
@@ -3667,13 +3956,14 @@ impl<A: App> Ui<A> {
         let (msg, new) = {
             let (_, path) = self.find(key)?;
             let n = path.last()?;
-            let v = &n.virt.as_ref()?.spec;
+            let vn = n.virt.as_ref()?;
+            let v = &vn.spec;
             let cur = self.virt_cursor.get(&key).copied().or(v.active);
             if nav == Nav::Activate {
                 let i = cur?.min(v.count.checked_sub(1)?);
                 return v.on_activate.as_ref().map(|f| f(i));
             }
-            let geo = virt_geo(v, n.rect.w, &n.style);
+            let geo = virt_geo(vn, n.rect.w, &n.style);
             let page = ((n.rect.h / geo.stride_y).floor() as usize).max(1);
             let new = nav_target(nav, cur, v.count, geo.cols, page)?;
             let msg = if Some(new) == cur {
@@ -4098,7 +4388,8 @@ impl<A: App> Ui<A> {
             }
             // focus must point at a node that still exists and is still focusable
             if let Some(f) = self.focused {
-                if !r.focus_order.contains(&f) {
+                // cells of a virtual list are built later: judge those after they exist
+                if !r.focus_order.contains(&f) && !r.has_virtual {
                     self.focused = None;
                 }
             }
@@ -4147,6 +4438,12 @@ impl<A: App> Ui<A> {
                         self.focused = None;
                     }
                 }
+            }
+        }
+
+        if let Some(f) = self.focused {
+            if !self.root.as_ref().is_some_and(|r| r.focus_order.contains(&f) || has_key(r, f)) {
+                self.focused = None;
             }
         }
 
@@ -4226,6 +4523,7 @@ impl<A: App> Ui<A> {
             clip: None,
             seen: &mut seen,
             fx_start: &mut self.fx_start,
+            fx_trig: &mut self.fx_trig,
             scroll: &self.scroll,
             auto_dark: &mut self.auto_dark,
             bar_hot: self.bar_drag.map(|d| (d.key, d.axis)).or(self.bar_hot),
@@ -4392,6 +4690,7 @@ impl<A: App> Ui<A> {
             }
         }
         self.fx_start.retain(|k, _| seen.contains(k));
+        self.fx_trig.retain(|k, _| seen.contains(k));
         self.anims.retain(|k, _| seen.contains(k));
         self.keyframes.retain(|k, _| seen.contains(k));
         self.layout_anims.retain(|k, _| seen.contains(k));
@@ -4521,6 +4820,7 @@ fn to_taffy(s: &StyleRefinement) -> taffy::Style {
         flex_basis: dim(s.basis),
         flex_grow: s.flex_grow.unwrap_or(0.0),
         flex_shrink: s.flex_shrink.unwrap_or(0.0),
+        aspect_ratio: s.aspect_ratio.filter(|r| r.is_finite() && *r > 0.0),
         ..Default::default()
     }
 }
@@ -4528,6 +4828,18 @@ fn to_taffy(s: &StyleRefinement) -> taffy::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aspect_ratio_and_no_shrink_reach_the_layout_engine() {
+        use gui_style::Styled as _;
+        let s = div::<()>().aspect_ratio(16.0 / 9.0).no_shrink().h_auto();
+        let t = to_taffy(&s.style);
+        assert_eq!(t.aspect_ratio, Some(16.0 / 9.0));
+        assert_eq!(t.flex_shrink, 0.0);
+        assert_eq!(to_taffy(&div::<()>().aspect_ratio(f32::NAN).style).aspect_ratio, None);
+        assert_eq!(to_taffy(&div::<()>().aspect_ratio(-1.0).style).aspect_ratio, None);
+    }
+
     use crate::{div, text};
 
     struct Fixed;

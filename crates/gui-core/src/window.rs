@@ -73,6 +73,8 @@ pub trait WindowControl {
     fn quit(&self) {}
     /// Show or hide the window (it stays alive).
     fn set_visible(&self, _on: bool) {}
+    /// Restore if minimized, show if hidden, and raise above the other windows.
+    fn bring_to_front(&self) {}
     /// Whether the window is visible.
     fn is_visible(&self) -> bool {
         true
@@ -111,6 +113,41 @@ thread_local! {
 /// Install the backend's window control.
 pub fn set_window_control(c: Box<dyn WindowControl>) {
     WINDOW.with(|w| *w.borrow_mut() = Some(c));
+}
+
+/// 0 = not decided yet (read `GUI_DEBUG_BOXES`), 1 = off, 2 = on
+static DEBUG_BOXES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the hover outline + size tag is on: set by `GUI_DEBUG_BOXES=1` at start, or at run
+/// time by [`Window::set_debug_boxes`]. Any thread.
+pub fn debug_boxes() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    match DEBUG_BOXES.load(Relaxed) {
+        0 => {
+            let on = std::env::var("GUI_DEBUG_BOXES").is_ok_and(|v| v != "0" && !v.is_empty());
+            DEBUG_BOXES.store(if on { 2 } else { 1 }, Relaxed);
+            on
+        }
+        v => v == 2,
+    }
+}
+
+type FrontHook = Box<dyn Fn() + Send + Sync>;
+static FRONT: std::sync::Mutex<Option<FrontHook>> = std::sync::Mutex::new(None);
+
+/// Install the backend's thread-safe "bring the window to the front" hook.
+pub fn set_front_hook(f: impl Fn() + Send + Sync + 'static) {
+    *FRONT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+}
+
+/// [`Window::bring_to_front`] from **any thread**: a key remapper, a hotkey thread, a socket
+/// reader. `gui::window()` only works on the UI thread (on another thread it silently does
+/// nothing); this one posts the request to the window, which carries it out on the UI thread.
+/// Does nothing before the window exists.
+pub fn bring_to_front() {
+    if let Some(f) = &*FRONT.lock().unwrap_or_else(|e| e.into_inner()) {
+        f();
+    }
 }
 
 /// True while a non-opaque backdrop is active: the renderer then clears to transparent so the
@@ -207,6 +244,31 @@ impl Window {
     /// and in front.
     pub fn set_visible(&self, on: bool) {
         with((), |c| c.set_visible(on))
+    }
+    /// Bring the window to the front: restored if minimized, shown if hidden (a tray app),
+    /// raised above the other windows and given the keyboard focus, even when the app is in the
+    /// background (a global hotkey, a key remapper, IPC): the input queue is attached to the
+    /// foreground thread for the moment of the switch. Windows can still refuse in rare cases
+    /// (a fullscreen game, an elevated foreground window); the window is then raised and its
+    /// taskbar button flashes. Does not change `set_topmost`.
+    pub fn bring_to_front(&self) {
+        with((), |c| c.bring_to_front())
+    }
+    /// Turn the debug boxes on or off: the element under the pointer is outlined and tagged with
+    /// its size (`W x H`, logical px). Same as starting with `GUI_DEBUG_BOXES=1`. Takes effect at
+    /// the next repaint (moving the pointer is enough).
+    pub fn set_debug_boxes(&self, on: bool) {
+        DEBUG_BOXES.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Whether the debug boxes are on.
+    pub fn debug_boxes(&self) -> bool {
+        debug_boxes()
+    }
+    /// Flip the debug boxes; returns the new state.
+    pub fn toggle_debug_boxes(&self) -> bool {
+        let on = !debug_boxes();
+        self.set_debug_boxes(on);
+        on
     }
     /// Whether the window is visible.
     pub fn is_visible(&self) -> bool {

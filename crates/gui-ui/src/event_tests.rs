@@ -3191,3 +3191,304 @@ fn shift_pressed_or_released_mid_drag_reaches_the_drag_handler_at_once() {
     h.mv(30.0, 10.0);
     assert_eq!(h.log().last().copied(), Some("drag shift=true"));
 }
+
+// ---- line_clamp / truncate
+
+fn clamp_in(el: Element<String>) -> Element<String> {
+    root().child(div().w_px(100.0).flex_col().child(el).child(text("next")))
+}
+
+fn run(v: fn(&Probe) -> Element<String>) -> Vec<(String, f32)> {
+    texts(&mut probe(v), 300.0, 300.0, 0, Instant::now())
+}
+
+#[test]
+fn truncate_cuts_one_line_with_an_ellipsis() {
+    let out = run(|_| clamp_in(text("the quick brown fox").truncate()));
+    assert_eq!(lines_of(&out), ["the quick\u{2026}", "next"], "{out:?}");
+    assert_eq!(out[1].1, 20.0, "one line high");
+}
+
+#[test]
+fn truncate_leaves_a_short_text_alone() {
+    let out = run(|_| clamp_in(text("short").truncate()));
+    assert_eq!(lines_of(&out), ["short", "next"]);
+}
+
+#[test]
+fn line_clamp_keeps_n_lines_and_ends_the_last_with_an_ellipsis() {
+    let out = run(|_| clamp_in(text("aaaa bbbb cccc dddd eeee").line_clamp(2)));
+    assert_eq!(lines_of(&out), ["aaaa bbbb", "cccc dddd\u{2026}", "next"], "{out:?}");
+    assert_eq!(out[2].1, 40.0, "two lines high");
+}
+
+#[test]
+fn line_clamp_that_fits_changes_nothing() {
+    let out = run(|_| clamp_in(text("aaaa bbbb cccc dddd").line_clamp(3)));
+    assert_eq!(lines_of(&out), ["aaaa bbbb", "cccc dddd", "next"]);
+}
+
+// ---- style(|s| ..) and when(..)
+
+#[test]
+fn style_closure_and_when_set_styles_in_one_go() {
+    use gui_style::Styled as _;
+    let on = div::<String>()
+        .bg(Color::BLACK)
+        .style(|s| match 1 {
+            1 => s.bg(Color::WHITE).p(2.0),
+            _ => s,
+        });
+    assert_eq!(on.style.bg, Some(Color::WHITE), "the closure's bg wins over the earlier one");
+    assert_eq!(on.style.padding[0], Some(8.0));
+    let off = div::<String>().bg(Color::BLACK).style(|s| s);
+    assert_eq!(off.style.bg, Some(Color::BLACK), "an empty style changes nothing");
+    let w = div::<String>().when(false, |d| d.bg(Color::WHITE));
+    assert_eq!(w.style.bg, None);
+    let w = div::<String>().when(true, |d| d.bg(Color::WHITE));
+    assert_eq!(w.style.bg, Some(Color::WHITE));
+}
+
+// ---- effect_on_change
+
+fn change_view(p: &Probe) -> Element<String> {
+    root()
+        .child(div().w_px(50.0).h_px(20.0).on_click("tab".to_string()))
+        .child(
+            div()
+                .w_px(100.0)
+                .h_px(40.0)
+                .effect_on_change(p.log.len(), gui_core::fx::Effect::new("x").duration_ms(500.0)),
+        )
+}
+
+fn effects_now(h: &mut H) -> usize {
+    let now = h.now();
+    let f = h.ui.paint(200.0, 200.0, &mut Fixed, now);
+    f.cmds.iter().filter(|c| matches!(c, DrawCmd::Effect { .. })).count()
+}
+
+#[test]
+fn effect_on_change_plays_when_the_value_changes_and_not_at_first() {
+    let mut h = H::new(change_view);
+    assert_eq!(effects_now(&mut h), 0, "an initial value does not play");
+    h.ms += 100;
+    assert_eq!(effects_now(&mut h), 0);
+    h.click(10.0, 10.0); // the log grows: the watched value changes
+    assert_eq!(h.log(), ["tab"]);
+    assert_eq!(effects_now(&mut h), 1, "plays after the change");
+    h.ms += 300;
+    assert_eq!(effects_now(&mut h), 1, "still within 500 ms");
+    h.ms += 400;
+    assert_eq!(effects_now(&mut h), 0, "and ends");
+    h.click(10.0, 10.0);
+    assert_eq!(effects_now(&mut h), 1, "plays again on the next change");
+}
+
+// ---- modifiers at click time
+
+fn mods_view(_: &Probe) -> Element<String> {
+    root().child(
+        div()
+            .w_px(50.0)
+            .h_px(20.0)
+            .on_click_mods(|m| format!("ctrl={} shift={}", m.ctrl, m.shift)),
+    )
+}
+
+#[test]
+fn a_click_knows_which_modifiers_were_held_and_gui_modifiers_follows_key_events() {
+    let ctrl = Modifiers { ctrl: true, ..NO_MODS };
+    let mut h = H::new(mods_view);
+    h.click(10.0, 10.0);
+    h.send(Event::MouseDown { pos: Point { x: 10.0, y: 10.0 }, button: MouseButton::Left, mods: ctrl });
+    h.send(Event::MouseUp { pos: Point { x: 10.0, y: 10.0 }, button: MouseButton::Left, mods: ctrl });
+    assert_eq!(h.log(), ["ctrl=false shift=false", "ctrl=true shift=false"]);
+    h.send(Event::KeyDown(KeyEvent { key: Key::Other(0x10), mods: Modifiers { shift: true, ..NO_MODS }, repeat: false }));
+    assert!(gui_core::modifiers().shift && !gui_core::modifiers().ctrl);
+    h.send(Event::KeyUp(KeyEvent { key: Key::Other(0x10), mods: NO_MODS, repeat: false }));
+    assert_eq!(gui_core::modifiers(), NO_MODS);
+}
+
+// ------------------------------------------- virtual lists: heights, focus, overlays in cells
+
+fn row_height(i: usize) -> f32 {
+    if i % 2 == 0 { 20.0 } else { 40.0 }
+}
+
+fn vheights_view(_: &Probe) -> Element<String> {
+    root().child(
+        crate::virtual_list_heights(1000, row_height, |i| {
+            BUILT.with(|b| b.borrow_mut().push(i));
+            div().bg(red()).on_pointer_down(move |_| Some(format!("row {i}")))
+        })
+        .w_px(100.0)
+        .h_px(100.0),
+    )
+}
+
+#[test]
+fn rows_of_different_heights_stack_at_their_own_offsets() {
+    built();
+    let mut h = H::new(vheights_view);
+    let ys = drawn_rows(&mut h);
+    // 20, 40, 20, 40 ...: tops at 0, 20, 60, 80, 120
+    assert_eq!(&ys[..4], &[0.0, 20.0, 60.0, 80.0], "{ys:?}");
+    // only rows that reach the 100 px window (plus overscan) are built
+    let b = built();
+    assert!(b.contains(&3) && !b.contains(&50), "{b:?}");
+    h.down(10.0, 30.0); // inside the 40 px row 1
+    h.down(10.0, 70.0); // inside row 2 (60..80)
+    assert_eq!(h.log(), ["row 1", "row 2"]);
+}
+
+#[test]
+fn a_variable_list_is_as_tall_as_all_its_rows() {
+    let mut h = H::new(vheights_view);
+    for _ in 0..800 {
+        h.send(Event::Wheel { pos: Point { x: 10.0, y: 10.0 }, dx: 0.0, dy: -10.0 });
+    }
+    h.settle();
+    // 500 rows of 20 + 500 of 40 = 30000 px
+    let max = h.ui.scroll.values().map(|s| s.target.1).fold(0.0, f32::max);
+    assert!((max - 29_900.0).abs() < 1.0, "{max}");
+}
+
+fn focus_cells_view(p: &Probe) -> Element<String> {
+    let _ = p;
+    root().child(
+        crate::virtual_list(50, 20.0, |i| div().bg(red()).focusable().name(format!("c{i}")))
+            .on_cell_active(|i| format!("active:{i}"))
+            .w_px(100.0)
+            .h_px(100.0),
+    )
+}
+
+#[test]
+fn the_cursor_follows_the_focus_into_a_cell() {
+    let mut h = H::new(focus_cells_view);
+    h.key(Key::Tab);
+    assert_eq!(h.log(), ["active:0"]);
+    h.key(Key::Tab);
+    let l = h.log();
+    assert_eq!(l.last(), Some(&"active:1"), "{l:?} focus {:?}", h.ui.focused);
+}
+
+fn cell_overlay_view(p: &Probe) -> Element<String> {
+    let open = is_dialog_open(p);
+    root().child(
+        crate::virtual_list(50, 20.0, move |i| {
+            let c = div().bg(red()).on_click(if i == 1 { "open".to_string() } else { "x".to_string() });
+            if i == 1 && open {
+                c.overlay(Overlay::new(
+                    div().w_px(30.0).h_px(30.0).on_click("inner".to_string()),
+                    Placement::Center,
+                ))
+            } else {
+                c
+            }
+        })
+        .w_px(100.0)
+        .h_px(100.0),
+    )
+}
+
+#[test]
+fn a_cell_can_open_an_overlay() {
+    let mut h = H::new(cell_overlay_view);
+    assert_eq!(h.ui.root.as_ref().unwrap().overlays.len(), 0);
+    h.click(10.0, 30.0); // row 1: opens its overlay
+    h.settle();
+    assert_eq!(h.ui.root.as_ref().unwrap().overlays.len(), 1, "{:?}", h.log());
+    h.click(100.0, 100.0); // the overlay is centered in the cell: its own click answers
+    assert_eq!(h.log().last(), Some(&"inner"));
+}
+
+thread_local! {
+    static DIRS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn cell_builders_see_which_way_the_list_scrolls() {
+    DIRS.with(|d| d.borrow_mut().clear());
+    let mut h = H::new(|_| {
+        root().child(
+            crate::virtual_list(1000, 20.0, |_| {
+                DIRS.with(|d| d.borrow_mut().push(crate::scroll_direction()));
+                div().bg(red())
+            })
+            .w_px(100.0)
+            .h_px(100.0),
+        )
+    });
+    let wheel = |h: &mut H, dy: f32| {
+        h.send(Event::Wheel { pos: Point { x: 10.0, y: 10.0 }, dx: 0.0, dy });
+        h.settle();
+    };
+    DIRS.with(|d| d.borrow_mut().clear());
+    wheel(&mut h, -3.0); // down
+    let down = DIRS.with(|d| std::mem::take(&mut *d.borrow_mut()));
+    assert!(!down.is_empty() && down.iter().all(|&d| d == 1.0), "{down:?}");
+    wheel(&mut h, 3.0); // back up
+    wheel(&mut h, 3.0);
+    let up = DIRS.with(|d| d.borrow().clone());
+    assert!(up.contains(&-1.0), "{up:?}");
+}
+
+fn typing_dialog_view(p: &Probe) -> Element<String> {
+    root().overlay_if(is_dialog_open(p), || {
+        Overlay::new(
+            div().w_px(80.0).h_px(60.0).child(
+                div().w_px(80.0).h_px(20.0).focusable().on_char(|_| None).name("field"),
+            ),
+            Placement::Center,
+        )
+        .modal()
+        .on_dismiss("close".to_string())
+    })
+    .child(div().w_px(100.0).h_px(30.0).on_click("open".to_string()))
+}
+
+#[test]
+fn esc_closes_a_dialog_while_a_field_in_it_has_the_focus() {
+    let mut h = H::new(typing_dialog_view);
+    h.click(10.0, 10.0); // open
+    h.ui.focus_named("field");
+    h.key(Key::Escape);
+    assert_eq!(h.log().last(), Some(&"close"), "{:?}", h.log());
+}
+
+#[test]
+fn a_global_typing_bind_fires_in_a_dialog_with_a_field() {
+    let mut h = H::with_keys(typing_dialog_view, || {
+        Keymap::new().bind_typing("esc", Action::msg("esc".to_string())).global()
+    });
+    h.click(10.0, 10.0);
+    h.ui.focus_named("field");
+    h.key(Key::Escape);
+    assert_eq!(h.log().last(), Some(&"esc"), "{:?}", h.log());
+}
+
+#[test]
+fn a_plain_typing_bind_is_silent_behind_a_modal_dialog() {
+    let mut h = H::with_keys(typing_dialog_view, || {
+        Keymap::new().bind_typing("esc", Action::msg("esc".to_string()))
+    });
+    h.click(10.0, 10.0);
+    h.ui.focus_named("field");
+    h.key(Key::Escape);
+    assert!(!h.log().contains(&"esc"), "{:?}", h.log());
+}
+
+#[test]
+fn the_last_effect_call_wins_with_its_own_trigger() {
+    let e: Element<String> = div()
+        .effect_on_change(1, gui_core::fx::Effect::new("a"))
+        .effect(gui_core::fx::Effect::new("b"));
+    assert_eq!(e.effect.as_ref().map(|x| &*x.name), Some("b"));
+    assert!(e.effect_change.is_none() && !e.effect_click);
+    let e: Element<String> = div()
+        .effect(gui_core::fx::Effect::new("b"))
+        .effect_on_change(2, gui_core::fx::Effect::new("a"));
+    assert!(e.effect_change.is_some());
+}

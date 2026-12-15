@@ -15,6 +15,8 @@ tree_row(depth, "src", Some(expanded), selected, Msg::Toggle(id))   // build a t
 ```
 
 ![tabs](../img/widgets/dark/tabs.png)
+
+In a glass theme the selected tab's lens **slides** to the new tab (220 ms). It is placed from the rects the previous frame measured (`rect_of`), so the very first frame draws the lens on the tab itself and later frames glide.
 ![accordion](../img/widgets/dark/accordion.png)
 ![list view](../img/widgets/dark/list-view.png)
 ![table](../img/widgets/dark/table.png)

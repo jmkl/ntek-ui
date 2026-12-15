@@ -10,3 +10,4 @@ edit-url-template = "https://github.com/jmkl/ntek-ui/edit/main/docs/book/{path}"
 site-url = "/ntek-ui/"
 default-theme = "navy"
 preferred-dark-theme = "navy"
+additional-css = ["main.css"]

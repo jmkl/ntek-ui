@@ -24,3 +24,18 @@ descendants; the nearest setting wins; settings on the widget itself win over ev
 Widget defaults come from the theme (`theme::spec(cx)`, `body_size(cx)`, `small_size(cx)`).
 Your own widget: `impl Widget<Msg> for MyThing { fn view(self, cx: &WidgetCx) -> Element<Msg> }`
 and `MyThing{..}.build()`.
+
+# Breaking changes since the builder API
+
+| Before | Now |
+|---|---|
+| `slider(v, \|v\| Msg)` / `range_slider(&r, \|r\| Msg)` | `slider(v, \|v, commit\| Msg)` / `range_slider(&r, \|r, commit\| Msg)`: `commit` is `true` once, when the drag ends (and for a click on a pip arrow or a key press); stream values with `false` |
+| `Pips::StopLabels`, tick lines, one mark per step | removed. Pips are small clickable **arrows**: `Pips::Ends / Steps / Labeled / Stops`. A click on an arrow moves the nearest handle there |
+| `.stops([..])`: a drag snaps to the stops | a drag is free (step resolution only); **hold Shift** to be pulled onto a stop within 10 px |
+| `ViewCx` is `Copy` | `ViewCx` is `Clone` (it carries `focused`); read it with `cx.has_focus("name")` |
+| the app `Keymap` and the page's `.hotkey(..)`s fire while a dialog is open | a modal overlay shuts them out. A keymap bind that must still fire: `.bind(..).global()`. Element hotkeys: top-most layer, then the focused element, then the rest |
+| `flex_1()` kept CSS's `min-height: auto` (a long list pushed its parent past the window) | `flex_1()` also sets `min_w` / `min_h` to 0 (your own `min_*` still wins) |
+| `PointerEvent::mods` fixed at the press during a drag | live: pressing or releasing Shift/Ctrl/Alt mid-drag re-runs `on_pointer_drag` at once |
+| `text(..)` could only wrap or `nowrap()` | `truncate()`, `line_clamp(n)` (with "…") |
+| hand-written `if cond { d = d.bg(..) }` | `.style(\|s\| ..)`, `.when(cond, \|e\| ..)` |
+| `.hover(|s| s.w(..))`, `.active(|s| s.p(..))`, `line_clamp` / `text_size` / `gap` ... inside a state layer | Compile error now: state layers (`hover`, `active`, `focus`, `focus_inside`, `group_*`, `when_disabled`, `hover_of` ...) take a paint-only `StateStyle`. These fields never took effect there (layout is not redone on hover). Keep the state in your model and use `.when(cond, |e| ..)` |

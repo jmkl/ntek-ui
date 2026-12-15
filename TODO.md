@@ -32,7 +32,8 @@
 [x] `.hover_of("name", |s| ..)` / `.active_of` / `.focus_of` / `.style_of(name, Trigger, ..)`: an element restyles another element by `.name(..)` while its own state holds (child styles its parent); visual properties only
 [x] `.group_hover(|s| ..)`: a child restyles while the pointer is over it or any ancestor (hover-revealed card buttons); pointer only, never keyboard
 [x] glass widgets (v1): `theme::apply("glass")` / `"glass-light"` (or `ThemeDef.glass = Some(params)`): menus, select dropdowns, dialogs and toasts become frosted glass, tab bars a pane with the selected tab as a lens; `theme::glass_surface(el)` for your own popups
-[ ] glass widgets (later): sliding lens (needs a measured pill, like hyperglass), segmented / list / menu-hover as lenses, glass for inline cards (each costs a backdrop copy)
+[x] glass widgets: sliding lens under the selected tab (`tabs`, measured with `rect_of`, untested on Windows)
+[ ] glass widgets (later): sliding lens for list selection (needs scroll-aware rects) and menu hover, glass for inline cards (each costs a backdrop copy)
 [ ] glass later: WGC is default now (GDI 40 ms vs WGC 15 ms; still one full CPU readback: share the texture with wgpu, or copy a region plus guard band, NOT a bare region: it lags while the window moves), skip capture while the window is fully covered, lens slot manager, dock-style shapes
 [x] debug: `GUI_DEBUG_BOXES=1` outlines every element in its own colour (layout debugging)
 [x] text optically centered: `TextSystem::cap_shift` nudges text so capitals sit mid line box (verify on Windows)
@@ -66,7 +67,7 @@
 
 - [x] virtualized list/grid: virtual_list / virtual_grid (fixed cells, only visible rows built, 200k cells ~0.1 ms/frame in the offline harness); gallery "Big grid" page (3000 thumbnails + name filter)
 - [x] draggable scrollbar thumb on every scroll container (hover widens it; the rest of the edge still clicks through)
-- [ ] virtual lists: variable row heights, keyboard cell navigation, overlays inside cells
+- [x] virtual lists: variable row heights (`virtual_list_heights`), cursor follows focus, overlays inside cells (untested on Windows)
 
 ## Keyboard & tray (done this round)
 - `App::keys()` -> `Keymap` (bind / bind_typing / bind_repeat); actions Focus / Press / Nav / Msg / Blur on elements named with `.name(..)`; `Element::hotkey("ctrl+k")`; virtual lists: `active_cell`, `on_cell_active`, `on_cell_activate`.
@@ -126,7 +127,7 @@
 - [x] knobs (slider/toggle) become glass while pressed; press scale/shimmer on controls
 - [ ] glass morphing container (`GlassEffectContainer`): merge nearby glass shapes in the renderer
 - [x] scroll edge effect under bars; background extension under sidebars
-- [ ] Reduce Transparency / Increase Contrast / Reduce Motion fallbacks from Windows settings
+- [x] Reduce Transparency / Increase Contrast / Reduce Motion fallbacks from Windows settings (`gui::accessibility()`, read in `gui-platform/sys.rs`, honored by theme, HyperGlass and the animation system; `GUI_REDUCE_*` env vars force them)
 - [ ] verify on Windows: clear variant looks (blur 0.3x, lum 1.0, tint 0.15x are first guesses), prominent tint, specular border, text contrast in hyper palette
 
 ## Threads (out84)
@@ -168,9 +169,26 @@
 - [x] shader effects (`gui::fx`): WGSL post-process registry, `Effect`, `Element::effect`, `fx::set_screen`, `DrawCmd::Effect`, renderer pass in `gui-render/src/fx.rs` (**GPU side not compiled offline: verify on Windows**; error scope is `push_error_scope(..)` guard + `.pop()` in wgpu 30); gallery Window page has Ripple / Vignette
 - [x] fx timed effects: `Effect::duration_ms/color`, `Element::effect_on_click`, `fx::play`, `u.t/progress/dt/frame/color`, Shadertoy `mainImage` mode (**renderer side uncompiled offline**)
 - [x] shader studio (`examples/shaderlab`): folder of .wgsl files + watcher (Live Preview), targets Button / TextInput / Card / Canvas / Window, always or on click, `// @param` sliders, API reference panel; `TextInput::highlight` stays in the library
-- [ ] studio: per-shader saved slider values, error line numbers shown next to the file name, recompile warm-up for on-click effects
+- [x] studio: per-shader saved slider values (kept while the studio runs), compile error shows `line N:`
+- [ ] studio: recompile warm-up for on-click effects
 - [x] slider and range_slider: `on_change(value, Commit)` (commit = drag released / key step / reset); pips row height was in the wrong unit (huge blank space)
 - [x] slider / range_slider performance: pips are clickable arrows (no per-step elements; was ~800 for 0..4096 step 5), O(log n) snapping, no layout transitions while dragging (paint-only scale for the held handle)
 - [x] shortcut priority: top layer > focus > rest; a modal shuts out page hotkeys and the keymap (`.global()` opts a bind in); `cx.has_focus(name)`
 - [x] range_slider: free drag, Shift snaps to stops; pressing the rail focuses the taken handle (arrow keys work)
+- [x] SHADER.md: an LLM brief for writing shaders (API, rules and traps, examples)
+- [x] `flex_1()` also sets min_w/min_h 0 (a flex_1 column with a scroll box inside no longer needs min_h(0.0))
+- [x] `aspect_ratio`, `no_shrink`, `w_auto`/`h_auto`, `Element::keep_aspect` (an image that keeps its place beside a scrolling list)
+- [x] text clamping: `truncate()`, `line_clamp(n)` (ellipsis)
+- [x] `Styled::style(|s| ..)` and `Styled::when(cond, |e| ..)`
+- [x] `Element::effect_on_change(value, effect)`: play an effect when a value (tab, status) changes
+- [x] `gui::modifiers()` and `Element::on_click_mods(|mods| ..)`
 - [ ] fx: per-element shard "explode" effect (captures a rectangle, draws triangle shards); effect parameters animated by the `Animation` system
+- [x] color picker: the square's marker no longer jumps to the left edge at black (saturation/value remembered) and is no longer clipped at the corners
+- [x] `scroll_direction()` / `scroll_delta()` for virtual-list cell builders (enter animations by scroll direction)
+- [x] `Button::soft_opacity(a)`: soft (daisyUI btn-soft) look with a chosen tint strength
+- [x] `gui::window().bring_to_front()` (untested on Windows)
+- [x] `gui::bring_to_front()` callable from any thread (`gui::window()` is UI-thread only)
+- [x] `window().set_debug_boxes(on)` / `toggle_debug_boxes()` / `debug_boxes()`
+- [x] effects: `.effect*` calls replace each other (one slot per element); documented the nesting workaround
+- [x] state layers (`hover`/`active`/`focus`/...) take a paint-only `StateStyle`: layout fields are a compile error instead of a silent no-op
+- [ ] (maybe) expand-on-hover text / layout in hover: needs relayout on hover change + enter-small/leave-large hysteresis (flicker loop), test on Windows

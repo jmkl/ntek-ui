@@ -4,6 +4,22 @@ Every method of the `Styled` trait, which `Element`, every widget (`Built`) and 
 
 ## General
 
+### `style`
+
+```rust
+fn style(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+```
+
+Style in one go, from a closure that may decide things as it builds: `.style(|s| match status { 1 => s.bg(t::accent()).text_color(t::text()), _ => s })`. The closure gets an empty style and returns it changed; it is laid over the element's own (later calls win), so every `Styled` method works inside, `hover(..)` included.
+
+### `when`
+
+```rust
+fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self
+```
+
+Change the element only when `cond` holds: `div().when(selected, |d| d.bg(t::accent()).text_color(t::text()))`. Unlike `style`, the closure gets the element itself, so it can add children or handlers too.
+
 ### `apply`
 
 ```rust
@@ -84,7 +100,7 @@ Clip and scroll on both axes.
 fn flex_1(self) -> Self
 ```
 
-CSS `flex: 1`: share the free space, may shrink below content size.
+CSS `flex: 1`: share the free space, and may shrink below content size. Unlike CSS it also sets `min_w` / `min_h` to 0 (unless you set them), so a `flex_1()` column holding a long list fits its parent and a scroll box inside it scrolls, with no `min_h(0.0)` to remember.
 
 ### `grow`
 
@@ -109,6 +125,38 @@ fn shrink(self) -> Self
 ```
 
 Allow shrinking below the natural size when the line is too short.
+
+### `no_shrink`
+
+```rust
+fn no_shrink(self) -> Self
+```
+
+Never shrink below the natural size, even when the line is too short (the default for most elements; use it to protect something from a sibling's `flex_1()`).
+
+### `w_auto`
+
+```rust
+fn w_auto(self) -> Self
+```
+
+Width follows the content / layout (undo a fixed width, e.g. the intrinsic size of an `image`).
+
+### `h_auto`
+
+```rust
+fn h_auto(self) -> Self
+```
+
+Height follows the content / layout (undo a fixed height, e.g. the intrinsic size of an `image`).
+
+### `aspect_ratio`
+
+```rust
+fn aspect_ratio(self, ratio: f32) -> Self
+```
+
+Keep `width / height = ratio` (`16.0 / 9.0`). Give one side a size (`w_frac(0.8)`, `w(40.0)`) and leave the other `auto`: the height follows the width, whatever the window size.
 
 ### `basis`
 
@@ -709,7 +757,7 @@ Upright text.
 ### `hover`
 
 ```rust
-fn hover(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+fn hover(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 ```
 
 `.hover(|s| s.bg(rgb(0x475569)))`
@@ -717,7 +765,7 @@ fn hover(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
 ### `group_active`
 
 ```rust
-fn group_active(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+fn group_active(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 ```
 
 While this element, or an ancestor, is the one being pressed (or dragged): a slider's knob turns to glass while the slider is held: `.group_active(|s| s.scale(1.1))`.
@@ -725,7 +773,7 @@ While this element, or an ancestor, is the one being pressed (or dragged): a sli
 ### `group_hover`
 
 ```rust
-fn group_hover(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+fn group_hover(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 ```
 
 While the pointer is over this element or any ancestor (a hovered card shows its buttons): `.group_hover(|s| s.opacity(1.0))`. Pointer only, keyboard focus never triggers it. Pair with a base `.opacity(0.0)` and `.transition(..)`.
@@ -733,7 +781,7 @@ While the pointer is over this element or any ancestor (a hovered card shows its
 ### `active`
 
 ```rust
-fn active(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+fn active(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 ```
 
 While pressed: `.active(|s| s.bg(rgb(0x1e293b)))`
@@ -741,7 +789,7 @@ While pressed: `.active(|s| s.bg(rgb(0x1e293b)))`
 ### `focus`
 
 ```rust
-fn focus(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+fn focus(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 ```
 
 While keyboard-focused: `.focus(|s| s.border(2.0).border_color(..))`
@@ -749,7 +797,7 @@ While keyboard-focused: `.focus(|s| s.border(2.0).border_color(..))`
 ### `focus_inside`
 
 ```rust
-fn focus_inside(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+fn focus_inside(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 ```
 
 While the element is the keyboard-focused one or inside it (a text field's caret).
@@ -757,7 +805,7 @@ While the element is the keyboard-focused one or inside it (a text field's caret
 ### `when_disabled`
 
 ```rust
-fn when_disabled(self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
+fn when_disabled(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 ```
 
 While the element (or an ancestor) is disabled.
@@ -769,6 +817,22 @@ fn nowrap(self) -> Self
 ```
 
 Keep text on a single line.
+
+### `line_clamp`
+
+```rust
+fn line_clamp(self, lines: u32) -> Self
+```
+
+Show at most `lines` lines of text; when more was cut, the last line ends in "…". Needs a width to cut at (a definite width, or a parent that limits it). The text keeps wrapping at words; combine with `nowrap()` to break only at `\n`.
+
+### `truncate`
+
+```rust
+fn truncate(self) -> Self
+```
+
+One line, ending in "…" when it does not fit (no wrapping). The text shrinks to the room its parent gives it, so put it in a row or column with a bounded width.
 
 ### `cursor`
 

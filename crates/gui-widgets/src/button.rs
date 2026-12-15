@@ -16,13 +16,27 @@ pub struct Button<M> {
     pub(crate) msg: M,
     pub(crate) tone: Tone,
     pub(crate) variant: Variant,
+    /// `.soft_opacity(a)`: the tint strength of a soft tone button at rest
+    pub(crate) soft_opacity: Option<f32>,
 }
 
 impl<M: Clone + 'static> Widget<M> for Button<M> {
     fn view(self, cx: &WidgetCx) -> Element<M> {
         let sp = t::spec(cx);
         let size = t::body_size(cx);
-        let p = paint(self.tone, self.variant);
+        let mut p = paint(self.tone, self.variant);
+        if let (Some(a), Variant::Soft, true, false) = (
+            self.soft_opacity,
+            self.variant,
+            self.tone != Tone::Neutral,
+            crate::hyper::active(),
+        ) {
+            let a = a.clamp(0.0, 1.0);
+            let c = self.tone.color();
+            p.rest = c.with_alpha(a);
+            p.hover = c.with_alpha((a + 0.10).min(1.0));
+            p.press = c.with_alpha((a + 0.18).min(1.0));
+        }
         let own = cx.text_color();
         // a soft tinted button on glass: its own tone color would sit on the same tint
         let soft_glass = crate::hyper::active()
@@ -150,6 +164,7 @@ pub fn button<M: Clone + 'static>(label: impl Into<String>, msg: M) -> Built<But
         msg,
         tone: Tone::Primary,
         variant: Variant::Solid,
+        soft_opacity: None,
     }
     .build()
 }
@@ -163,6 +178,7 @@ pub fn icon_button<M: Clone + 'static>(glyph: Icon, msg: M) -> Built<Button<M>, 
         msg,
         tone: Tone::Neutral,
         variant: Variant::Soft,
+        soft_opacity: None,
     }
     .build()
 }
@@ -183,6 +199,16 @@ impl<M: Clone + 'static> Built<Button<M>, M> {
     /// Shorthand for `.variant(Variant::Soft)`.
     pub fn soft(self) -> Self {
         self.variant(Variant::Soft)
+    }
+
+    /// A soft button whose tone tint has strength `a` (0..1) at rest, like daisyUI's `btn-soft`:
+    /// the fill is the tone color at that opacity and the text is the tone color. Hover adds
+    /// 0.10, pressed 0.18. The default is 0.16 (0.22 in HyperGlass, where the tint is a glass
+    /// lens and this has no effect). Neutral tone keeps its raised-surface look.
+    pub fn soft_opacity(mut self, a: f32) -> Self {
+        self.widget.variant = Variant::Soft;
+        self.widget.soft_opacity = Some(a);
+        self
     }
 
     /// Shorthand for `.variant(Variant::Ghost)`.

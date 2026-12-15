@@ -1,7 +1,7 @@
 //! Shader studio: try WGSL effects (`gui::fx`) on real widgets, with your own editor.
 //!
 //! * Point it at a folder: every `*.wgsl` in it is listed. Edit the file in any editor (Helix, ...).
-//! * **Live Preview** on: the file is watched and re-applied when it changes. Off: press Apply.
+//! * **Live Preview** checked: the file is watched and re-applied when it changes; if it fails to compile it is stopped until the file changes again. Unchecked: press Apply.
 //! * Pick what the effect runs on (a button, a text input, a card, the whole preview, the whole window) and
 //!   whether it runs always or plays once per click.
 //! * Sliders drive `u.params`; a shader names its own with `// @param 0 Label min max default` (see `meta.rs`).
@@ -140,8 +140,12 @@ struct Studio {
     error: Option<String>,
     /// the file changed on disk and has not been applied (Live Preview off)
     dirty: bool,
+    /// the shader failed to compile: it is taken off every target (nothing retries) until the file changes again or Apply is pressed
+    stopped: bool,
     meta: [Param; 4],
     params: [f32; 4],
+    /// slider values per file name, kept while the studio runs
+    saved: std::collections::HashMap<String, [f32; 4]>,
     hue: f32,
     target: Target,
     trigger: Trigger,
@@ -183,8 +187,10 @@ impl Studio {
             src: String::new(),
             error: None,
             dirty: false,
+            stopped: false,
             meta: parse_meta(""),
             params: [0.5; 4],
+            saved: Default::default(),
             hue: 0.58,
             target: Target::Button,
             trigger: Trigger::Click,
@@ -219,6 +225,7 @@ impl Studio {
     /// Read the selected file and apply it. `keep`: keep the slider values (a reload of the same file).
     fn load(&mut self, keep: bool) {
         self.dirty = false;
+        self.stopped = false;
         let Some(path) = self.file_path() else {
             self.src.clear();
             self.error = Some(if self.folder.is_dir() {
@@ -234,18 +241,22 @@ impl Studio {
             Ok(src) => {
                 self.error = None;
                 self.meta = parse_meta(&src);
+                // a file you moved the sliders of comes back with them
+                let name = self.sel.and_then(|i| self.files.get(i)).cloned().unwrap_or_default();
+                let old = if keep { Some(self.params) } else { self.saved.get(&name).copied() };
                 for i in 0..4 {
-                    self.params[i] = if keep {
-                        self.params[i].clamp(self.meta[i].min, self.meta[i].max)
-                    } else {
-                        self.meta[i].default
+                    self.params[i] = match old {
+                        Some(o) => o[i].clamp(self.meta[i].min, self.meta[i].max),
+                        None => self.meta[i].default,
                     };
                 }
                 self.src = src;
                 fx::register(NAME, &self.src);
                 self.sync();
                 // the renderer compiles on the first draw; look at the result a moment later
-                gui::core::proxy::<Msg>().send_after(300, Msg::Refresh);
+                let p = gui::core::proxy::<Msg>();
+                p.send_after(300, Msg::Refresh);
+                p.send_after(1200, Msg::Refresh);
             }
             Err(e) => self.error = Some(format!("{}: {e}", path.display())),
         }
@@ -259,9 +270,14 @@ impl Studio {
         }
     }
 
+    /// There is a shader and it compiled (or has not been tried yet): it may be drawn.
+    fn running(&self) -> bool {
+        !self.src.is_empty() && !self.stopped
+    }
+
     /// The window target keeps its effect standing; every other target is attached in `view`.
     fn sync(&self) {
-        let standing = self.target == Target::Window && self.trigger == Trigger::Always && !self.src.is_empty();
+        let standing = self.target == Target::Window && self.trigger == Trigger::Always && self.running();
         fx::set_screen(standing.then(|| self.effect()));
     }
 }
@@ -303,6 +319,9 @@ impl App for Studio {
             }
             Msg::Param(i, v) => {
                 self.params[i.min(3)] = v;
+                if let Some(n) = self.sel.and_then(|i| self.files.get(i)) {
+                    self.saved.insert(n.clone(), self.params);
+                }
                 self.sync();
             }
             Msg::Hue(h) => {
@@ -316,7 +335,11 @@ impl App for Studio {
                 }
             }
             Msg::Apply => self.load(true),
-            Msg::Play => fx::play(self.effect().duration_ms(self.duration_ms)),
+            Msg::Play => {
+                if self.running() {
+                    fx::play(self.effect().duration_ms(self.duration_ms));
+                }
+            }
             Msg::FileChanged => {
                 if self.live {
                     self.load(true);
@@ -325,7 +348,15 @@ impl App for Studio {
                 }
             }
             Msg::Rescan => self.rescan(None),
-            Msg::Refresh | Msg::Noop => {}
+            Msg::Refresh => {
+                // a shader that does not compile is taken off every target, so the renderer
+                // is not asked to build it again and again; the next file change retries
+                if !self.src.is_empty() && matches!(fx::status(NAME), Status::Failed(_)) && !self.stopped {
+                    self.stopped = true;
+                    self.sync();
+                }
+            }
+            Msg::Noop => {}
             Msg::Input(i, f) => self.inputs[i.min(4)] = f,
             Msg::Demo(i, v) => self.demo[i.min(1)] = v,
             Msg::Search(f) => self.search = f,
@@ -375,11 +406,23 @@ impl App for Studio {
 // -------------------------------------------------------------------------------------------- view
 
 const CUBE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>"#;
-const PLAY_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>"#;
 const DOC_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>"#;
 
 fn small_icon(svg: &'static str, color: Color) -> Element<Msg> {
     icon(gui::core::icon_svg(svg)).icon_color(color).w_px(16.0).h_px(16.0)
+}
+
+/// The first `line:column` position in a compiler message (`wgsl:12:5`, `┌─ shader:12:5`).
+fn error_line(msg: &str) -> Option<u32> {
+    let b = msg.as_bytes();
+    (0..b.len()).find_map(|i| {
+        if b[i] != b':' || i == 0 || !b[i - 1].is_ascii_digit() && !b[..i].ends_with(b"wgsl") && !b[..i].ends_with(b"shader") {
+            return None;
+        }
+        let digits: String = msg[i + 1..].chars().take_while(char::is_ascii_digit).collect();
+        let rest = &msg[i + 1 + digits.len()..];
+        (!digits.is_empty() && rest.starts_with(':')).then(|| digits.parse().ok()).flatten()
+    })
 }
 
 /// A small heading over a control.
@@ -467,14 +510,20 @@ impl Studio {
             format!("{:.0}\u{b0}", self.hue * 360.0),
         ));
 
-        let live = if self.live {
-            w::button("Live Preview", Msg::Live).icon(gui::core::icon_svg(PLAY_SVG))
-        } else {
-            w::button("Live Preview (off)", Msg::Live)
-                .icon(gui::core::icon_svg(PLAY_SVG))
-                .variant(w::Variant::Soft)
-                .tone(w::Tone::Neutral)
-        };
+        // checked: a saved file is applied at once; unchecked: it waits for Apply
+        let live = div()
+            .flex_col()
+            .gap(1.0)
+            .child(w::checkbox("Live Preview", self.live, |_| Msg::Live))
+            .child(
+                text(if self.live {
+                    "applies every time the file is saved"
+                } else {
+                    "off: press Apply to use the saved file"
+                })
+                .text_size(12.0)
+                .text_color(t::muted()),
+            );
         let apply = w::button(if self.dirty { "Apply (file changed)" } else { "Apply" }, Msg::Apply)
             .variant(w::Variant::Soft)
             .disabled(self.live);
@@ -513,7 +562,7 @@ impl Studio {
             .child(div().h_px(4.0))
             .child(vars)
             .child(div().h_px(4.0))
-            .child(div().flex_col().child(live))
+            .child(live)
             .child(div().flex_row().gap(2.0).child(apply).child(play));
         if let Some(e) = self.problem() {
             col = col.child(text(e).font_family("Consolas").text_size(11.0).text_color(Color::hex(0xf87171)));
@@ -527,7 +576,10 @@ impl Studio {
             return Some(e.clone());
         }
         match fx::status(NAME) {
-            Status::Failed(m) if !self.src.is_empty() => Some(m.lines().take(8).collect::<Vec<_>>().join("\n")),
+            Status::Failed(m) if !self.src.is_empty() => {
+                let at = error_line(&m).map(|l| format!("line {l}: ")).unwrap_or_default();
+                Some(format!("{at}{}", m.lines().take(8).collect::<Vec<_>>().join("\n")))
+            }
             _ => None,
         }
     }
@@ -535,7 +587,7 @@ impl Studio {
     /// Put the effect on `el` when `kind` is the chosen target; every widget gets room to move.
     fn wrap(&self, kind: Target, el: impl Into<Element<Msg>>) -> Element<Msg> {
         let slot = div().p(2.0).min_w(0.0).child(el);
-        if self.target != kind || self.src.is_empty() {
+        if self.target != kind || !self.running() {
             return slot;
         }
         match self.trigger {
@@ -551,7 +603,7 @@ impl Studio {
     fn input(&self, i: usize, hint: &str) -> Element<Msg> {
         self.wrap(
             Target::TextInput,
-            w::text_input(&self.inputs[i], move |f| Msg::Input(i, f)).placeholder(hint.to_string()),
+            w::text_input(&self.inputs[i], move |f| Msg::Input(i, f)).placeholder(hint.to_string()).w_full(),
         )
         .flex_grow(1.0)
         .basis(0.0)
@@ -575,6 +627,9 @@ impl Studio {
                 .flex_col()
                 .gap(2.0)
                 .p(4.0)
+                .flex_grow(1.0)
+                .basis(0.0)
+                .min_w(0.0)
                 .rounded(3.0)
                 .border(1.0)
                 .border_color(Color::WHITE.with_alpha(0.18))
@@ -583,6 +638,7 @@ impl Studio {
         };
         let form = div()
             .flex_col()
+            .min_w(0.0)
             .gap(1.0)
             .child(self.input(2, "name"))
             .child(self.input(3, "email"))
@@ -590,9 +646,10 @@ impl Studio {
             .child(div().flex_row().justify_end().child(self.btn("Button", Neutral)));
         let lorem = div()
             .flex_col()
+            .min_w(0.0)
             .gap(2.0)
             .child(
-                div().w_full().child(
+                div().w_full().min_w(0.0).child(
                     text("lorem ipsum dolor sit amet consectetur adipiscing elit repellendus proident voluptas et facilis commodo officia dolore qui et occaecat in quas ut ut voluptate similique cillum quos voluptate pariatur lorem")
                         .text_size(13.0),
                 ),
@@ -632,7 +689,7 @@ impl Studio {
                     .child(self.wrap(Target::Button, div().w_full().child(w::slider(self.demo[0], |v, _| Msg::Demo(0, v)))).flex_grow(1.0).basis(0.0))
                     .child(self.wrap(Target::Button, div().w_full().child(w::slider(self.demo[1], |v, _| Msg::Demo(1, v)))).flex_grow(1.0).basis(0.0)),
             );
-        let canvas = if self.target == Target::Canvas && !self.src.is_empty() {
+        let canvas = if self.target == Target::Canvas && self.running() {
             match self.trigger {
                 Trigger::Always => canvas.effect(self.effect()),
                 Trigger::Click => canvas.effect_on_click(self.effect()),

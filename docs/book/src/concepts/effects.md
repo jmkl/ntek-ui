@@ -48,7 +48,7 @@ fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> {
 | `u.params` | four numbers from `Effect::new(..).params([..])` or `.param(i, v)` |
 
 The result replaces the pixels inside the effect's rectangle. Keep alpha as you found it on a transparent window.
-`gui::fx::examples::{RIPPLE, VIGNETTE, PULSE, BOUNCE}` are complete shaders to start from.
+`gui::fx::examples::{RIPPLE, VIGNETTE, PULSE, BOUNCE}` (and, in `examples/shaderlab/shaders`, `slot.wgsl`: a slot-machine reel spin) are complete shaders to start from.
 
 ## Short, one-shot effects
 
@@ -64,6 +64,19 @@ div().effect(Effect::new("flash").duration_ms(600.0))
 // from code, over the whole window: a hit, an error, a level-up
 gui::fx::play(Effect::new("glitch").duration_ms(450.0));
 ```
+
+### Play when a value changes (tabs, pages, a status)
+
+```rust
+// the page area spins like a slot machine each time the tab changes
+div().flex_1().child(self.page(self.tab))
+    .effect_on_change(self.tab, Effect::new("slot").duration_ms(900.0))
+```
+
+`effect_on_change(value, effect)` plays the effect each time `value` (anything `Hash`: an index, an enum, a
+string, a tuple) differs from the last view. Nothing plays when the element first appears, so the initial tab
+does not spin. The element keeps its identity, so scroll position, focus and hover inside it survive (unlike
+giving the container a new `.id(..)`). It plays for `duration_ms` (300 ms when there is none).
 
 `effect_on_click` defaults to 300 ms; `fx::play` too. Timed effects are skipped under Reduce Motion
 ([Accessibility](accessibility.md)) because they are pure decoration. Clicks on disabled elements do not start them.
@@ -81,6 +94,10 @@ div().p(3.0).child(button("Save", Msg::Save))
 
 It works by sampling the frame at a squashed position (`scene(center + (px - center) / s)`) with `s` from a damped
 spring; copy it and change the spring for another feel.
+
+> **Writing shaders with an LLM:** `SHADER.md` at the repository root is a self-contained brief (every name a
+> shader may use, the WGSL traps, complete examples, a prompt to paste). Hand it to the model with a description
+> of the effect you want.
 
 ## Shadertoy shaders
 
@@ -132,15 +149,16 @@ cargo run -p shaderlab -- C:\my\shaders # any folder
 ```
 
 * **Folder and file.** Every `*.wgsl` in the folder is in the drop-down; type another path and press Load.
-* **Live Preview** (the big button). On: the selected file is watched and re-applied each time it is saved, and
-  new files show up in the list by themselves. Off: nothing changes until you press Apply (the button says when
-  the file changed on disk).
+* **Live Preview** (a checkbox). Checked: the selected file is watched and re-applied each time it is saved, and
+  new files show up in the list by themselves. Unchecked: nothing changes until you press Apply (the button says when
+  the file changed on disk). A shader that does not compile is **taken off every target** (the chip says
+  "compile error" and the message is shown, starting with `line N:` when the compiler named a line); nothing retries it until you save the file again or press Apply.
 * **Target:** the effect runs on every Button, every TextInput, every Card, the whole Canvas (the preview panel),
   or the whole Window. Each widget in the preview has padding around it, so shaders that move the edges (a bounce)
   have room.
 * **Runs:** Always (continuous), or On click: plays once per click on the target for the Duration. For the Window
   target press Play.
-* **Sliders** drive `u.params`, plus a hue slider for `u.color`. A shader names its own sliders with comments:
+* **Sliders** drive `u.params`, plus a hue slider for `u.color`. Switching files remembers each file's slider values until the studio closes. A shader names its own sliders with comments:
 
   ```wgsl
   // @param 0 Strength 0.02 0.3 0.12     index, label, min, max, default
@@ -154,3 +172,18 @@ cargo run -p shaderlab -- C:\my\shaders # any folder
   (one-line recipes for coordinates, masks and timing).
 * The window is a HyperGlass one: frosted panels over a gradient, a custom titlebar with a status pill
   (compiled / compile error / file changed) and a Dark / Light button.
+
+## One effect per element
+
+An element has a single effect slot. `.effect(..)`, `.effect_on_click(..)` and `.effect_on_change(..)`
+replace each other: the last one called wins, with its own trigger. Writing
+`.effect_on_change(tab, blerp).effect(slot)` therefore plays `slot` only (and, before this was fixed,
+played it on every change). To run two effects, nest them:
+
+```rust
+div().effect(Effect::new("slot").duration_ms(1000.0))            // outer: plays when it appears
+    .child(div().w_full().h_full().effect_on_change(tab, Effect::new("blerp")))   // inner: on change
+```
+
+An effect covers what is drawn inside its element, so the inner one runs first on the content and
+the outer one then runs over the result.

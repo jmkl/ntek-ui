@@ -71,6 +71,7 @@ enum Cmd {
     Dark(bool),
     Shadow(bool),
     Visible(bool),
+    Front,
     DesktopGlass(bool),
     Tray(Option<gui_core::TraySpec>),
     TrayNotify(String, String),
@@ -121,6 +122,7 @@ impl CtlShared {
                 sys::set_dark_mode(hwnd, on);
             }
             Cmd::Visible(on) => tray::set_visible(hwnd, on),
+            Cmd::Front => sys::bring_to_front(hwnd),
             Cmd::DesktopGlass(want) => {
                 // the window must be out of the capture, or the glass would see itself
                 let on = want && desktop::exclude_from_capture(hwnd, true);
@@ -221,6 +223,10 @@ unsafe extern "system" fn sub_proc(
     };
     if msg == sys::WM_DRAIN {
         shared.drain(hwnd);
+        return 0;
+    }
+    if msg == sys::WM_FRONT {
+        shared.apply(hwnd, Cmd::Front);
         return 0;
     }
     // right click on the tray icon: the popup menu runs here, outside the app's message
@@ -353,6 +359,9 @@ impl gui_core::WindowControl for WinCtl {
     }
     fn set_visible(&self, on: bool) {
         self.push(Cmd::Visible(on));
+    }
+    fn bring_to_front(&self) {
+        self.push(Cmd::Front);
     }
     fn is_visible(&self) -> bool {
         tray::is_visible(self.hwnd)
@@ -1025,6 +1034,10 @@ pub fn run_with<A: App + 'static>(
         hwnd,
         shared: ctl.clone(),
     }));
+    {
+        let h = hwnd as usize;
+        gui_core::set_front_hook(move || sys::post_front(h));
+    }
     gui_core::set_window_control(Box::new(WinCtl {
         hwnd,
         shared: ctl.clone(),

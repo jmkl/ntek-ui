@@ -15,14 +15,14 @@ mod widget;
 
 pub use element::{
     Element, Overlay, Placement, Trigger, component, div, icon, image, text, virtual_grid,
-    virtual_list,
+    virtual_list, virtual_list_heights,
 };
 pub use keys::{Action, Keymap, Nav};
 pub use toast::{
     Toast, ToastKind, ToastTheme, clear_toasts, dismiss_toast, set_toast_theme, toast,
 };
 pub use ui::{
-    AnimHandle, Frame, NodeKey, Ui, animation, backdrop_luma, glass_tag, rect_of, set_focus,
+    AnimHandle, Frame, NodeKey, Ui, animation, backdrop_luma, glass_tag, rect_of, scroll_delta, scroll_direction, set_focus,
 };
 pub use widget::{Widget, WidgetCx};
 

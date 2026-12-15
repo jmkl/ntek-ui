@@ -24,11 +24,24 @@ own root background, see [Glass](glass.md)), `backdrop` (initial Mica/Acrylic/Ta
 Msg::Pin(on) => gui::window().set_topmost(on),
 Msg::Wide => gui::window().set_size(1280.0, 720.0),
 Msg::Hide => gui::window().set_visible(false), // keep running behind a tray icon
+Msg::Show => gui::window().bring_to_front(),   // restore, show and raise (a tray click, a hotkey)
 ```
 
-The full list (size, position, title, minimize/maximize/restore/close/quit, visibility, backdrop, dark
+The full list (size, position, title, minimize/maximize/restore/close/quit, visibility, `bring_to_front`, backdrop, dark
 mode, desktop glass) is in [Window control](../reference/window.md). Setters take effect right after the
 current `update` returns, so a getter in the same `update` still shows the old value.
+
+`bring_to_front()` restores a minimized window, shows a hidden one, raises it above the others and
+gives it the keyboard focus (without changing `set_topmost`). It also works from the background, e.g.
+a key remapper or global hotkey that should leave the app ready for keys: the call attaches to the
+foreground thread's input for a moment, the usual way to get past Windows' focus-stealing rule. Rare
+refusals remain (a fullscreen game, an elevated foreground window): then the window is raised and its
+taskbar button flashes.
+
+**`gui::window()` only works on the UI thread**: on any other thread it silently does nothing. From a
+key remapper, hotkey or socket thread call the free function `gui::bring_to_front()` instead; it posts
+the request to the window, which raises it and takes the focus on the UI thread. (To do something
+else in the app, e.g. switch a tab, send a message through the proxy and handle it in `update`.)
 
 ## Frame roles
 
