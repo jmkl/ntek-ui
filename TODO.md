@@ -192,3 +192,5 @@
 - [x] effects: `.effect*` calls replace each other (one slot per element); documented the nesting workaround
 - [x] state layers (`hover`/`active`/`focus`/...) take a paint-only `StateStyle`: layout fields are a compile error instead of a silent no-op
 - [ ] (maybe) expand-on-hover text / layout in hover: needs relayout on hover change + enter-small/leave-large hysteresis (flicker loop), test on Windows
+- [x] `WindowOptions::position` / `center` (start position; clamps a saved spot back onto a screen). `topmost`, `click_through`, `no_activate`, `bottom_center` documented (untested on Windows)
+- [x] `gui::cursor_position()` / `gui::cursor_in_window()` (any thread; untested on Windows)

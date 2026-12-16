@@ -428,6 +428,26 @@ pub struct WindowOptions {
     /// With `desktop_glass`: take a new snapshot of the screen this often (ms). 0 (default): only when the window
     /// is activated, which is cheap and enough unless something behind it keeps changing.
     pub desktop_refresh_ms: u32,
+    /// Start topmost (`WS_EX_TOPMOST`): above all non-topmost windows.
+    pub topmost: bool,
+    /// Click-through overlay style (`WS_EX_LAYERED | WS_EX_TRANSPARENT |
+    /// WS_EX_TOOLWINDOW`): mouse input passes to windows below and no
+    /// taskbar button is shown. For overlays that must never steal clicks.
+    pub click_through: bool,
+    /// Never take focus/activation (`WS_EX_NOACTIVATE`). For overlays.
+    pub no_activate: bool,
+    /// Place the window bottom-center of its monitor's work area with
+    /// this logical-px margin from the bottom edge, instead of the OS
+    /// default placement.
+    pub bottom_center: Option<f32>,
+    /// Open with the window frame's top-left at `(x, y)` on the virtual screen (logical px, the
+    /// scale of the monitor the window first appears on; negative values are monitors left of or
+    /// above the primary). Use it to restore the last position (`window().position()`, saved at
+    /// exit). A saved spot on a monitor that is gone is moved back onto a screen.
+    /// `bottom_center` wins over this, and this over `center`.
+    pub position: Option<(f32, f32)>,
+    /// Open centered on the work area of the monitor the OS first chooses.
+    pub center: bool,
 }
 
 /// Width of the invisible resize grip along a frameless window's edges, logical px.
@@ -661,13 +681,8 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
         sys::WM_MOVE => rt.host().web.window_moved(),
         // other threads sent messages through a `Proxy`: run them through `update`
         sys::WM_PROXY => {
-            for b in gui_core::proxy::take() {
-                match b.downcast::<A::Msg>() {
-                    Ok(m) => rt.message(*m),
-                    Err(_) => {
-                        diag::log("proxy: dropped a message of another type than the app's Msg")
-                    }
-                }
+            for m in gui_core::proxy::take::<A::Msg>() {
+                rt.message(m);
             }
             return Some(0);
         }
@@ -997,7 +1012,7 @@ pub fn run_with<A: App + 'static>(
         web: web::WebManager::default(),
     });
     let rt = runtime.clone();
-    let window = windows_window::Window::new(title)
+    let mut builder = windows_window::Window::new(title)
         .client_size(size.0, size.1)
         .quit_on_close(true)
         .on_message(
@@ -1006,9 +1021,21 @@ pub fn run_with<A: App + 'static>(
                 let mut guard = rt.try_borrow_mut().ok()?;
                 handle(guard.as_mut()?, msg, wparam, lparam)
             },
-        )
-        .create()
-        .map_err(|e| Error::Window(format!("{e:?}")))?;
+        );
+    let mut ex_style: u32 = 0;
+    if options.topmost {
+        ex_style |= 0x0000_0008; // WS_EX_TOPMOST
+    }
+    if options.no_activate {
+        ex_style |= 0x0800_0000; // WS_EX_NOACTIVATE
+    }
+    if options.click_through {
+        ex_style |= 0x0008_0000 | 0x0000_0020 | 0x0000_0080; // LAYERED | TRANSPARENT | TOOLWINDOW
+    }
+    if ex_style != 0 {
+        builder = builder.ex_style(ex_style);
+    }
+    let window = builder.create().map_err(|e| Error::Window(format!("{e:?}")))?;
 
     let hwnd = window.hwnd();
     let scale = sys::window_scale(hwnd);
@@ -1026,7 +1053,7 @@ pub fn run_with<A: App + 'static>(
     let prev = sys::subclass(hwnd, sub_proc);
     SUB.with(|s| *s.borrow_mut() = Some((ctl.clone(), prev)));
     let wake_hwnd = hwnd as usize;
-    gui_core::proxy::set_waker(move || sys::post_proxy(wake_hwnd));
+    gui_core::proxy::set_waker::<A::Msg>(move || sys::post_proxy(wake_hwnd));
     gui_core::set_clipboard(Box::new(WinClipboard(hwnd)));
     #[cfg(feature = "webview")]
     gui_core::set_web_control(Box::new(web::WebCtl::new(ctl.web.clone(), hwnd)));
@@ -1037,6 +1064,7 @@ pub fn run_with<A: App + 'static>(
     {
         let h = hwnd as usize;
         gui_core::set_front_hook(move || sys::post_front(h));
+        gui_core::set_cursor_hook(move || sys::cursor(h as *mut c_void));
     }
     gui_core::set_window_control(Box::new(WinCtl {
         hwnd,
@@ -1086,6 +1114,14 @@ pub fn run_with<A: App + 'static>(
     }
     if options.transparent {
         sys::extend_transparent(hwnd);
+    }
+    // the start position, once the window has its final size (it decides where "centered" is)
+    if let Some(margin) = options.bottom_center {
+        sys::bottom_center(hwnd, (margin * scale).round() as i32);
+    } else if let Some((x, y)) = options.position {
+        sys::move_onto_screen(hwnd, (x * scale).round() as i32, (y * scale).round() as i32);
+    } else if options.center {
+        sys::center(hwnd);
     }
     ctl.apply(hwnd, Cmd::Dark(options.dark_mode));
     if options.backdrop != Backdrop::Opaque {

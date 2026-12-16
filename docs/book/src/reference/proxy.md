@@ -26,20 +26,20 @@ fn send_after(&self, ms: u64, msg: M)
 fn proxy<M: Send + 'static>() -> Proxy<M>
 ```
 
-A proxy for the app's message type `M`. Make it before `run` or inside the app, hand clones to your threads. It is only a handle: there is **one** queue per process, so every `proxy::<M>()`, made on any thread (or cloned or copied), delivers to the same app. Make one wherever you need it. `M` must be the app's own message type, or the message is not delivered.
+A proxy for the app's message type `M`. Make it before `run` or inside the app, hand clones to your threads. It is only a handle: mailboxes are keyed by message type, so every `proxy::<M>()`, made on any thread (or cloned or copied), delivers to the same app.
 
 ### `set_waker`
 
 ```rust
-fn set_waker(wake: impl Fn() + Send + Sync + 'static)
+fn set_waker<M: 'static>(wake: impl Fn() + Send + Sync + 'static)
 ```
 
-Backend side: how to wake the UI thread. Wakes once right away if messages are waiting.
+Backend side: register the waker for messages of type `M` (the app's own `Msg`). Wakes once right away if messages are already waiting.
 
 ### `take`
 
 ```rust
-fn take() -> Vec<Box<dyn Any + Send>>
+fn take<M: 'static>() -> Vec<M>
 ```
 
-Backend side: everything sent so far, oldest first.
+Backend side: everything sent to `M` so far, oldest first.

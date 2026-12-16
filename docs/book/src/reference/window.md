@@ -164,6 +164,22 @@ fn toggle_debug_boxes(&self) -> bool
 
 Flip the debug boxes; returns the new state.
 
+### `cursor_position`
+
+```rust
+fn cursor_position(&self) -> Option<(f32, f32)>
+```
+
+The mouse cursor on the virtual screen, logical px: see [`cursor_position`] (usable from any thread as a free function).
+
+### `cursor_in_window`
+
+```rust
+fn cursor_in_window(&self) -> Option<(f32, f32)>
+```
+
+The mouse cursor relative to the window's client area: see [`cursor_in_window`].
+
 ### `is_visible`
 
 ```rust

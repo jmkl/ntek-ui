@@ -34,7 +34,7 @@ pub use web::{
     web,
 };
 pub use window::{
-    Backdrop, Window, WindowControl, bring_to_front, debug_boxes, set_front_hook, set_translucent,
+    Backdrop, Window, WindowControl, bring_to_front, cursor_in_window, cursor_position, debug_boxes, set_cursor_hook, set_front_hook, set_translucent,
     set_window_control, translucent, window,
 };
 

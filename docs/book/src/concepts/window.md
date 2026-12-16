@@ -14,7 +14,25 @@ gui::run_with("My app", (900, 600), WindowOptions {
 The size is the client area in logical px. Both return `Result<(), gui::Error>`. `WindowOptions` has these
 public fields (all off by default): `frameless`, `transparent` (the window clears to transparent: paint your
 own root background, see [Glass](glass.md)), `backdrop` (initial Mica/Acrylic/Tabbed, implies
-`transparent`), `dark_mode`, `no_shadow`, `desktop_glass` and `desktop_refresh_ms`.
+`transparent`), `dark_mode`, `no_shadow`, `desktop_glass` and `desktop_refresh_ms`, plus the overlay and placement options
+below.
+
+### Where the window opens, and overlay windows
+
+| Field | Effect |
+| --- | --- |
+| `position: Some((x, y))` | open with the frame's top-left at `(x, y)` on the virtual screen (logical px; negative = left of / above the primary monitor). Save `window().position()` at exit and pass it back to restore the last spot. A spot that is off every monitor now (unplugged screen) is pulled back so a 64 px strip stays reachable |
+| `center: true` | open centered on the work area of the monitor the OS chose |
+| `bottom_center: Some(margin)` | bottom-center of the work area, `margin` logical px above the bottom edge (wins over `position` and `center`) |
+| `topmost` | start above all non-topmost windows |
+| `click_through` | mouse input passes to the windows below; no taskbar button (`WS_EX_LAYERED \| TRANSPARENT \| TOOLWINDOW`) |
+| `no_activate` | never take focus (`WS_EX_NOACTIVATE`), for overlays |
+
+The position is applied once the window has its final size, so `center` and `bottom_center` are exact. The
+window is created first and moved right after, so on a slow machine it can show for a frame at the OS
+default spot. The scale used for a logical `position` is the one of the monitor the window first appears on;
+with mixed-DPI monitors save and restore in the same session layout. The same moves are available at run
+time: `window().set_position(x, y)` and `window().center()`.
 
 ## Changing it while running
 
@@ -73,3 +91,18 @@ Handle clicks in `App::tray_event(&self, TrayEvent) -> Option<Msg>`; a menu choi
 
 `gui::proxy::<Msg>()` is a `Copy` handle that any thread can `send(msg)` through; the message arrives in `update`
 on the UI thread. See [Background work](../recipes-threads.md) and [Proxy](../reference/proxy.md).
+
+## Where is the mouse?
+
+```rust
+let screen = gui::cursor_position();   // Option<(f32, f32)>: virtual screen, logical px
+let local  = gui::cursor_in_window();  // Option<(f32, f32)>: relative to the client area
+```
+
+Both work from **any thread** (a key remapper, a timer) and whether or not the cursor is over your window,
+which `on_pointer_move` cannot tell you. The screen position is negative on monitors left of or above
+the primary. The window-relative one is negative or larger than `window().size()` when the cursor is
+outside. Both are `None` before the window exists or when Windows has no cursor (a locked desktop). Values
+are converted to logical px with the window's current scale; on mixed-DPI setups the screen position of a
+cursor on another monitor is therefore approximate. `gui::window().cursor_position()` and
+`.cursor_in_window()` are the same on the `Window` handle.

@@ -28,7 +28,7 @@ pub mod prelude {
     pub use gui_core::font;
     pub use gui_core::{
         Backdrop, Color, Corners, Key, KeyEvent, Modifiers, MouseButton, PointerEvent, TrayEvent,
-        TrayIcon, TrayItem, TraySpec, WebEvent, bring_to_front, json_string, rgb, web, window,
+        TrayIcon, TrayItem, TraySpec, WebEvent, bring_to_front, cursor_in_window, cursor_position, json_string, rgb, web, window,
     };
     pub use gui_platform::{WindowOptions, run, run_with};
     pub use gui_style::{

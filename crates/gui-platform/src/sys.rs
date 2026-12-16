@@ -235,6 +235,7 @@ unsafe extern "system" {
     fn SetCapture(hwnd: *mut c_void) -> *mut c_void;
     fn ReleaseCapture() -> i32;
     fn ScreenToClient(hwnd: *mut c_void, pt: *mut Pt) -> i32;
+    fn GetCursorPos(pt: *mut Pt) -> i32;
     fn TrackMouseEvent(t: *mut TrackMouseEventT) -> i32;
 }
 
@@ -711,6 +712,7 @@ unsafe extern "system" {
         lparam: isize,
     ) -> isize;
     fn SetWindowLongW(hwnd: *mut c_void, index: i32, value: i32) -> i32;
+    fn MonitorFromRect(rect: *const Rect, flags: u32) -> *mut c_void;
     fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
     fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
 }
@@ -774,6 +776,50 @@ pub fn move_to(hwnd: *mut c_void, x: i32, y: i32) {
     }
 }
 
+/// Move the window's top-left to `(x, y)` (device px, virtual screen). If that leaves less than a
+/// 64 px square of the window on any monitor (a saved position from a monitor that is gone), the
+/// window is put on the nearest monitor's work area instead, as far as needed to be reachable.
+pub fn move_onto_screen(hwnd: *mut c_void, x: i32, y: i32) {
+    unsafe {
+        let r = window_rect(hwnd);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let probe = Rect { left: x, top: y, right: x + w, bottom: y + h };
+        let m = MonitorFromRect(&probe, 2); // MONITOR_DEFAULTTONEAREST
+        let mut info = MonitorInfo {
+            size: std::mem::size_of::<MonitorInfo>() as u32,
+            monitor: Rect::default(),
+            work: Rect::default(),
+            flags: 0,
+        };
+        if m.is_null() || GetMonitorInfoW(m, &mut info) == 0 {
+            move_to(hwnd, x, y);
+            return;
+        }
+        // keep a grabbable part of the window (its title strip) inside the work area
+        const KEEP: i32 = 64;
+        let wk = info.work;
+        let x = x.clamp(wk.left + KEEP - w, wk.right - KEEP);
+        let y = y.clamp(wk.top, wk.bottom - KEEP);
+        move_to(hwnd, x, y);
+    }
+}
+
+/// The mouse cursor: `(screen, client)` positions in logical px, or `None` if Windows has no
+/// cursor position (a locked desktop). Safe from any thread.
+pub fn cursor(hwnd: *mut c_void) -> Option<((f32, f32), (f32, f32))> {
+    unsafe {
+        let mut p = Pt { x: 0, y: 0 };
+        if GetCursorPos(&mut p) == 0 {
+            return None;
+        }
+        let k = window_scale(hwnd).max(0.01);
+        let screen = (p.x as f32 / k, p.y as f32 / k);
+        let mut c = p;
+        ScreenToClient(hwnd, &mut c);
+        Some((screen, (c.x as f32 / k, c.y as f32 / k)))
+    }
+}
+
 /// Center the window on the work area of its monitor.
 pub fn center(hwnd: *mut c_void) {
     unsafe {
@@ -791,6 +837,28 @@ pub fn center(hwnd: *mut c_void) {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let x = info.work.left + ((info.work.right - info.work.left) - w) / 2;
         let y = info.work.top + ((info.work.bottom - info.work.top) - h) / 2;
+        move_to(hwnd, x, y);
+    }
+}
+
+/// Place the window bottom-center of its monitor's work area, `margin`
+/// device px above the work-area bottom edge.
+pub fn bottom_center(hwnd: *mut c_void, margin: i32) {
+    unsafe {
+        let m = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+        let mut info = MonitorInfo {
+            size: std::mem::size_of::<MonitorInfo>() as u32,
+            monitor: Rect::default(),
+            work: Rect::default(),
+            flags: 0,
+        };
+        if m.is_null() || GetMonitorInfoW(m, &mut info) == 0 {
+            return;
+        }
+        let r = window_rect(hwnd);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let x = info.work.left + ((info.work.right - info.work.left) - w) / 2;
+        let y = info.work.bottom - h - margin;
         move_to(hwnd, x, y);
     }
 }

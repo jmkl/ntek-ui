@@ -132,6 +132,34 @@ pub fn debug_boxes() -> bool {
     }
 }
 
+type CursorHook = Box<dyn Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync>;
+static CURSOR: std::sync::Mutex<Option<CursorHook>> = std::sync::Mutex::new(None);
+
+/// Install the backend's cursor reader (screen and client position, logical px).
+pub fn set_cursor_hook(
+    f: impl Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync + 'static,
+) {
+    *CURSOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+}
+
+fn cursor() -> Option<((f32, f32), (f32, f32))> {
+    CURSOR.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|f| f())
+}
+
+/// Where the mouse cursor is on the **virtual screen** (logical px; negative on monitors left of
+/// or above the primary), whether or not it is over this window. **Any thread.** `None` before
+/// the window exists or when Windows has no cursor (a locked desktop).
+pub fn cursor_position() -> Option<(f32, f32)> {
+    cursor().map(|c| c.0)
+}
+
+/// Where the mouse cursor is relative to this window's client area (logical px, top-left is
+/// `(0, 0)`; negative or beyond the size when the cursor is outside). **Any thread.** `None` as
+/// for [`cursor_position`].
+pub fn cursor_in_window() -> Option<(f32, f32)> {
+    cursor().map(|c| c.1)
+}
+
 type FrontHook = Box<dyn Fn() + Send + Sync>;
 static FRONT: std::sync::Mutex<Option<FrontHook>> = std::sync::Mutex::new(None);
 
@@ -269,6 +297,15 @@ impl Window {
         let on = !debug_boxes();
         self.set_debug_boxes(on);
         on
+    }
+    /// The mouse cursor on the virtual screen, logical px: see [`cursor_position`] (usable
+    /// from any thread as a free function).
+    pub fn cursor_position(&self) -> Option<(f32, f32)> {
+        cursor_position()
+    }
+    /// The mouse cursor relative to the window's client area: see [`cursor_in_window`].
+    pub fn cursor_in_window(&self) -> Option<(f32, f32)> {
+        cursor_in_window()
     }
     /// Whether the window is visible.
     pub fn is_visible(&self) -> bool {
