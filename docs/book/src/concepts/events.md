@@ -38,6 +38,12 @@ fn keys(&self) -> Keymap<Msg> {
 }
 ```
 
+- **Priority is dialog > text field > everything else.** While a text field has focus, the keys it uses
+  (cursor keys, editing, Ctrl+A/C/V, and **Enter**: submit or a new line) go to the field first, even if
+  you bound them with `bind_typing`; a `bind_typing` shortcut runs only for keys the field does not use
+  (Esc, Down in a one-line field, F-keys, Ctrl+K...). `bind_typing("enter", ..)` therefore never fires
+  while a field has focus; use `ctrl+enter`, or `.on_submit(..)` on the field. A modal dialog still shuts
+  out the keymap behind it (see below).
 - `bind` shortcuts are not delivered while a text field has focus (plain keys must type); `bind_typing`
   ones are. `bind_repeat` / `bind_typing_repeat` also fire on key auto-repeat.
 - A spec is `"ctrl+shift+k"`, `"alt+right"`, `"/"`, `"f5"`. An invalid spec is skipped and reported once

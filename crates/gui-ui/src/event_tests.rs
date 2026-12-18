@@ -3492,3 +3492,48 @@ fn the_last_effect_call_wins_with_its_own_trigger() {
         .effect_on_change(2, gui_core::fx::Effect::new("a"));
     assert!(e.effect_change.is_some());
 }
+
+#[test]
+fn a_focused_field_gets_its_keys_before_bind_typing_shortcuts() {
+    fn view(_: &Probe) -> Element<String> {
+        root().child(
+            div()
+                .w_px(100.0)
+                .h_px(30.0)
+                .name("f")
+                .on_char(|c| Some(format!("char:{c}")))
+                .on_key_down(|k| match k.key {
+                    Key::Left => Some("field-left".to_string()),
+                    Key::Enter => Some("field-enter".to_string()),
+                    _ => None,
+                }),
+        )
+    }
+    fn keys() -> Keymap<String> {
+        Keymap::new()
+            .bind("/", Action::focus("f"))
+            .bind_typing("left", Action::msg("map-left".to_string()))
+            .bind_typing("enter", Action::msg("map-enter".to_string()))
+            .bind_typing("esc", Action::msg("map-esc".to_string()))
+    }
+    let mut h = H::with_keys(view, keys);
+    h.key(Key::Char('/'));
+    h.key(Key::Left); // the field uses it
+    h.key(Key::Enter); // the field's, never the shortcut's
+    h.key(Key::Escape); // the field does not use it: the shortcut runs
+    assert_eq!(h.log(), ["field-left", "field-enter", "map-esc"]);
+}
+
+#[test]
+fn enter_in_a_field_without_a_handler_does_not_reach_a_typing_shortcut() {
+    let mut h = H::with_keys(typing_view, || {
+        Keymap::new()
+            .bind("/", Action::focus("search"))
+            .bind_typing("enter", Action::msg("map-enter".to_string()))
+    });
+    h.key(Key::Enter); // nothing focused: the shortcut runs
+    assert_eq!(h.log(), ["map-enter"]);
+    h.key(Key::Char('/'));
+    h.key(Key::Enter);
+    assert_eq!(h.log(), ["map-enter"]);
+}

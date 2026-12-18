@@ -641,18 +641,7 @@ mod ffi {
     /// good measure, and the focus pushed out. `first` installs the listeners for every later
     /// page too; each change adds a tiny setter that runs after the earlier ones.
     pub(super) fn set_page_no_input(host: &WebViewHost, off: bool, first: bool) {
-        const INSTALL: &str = r#"(function(){
-  if (window.__guiNoInputInstalled) return;
-  window.__guiNoInputInstalled = true;
-  var block = function(e){ if (window.__guiNoInput) { e.preventDefault(); e.stopImmediatePropagation(); } };
-  ['mousedown','mouseup','click','dblclick','auxclick','contextmenu','wheel','pointerdown','pointerup',
-   'touchstart','touchend','keydown','keyup','keypress','dragstart','selectstart']
-    .forEach(function(t){ window.addEventListener(t, block, {capture:true, passive:false}); });
-  window.addEventListener('focusin', function(e){ if (window.__guiNoInput && e.target && e.target.blur) e.target.blur(); }, true);
-  var css = document.createElement('style');
-  css.textContent = 'html.gui-no-input, html.gui-no-input * { pointer-events: none !important; user-select: none !important; }';
-  (document.head || document.documentElement).appendChild(css);
-})();"#;
+        const INSTALL: &str = gui_core::NO_INPUT_JS;
         let set = format!(
             "(function(){{ window.__guiNoInput = {off}; var h = document.documentElement; if (h) h.classList.toggle('gui-no-input', {off}); if ({off} && document.activeElement && document.activeElement.blur) document.activeElement.blur(); }})();"
         );

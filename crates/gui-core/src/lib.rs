@@ -30,7 +30,7 @@ pub use tray::{
 };
 pub use web::{
     BRIDGE_JS, WebCmd, WebControl, WebController, WebEvent, WebGuard, WebOptions, WebState,
-    decode_incoming, init_script_source, init_scripts, json_string, origin_of, set_web_control,
+    decode_incoming, init_script_source, init_scripts, NO_INPUT_JS, json_string, origin_of, set_web_control,
     web,
 };
 pub use window::{

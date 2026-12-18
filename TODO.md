@@ -182,6 +182,8 @@
 - [x] `Styled::style(|s| ..)` and `Styled::when(cond, |e| ..)`
 - [x] `Element::effect_on_change(value, effect)`: play an effect when a value (tab, status) changes
 - [x] fx is per window: `fx::play` / `set_screen` act on the calling thread's window; `fx::play_on(name, ..)` / `set_screen_on(name, ..)` from any thread (was one process-wide queue that another window could take)
+- [x] expanding a `line_clamp` glides with `layout_transition` (text clipped to the box it has reached; closing is not mirrored)
+- [x] keys: a focused text field gets its keys (cursor, editing, Enter) before `bind_typing` shortcuts; Enter never reaches a `bind_typing("enter")` while typing
 - [x] `gui::modifiers()` and `Element::on_click_mods(|mods| ..)`
 - [ ] fx: per-element shard "explode" effect (captures a rectangle, draws triangle shards); effect parameters animated by the `Animation` system
 - [x] color picker: the square's marker no longer jumps to the left edge at black (saturation/value remembered) and is no longer clipped at the corners

@@ -2171,6 +2171,13 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         } else {
             cx.text_color.unwrap_or(v.text_color)
         };
+        // a text box that is still gliding to a taller size (`layout_transition`, e.g. a
+        // `line_clamp` lifted) shows only the part inside the box it has reached so far
+        let glide_clip = size_override.is_some()
+            && (rect.h + 0.5 < node.rect.h || rect.w + 0.5 < node.rect.w);
+        if glide_clip {
+            cx.out.push(DrawCmd::PushClip(rect));
+        }
         let mut line = |i: usize, t: &str| {
             if !t.is_empty() {
                 cx.out.push(DrawCmd::Text {
@@ -2191,6 +2198,9 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
             for (i, l) in node.lines.iter().enumerate() {
                 line(i, l);
             }
+        }
+        if glide_clip {
+            cx.out.push(DrawCmd::PopClip);
         }
     }
 
@@ -3678,6 +3688,19 @@ impl<A: App> Ui<A> {
             return self.cancel_capture();
         }
         self.swallow_char = false;
+        // a text field in focus owns the keys it uses (cursor keys, editing, Enter): they reach
+        // it before any shortcut, even a `bind_typing` one. Dialog > field > the rest.
+        if self.typing() {
+            let msg = self.focused.and_then(|fk| {
+                let (_, path) = self.find(fk)?;
+                let n = path.last()?;
+                gui_core::set_handler_size((n.rect.w, n.rect.h));
+                n.handlers.key.as_ref().and_then(|h| h(&ke))
+            });
+            if msg.is_some() {
+                return self.dispatch(msg);
+            }
+        }
         // shortcuts first: element hotkeys, then the app's keymap. (Plain keys stay out of
         // text fields, so typing is never stolen; everything else was bound on purpose.)
         if self.run_hotkeys(&ke) {
@@ -3826,6 +3849,11 @@ impl<A: App> Ui<A> {
         let map = self.app.keys();
         for b in &map.binds {
             if !b.hotkey.matches(ke) || (typing && b.hotkey.is_plain() && !b.typing) {
+                continue;
+            }
+            // Enter belongs to the field (submit, or a new line): a `bind_typing("enter")` only
+            // fires outside a field; use ctrl+enter for a shortcut that works while typing
+            if typing && ke.key == Key::Enter && !ke.mods.ctrl && !ke.mods.alt {
                 continue;
             }
             if modal && !b.global {

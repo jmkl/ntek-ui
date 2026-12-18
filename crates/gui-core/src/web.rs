@@ -307,7 +307,13 @@ pub fn init_scripts(o: &WebOptions) -> Vec<String> {
             .collect::<Vec<_>>()
             .join(",")
     );
-    let bridge = BRIDGE_JS.replacen("/*ORIGINS*/[]", &origins, 1);
+    let mut bridge = BRIDGE_JS.replacen("/*ORIGINS*/[]", &origins, 1);
+    if o.no_input {
+        // blocked from the first document on, not only once the next frame syncs the view
+        bridge.push_str("\n");
+        bridge.push_str(NO_INPUT_JS);
+        bridge.push_str("\nwindow.__guiNoInput = true; document.documentElement && document.documentElement.classList.add('gui-no-input');");
+    }
     if o.scripts.is_empty() {
         return vec![bridge];
     }
@@ -320,6 +326,23 @@ pub fn init_scripts(o: &WebOptions) -> Vec<String> {
         })
         .collect()
 }
+
+/// The page-level input blocker (capture-phase listeners that cancel mouse and keyboard events while
+/// `window.__guiNoInput` is true, plus a `pointer-events: none` class). Installed by the platform
+/// when `web_interactive(false)` is switched at run time, and put in front of the page's own scripts
+/// from the very first document when the view starts with `no_input`.
+pub const NO_INPUT_JS: &str = r#"(function(){
+  if (window.__guiNoInputInstalled) return;
+  window.__guiNoInputInstalled = true;
+  var block = function(e){ if (window.__guiNoInput) { e.preventDefault(); e.stopImmediatePropagation(); } };
+  ['mousedown','mouseup','click','dblclick','auxclick','contextmenu','wheel','pointerdown','pointerup',
+   'touchstart','touchend','keydown','keyup','keypress','dragstart','selectstart']
+    .forEach(function(t){ window.addEventListener(t, block, {capture:true, passive:false}); });
+  window.addEventListener('focusin', function(e){ if (window.__guiNoInput && e.target && e.target.blur) e.target.blur(); }, true);
+  var css = document.createElement('style');
+  css.textContent = 'html.gui-no-input, html.gui-no-input * { pointer-events: none !important; user-select: none !important; }';
+  (document.head || document.documentElement).appendChild(css);
+})();"#;
 
 /// All of [`init_scripts`] as one source text (what a single registration would hold).
 pub fn init_script_source(o: &WebOptions) -> String {
