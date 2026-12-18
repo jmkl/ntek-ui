@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use gui_core::{NativeContent, NativeView, WebCmd, WebEvent, WebState};
-use windows_webview::WebViewHost;
+use windows_webview::{EnvironmentOptions, WebViewHost};
 
 use crate::sys;
 
@@ -43,6 +43,11 @@ struct Entry {
     shown_url: Option<String>,
     bounds: Bounds,
     applied_bounds: Option<Bounds>,
+    /// `no_input` was applied to the page's windows (they are enabled again if the view goes)
+    input_off: bool,
+    /// what the page's own input blocker was last told (`None`: never installed)
+    page_input_off: Option<bool>,
+    input_warned: bool,
     state: State,
 }
 
@@ -188,6 +193,55 @@ impl WebManager {
                             e.url = url.clone();
                         }
                         e.apply();
+                        // input can be switched while the view lives (the other settings are fixed)
+                        e.options.no_input = options.no_input;
+                        let (x, y, w, h) = e.bounds;
+                        if !options.no_input && e.input_off {
+                            _ = sys::set_children_enabled(
+                                hwnd,
+                                sys::Rect {
+                                    left: x,
+                                    top: y,
+                                    right: x + w,
+                                    bottom: y + h,
+                                },
+                                true,
+                            );
+                            e.input_off = false;
+                        }
+                        if let State::Ready(host) = &e.state {
+                            // the page itself ignores input too: the native windows alone were not
+                            // enough (and a navigation starts a fresh page)
+                            let want = options.no_input;
+                            if e.page_input_off != Some(want)
+                                && (want || e.page_input_off.is_some())
+                            {
+                                ffi::set_page_no_input(host, want, e.page_input_off.is_none());
+                                e.page_input_off = Some(want);
+                            }
+                        }
+                        if e.options.no_input && matches!(e.state, State::Ready(_)) {
+                            // the page's windows appear after creation: keep disabling them
+                            if w > 0 && h > 0 {
+                                let n = sys::set_children_enabled(
+                                    hwnd,
+                                    sys::Rect {
+                                        left: x,
+                                        top: y,
+                                        right: x + w,
+                                        bottom: y + h,
+                                    },
+                                    false,
+                                );
+                                if n == 0 && !e.input_warned {
+                                    e.input_warned = true;
+                                    eprintln!(
+                                        "gui: web_interactive(false): no native window found inside the view yet (the page's own input blocker is on regardless)"
+                                    );
+                                }
+                                e.input_off = true;
+                            }
+                        }
                     }
                     None => {
                         if let Some(n) = name {
@@ -211,6 +265,9 @@ impl WebManager {
                                 shown_url: None,
                                 bounds,
                                 applied_bounds: None,
+                                input_off: false,
+                                page_input_off: None,
+                                input_warned: false,
                                 state: State::Creating,
                             },
                         );
@@ -227,54 +284,70 @@ impl WebManager {
         for key in to_create {
             let inner = self.inner.clone();
             let (events, shadow) = (self.events.clone(), self.shadow.clone());
-            let started = WebViewHost::builder().create_for_hwnd(hwnd, move |result| {
-                let mut g = inner.borrow_mut();
-                let closing = g.closing;
-                let present = g.views.contains_key(&key);
-                match result {
-                    Ok(host) if !closing && present => {
-                        if let Some(e) = g.views.get_mut(&key) {
-                            // named pages get the IPC bridge before their first navigation
-                            let em = e.name.clone().map(|name| Emitter {
-                                name,
-                                hwnd: hwnd as usize,
-                                events: events.clone(),
-                                shadow: shadow.clone(),
-                            });
-                            ffi::harden(&host, em.as_ref(), &e.guard, &e.options);
-                            if let Some(em) = &em {
-                                // `Ready` and the first navigation follow once the bridge is
-                                // registered (`ffi::bootstrapped`); if it can't be, carry on
-                                // without it
-                                if !ffi::wire(&host, em, &inner, key, &e.options, &e.guard) {
-                                    e.ipc_ready = true;
-                                }
-                            }
-                            e.state = State::Ready(host);
-                            e.apply();
-                            if let (Some(em), State::Ready(host), true) =
-                                (&em, &e.state, e.ipc_ready)
-                            {
-                                for cmd in std::mem::take(&mut e.pending) {
-                                    ffi::exec(host, cmd, em, &e.guard);
-                                }
-                                em.emit(WebEvent::Ready);
-                            }
-                        }
-                    }
-                    // the window or the element went away while it was being created
-                    Ok(host) => {
-                        drop(g);
-                        _ = host.close();
-                    }
-                    Err(err) => {
-                        eprintln!("gui: web view could not be created: {err:?}");
-                        if let Some(e) = g.views.get_mut(&key) {
-                            e.state = State::Failed;
-                        }
-                    }
+            let user_data_dir = self
+                .inner
+                .borrow()
+                .views
+                .get(&key)
+                .and_then(|e| e.options.user_data_dir.clone())
+                .filter(|p| !p.as_os_str().is_empty());
+            let env = match user_data_dir {
+                Some(dir) => {
+                    EnvironmentOptions::new().user_data_folder(dir.to_string_lossy().into_owned())
                 }
-            });
+                None => EnvironmentOptions::new(),
+            };
+            let started = WebViewHost::builder()
+                .environment_options(env)
+                .create_for_hwnd(hwnd, move |result| {
+                    let mut g = inner.borrow_mut();
+                    let closing = g.closing;
+                    let present = g.views.contains_key(&key);
+                    match result {
+                        Ok(host) if !closing && present => {
+                            if let Some(e) = g.views.get_mut(&key) {
+                                // named pages get the IPC bridge before their first navigation
+                                let em = e.name.clone().map(|name| Emitter {
+                                    name,
+                                    hwnd: hwnd as usize,
+                                    events: events.clone(),
+                                    shadow: shadow.clone(),
+                                });
+
+                                ffi::harden(&host, em.as_ref(), &e.guard, &e.options);
+                                if let Some(em) = &em {
+                                    // `Ready` and the first navigation follow once the bridge is
+                                    // registered (`ffi::bootstrapped`); if it can't be, carry on
+                                    // without it
+                                    if !ffi::wire(&host, em, &inner, key, &e.options, &e.guard) {
+                                        e.ipc_ready = true;
+                                    }
+                                }
+                                e.state = State::Ready(host);
+                                e.apply();
+                                if let (Some(em), State::Ready(host), true) =
+                                    (&em, &e.state, e.ipc_ready)
+                                {
+                                    for cmd in std::mem::take(&mut e.pending) {
+                                        ffi::exec(host, cmd, em, &e.guard);
+                                    }
+                                    em.emit(WebEvent::Ready);
+                                }
+                            }
+                        }
+                        // the window or the element went away while it was being created
+                        Ok(host) => {
+                            drop(g);
+                            _ = host.close();
+                        }
+                        Err(err) => {
+                            eprintln!("gui: web view could not be created: {err:?}");
+                            if let Some(e) = g.views.get_mut(&key) {
+                                e.state = State::Failed;
+                            }
+                        }
+                    }
+                });
             if let Err(err) = started {
                 eprintln!("gui: web view could not be started: {err:?}");
                 if let Some(e) = self.inner.borrow_mut().views.get_mut(&key) {
@@ -563,6 +636,43 @@ mod ffi {
     }
 
     /// One command from application code.
+    /// Make the page itself ignore the mouse and keyboard (or listen again): capture-phase
+    /// listeners that cancel the events before the page sees them, `pointer-events: none` for
+    /// good measure, and the focus pushed out. `first` installs the listeners for every later
+    /// page too; each change adds a tiny setter that runs after the earlier ones.
+    pub(super) fn set_page_no_input(host: &WebViewHost, off: bool, first: bool) {
+        const INSTALL: &str = r#"(function(){
+  if (window.__guiNoInputInstalled) return;
+  window.__guiNoInputInstalled = true;
+  var block = function(e){ if (window.__guiNoInput) { e.preventDefault(); e.stopImmediatePropagation(); } };
+  ['mousedown','mouseup','click','dblclick','auxclick','contextmenu','wheel','pointerdown','pointerup',
+   'touchstart','touchend','keydown','keyup','keypress','dragstart','selectstart']
+    .forEach(function(t){ window.addEventListener(t, block, {capture:true, passive:false}); });
+  window.addEventListener('focusin', function(e){ if (window.__guiNoInput && e.target && e.target.blur) e.target.blur(); }, true);
+  var css = document.createElement('style');
+  css.textContent = 'html.gui-no-input, html.gui-no-input * { pointer-events: none !important; user-select: none !important; }';
+  (document.head || document.documentElement).appendChild(css);
+})();"#;
+        let set = format!(
+            "(function(){{ window.__guiNoInput = {off}; var h = document.documentElement; if (h) h.classList.toggle('gui-no-input', {off}); if ({off} && document.activeElement && document.activeElement.blur) document.activeElement.blur(); }})();"
+        );
+        let wv = host.webview();
+        if first {
+            _ = wv.add_script_to_execute_on_document_created(INSTALL, |r| {
+                if let Err(e) = r {
+                    eprintln!("gui: web_interactive: install failed: {e:?}");
+                }
+            });
+            _ = wv.execute_script(INSTALL, |_: windows_core::Result<String>| {});
+        }
+        _ = wv.add_script_to_execute_on_document_created(&set, |r| {
+            if let Err(e) = r {
+                eprintln!("gui: web_interactive: flag failed: {e:?}");
+            }
+        });
+        _ = wv.execute_script(&set, |_: windows_core::Result<String>| {});
+    }
+
     pub(super) fn exec(
         host: &WebViewHost,
         cmd: WebCmd,
@@ -570,6 +680,7 @@ mod ffi {
         guard: &Rc<RefCell<gui_core::WebGuard>>,
     ) {
         let wv = host.webview();
+
         let r = match cmd {
             WebCmd::Navigate(url) => {
                 guard.borrow_mut().trust(&url); // the app's own navigation is allowed

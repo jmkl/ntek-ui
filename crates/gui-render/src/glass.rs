@@ -384,6 +384,7 @@ impl GlassGpu {
     }
 
     /// Size of the desktop snapshot texture, once one was uploaded.
+    #[allow(dead_code)]
     pub(crate) fn desktop_size(&self) -> Option<(u32, u32)> {
         self.desk
             .as_ref()

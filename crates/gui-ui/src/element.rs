@@ -707,6 +707,17 @@ impl<M> Element<M> {
         self
     }
 
+    /// Keep this web view's persistent browser data (cache, cookies, login sessions) in
+    /// `dir` instead of WebView2's default folder for the app. Views given the same folder
+    /// share cookies and storage. Fixed when the view is created. See
+    /// `WebOptions::user_data_dir`.
+    pub fn web_user_data_dir(mut self, dir: impl AsRef<std::path::Path>) -> Self {
+        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
+            options.user_data_dir = Some(dir.as_ref().to_path_buf());
+        }
+        self
+    }
+
     /// Hide the browser's right-click menu in this web view. Fixed at creation.
     pub fn web_no_context_menu(mut self) -> Self {
         if let Some(NativeContent::Web { options, .. }) = &mut self.native {
@@ -728,6 +739,21 @@ impl<M> Element<M> {
     pub fn web_dev_tools(mut self, on: bool) -> Self {
         if let Some(NativeContent::Web { options, .. }) = &mut self.native {
             options.dev_tools = Some(on);
+        }
+        self
+    }
+
+    /// The page takes no input: no clicks, wheel or keys, and it can never take the keyboard
+    /// focus from the app. For pages that are only shown. See `WebOptions::no_input`.
+    pub fn web_no_input(self) -> Self {
+        self.web_interactive(false)
+    }
+
+    /// Turn the page's input on or off, **also while it runs**: build the view with the value
+    /// your state says (`.web_interactive(self.page_active)`) and it follows each rebuild.
+    pub fn web_interactive(mut self, on: bool) -> Self {
+        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
+            options.no_input = !on;
         }
         self
     }

@@ -14,6 +14,7 @@ mod wgc;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::ffi::c_void;
 use std::rc::Rc;
 
@@ -99,6 +100,10 @@ struct CtlShared {
     desktop_refresh: Cell<u32>,
     tray: RefCell<tray::TrayState>,
     taskbar_created: Cell<u32>,
+    /// what other threads asked of this window (`gui::window_named`), run on WM_REMOTE
+    remote: Arc<Mutex<VecDeque<gui_core::RemoteCmd>>>,
+    /// the name it is registered under
+    name: String,
     #[cfg(feature = "webview")]
     web: web::WebManager,
 }
@@ -229,6 +234,30 @@ unsafe extern "system" fn sub_proc(
         shared.apply(hwnd, Cmd::Front);
         return 0;
     }
+    if msg == sys::WM_REMOTE {
+        let cmds: Vec<gui_core::RemoteCmd> = shared
+            .remote
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default();
+        let scale = sys::window_scale(hwnd);
+        for c in cmds {
+            use gui_core::RemoteCmd as R;
+            shared.apply(
+                hwnd,
+                match c {
+                    R::Front => Cmd::Front,
+                    R::Visible(on) => Cmd::Visible(on),
+                    R::Move(x, y) => Cmd::Move((x * scale).round() as i32, (y * scale).round() as i32),
+                    R::Center => Cmd::Center,
+                    R::Topmost(on) => Cmd::Topmost(on),
+                    R::Size(w, h) => Cmd::Size(w, h),
+                    R::Title(t) => Cmd::Title(t),
+                },
+            );
+        }
+        return 0;
+    }
     // right click on the tray icon: the popup menu runs here, outside the app's message
     // callback (it is a modal loop); the pick comes back as WM_COMMAND
     if msg == tray::WM_TRAY && (lparam as u32 & 0xFFFF) == tray::WM_RBUTTONUP {
@@ -243,6 +272,7 @@ unsafe extern "system" fn sub_proc(
         shared.tray.borrow_mut().readd(hwnd, px);
     }
     if msg == tray::WM_NCDESTROY {
+        gui_core::unregister_window(&shared.name);
         shared.tray.borrow_mut().remove(hwnd);
     }
     let r = sys::call_proc(prev, hwnd, msg, wparam, lparam);
@@ -440,6 +470,9 @@ pub struct WindowOptions {
     /// this logical-px margin from the bottom edge, instead of the OS
     /// default placement.
     pub bottom_center: Option<f32>,
+    /// The name `gui::window_named(name)` finds this window by (several windows, one per thread).
+    /// Default: the title.
+    pub name: Option<&'static str>,
     /// Open with the window frame's top-left at `(x, y)` on the virtual screen (logical px, the
     /// scale of the monitor the window first appears on; negative values are monitors left of or
     /// above the primary). Use it to restore the last position (`window().position()`, saved at
@@ -997,6 +1030,8 @@ pub fn run_with<A: App + 'static>(
         options.transparent || options.desktop_glass || options.backdrop != Backdrop::Opaque;
     let ctl = Rc::new(CtlShared {
         queue: RefCell::new(VecDeque::new()),
+        remote: Arc::new(Mutex::new(VecDeque::new())),
+        name: options.name.map_or_else(|| title.to_string(), str::to_string),
         frameless: options.frameless,
         transparent,
         clear_transparent: options.transparent,
@@ -1065,6 +1100,18 @@ pub fn run_with<A: App + 'static>(
         let h = hwnd as usize;
         gui_core::set_front_hook(move || sys::post_front(h));
         gui_core::set_cursor_hook(move || sys::cursor(h as *mut c_void));
+        gui_core::fx::set_window_name(&ctl.name);
+        let q = ctl.remote.clone();
+        gui_core::register_window(
+            &ctl.name,
+            move |c| {
+                if let Ok(mut q) = q.lock() {
+                    q.push_back(c);
+                }
+                sys::post_remote(h);
+            },
+            move || sys::cursor(h as *mut c_void),
+        );
     }
     gui_core::set_window_control(Box::new(WinCtl {
         hwnd,

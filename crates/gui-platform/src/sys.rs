@@ -230,6 +230,9 @@ unsafe extern "system" {
     fn SetCursor(cursor: *mut c_void) -> *mut c_void;
     fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+    fn EnumChildWindows(parent: *mut c_void, f: extern "system" fn(*mut c_void, isize) -> i32, lp: isize) -> i32;
+    fn EnableWindow(hwnd: *mut c_void, enable: i32) -> i32;
+    fn IsWindowEnabled(hwnd: *mut c_void) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
     fn GetKeyState(vk: i32) -> i16;
     fn SetCapture(hwnd: *mut c_void) -> *mut c_void;
@@ -804,6 +807,49 @@ pub fn move_onto_screen(hwnd: *mut c_void, x: i32, y: i32) {
     }
 }
 
+struct EnableJob {
+    parent: *mut c_void,
+    /// the view's box in the parent's client px: left, top, right, bottom
+    area: Rect,
+    enable: bool,
+    /// how many child windows lay inside the area
+    found: std::cell::Cell<u32>,
+}
+
+extern "system" fn enable_child(child: *mut c_void, lp: isize) -> i32 {
+    unsafe {
+        let job = &*(lp as *const EnableJob);
+        let mut r = Rect::default();
+        GetWindowRect(child, &mut r);
+        // its box in the parent's client coordinates
+        let mut tl = Pt { x: r.left, y: r.top };
+        let mut br = Pt { x: r.right, y: r.bottom };
+        ScreenToClient(job.parent, &mut tl);
+        ScreenToClient(job.parent, &mut br);
+        let a = job.area;
+        // only the windows lying inside the view (not another view, not the whole window)
+        let inside = tl.x >= a.left - 2 && tl.y >= a.top - 2 && br.x <= a.right + 2 && br.y <= a.bottom + 2;
+        if inside {
+            job.found.set(job.found.get() + 1);
+            if (IsWindowEnabled(child) != 0) != job.enable {
+                EnableWindow(child, job.enable as i32);
+            }
+        }
+    }
+    1
+}
+
+/// Enable or disable every child window of `parent` that lies inside `area` (client px:
+/// left, top, right, bottom) *and their children*: a web view's native windows, so that it takes
+/// no mouse or keyboard input. Windows can create these later, so call it again on each sync.
+pub fn set_children_enabled(parent: *mut c_void, area: Rect, enable: bool) -> u32 {
+    let job = EnableJob { parent, area, enable, found: std::cell::Cell::new(0) };
+    unsafe {
+        EnumChildWindows(parent, enable_child, &job as *const EnableJob as isize);
+    }
+    job.found.get()
+}
+
 /// The mouse cursor: `(screen, client)` positions in logical px, or `None` if Windows has no
 /// cursor position (a locked desktop). Safe from any thread.
 pub fn cursor(hwnd: *mut c_void) -> Option<((f32, f32), (f32, f32))> {
@@ -1248,6 +1294,15 @@ pub const WM_DRAIN: u32 = 0x8001;
 
 /// Private message: "bring the window to the front" (posted from any thread).
 pub const WM_FRONT: u32 = 0x8005;
+
+/// Private message: "run what `RemoteCmd`s were queued for this window" (any thread).
+pub const WM_REMOTE: u32 = 0x8006;
+
+pub fn post_remote(hwnd: usize) {
+    unsafe {
+        PostMessageW(hwnd as *mut c_void, WM_REMOTE, 0, 0);
+    }
+}
 
 /// Ask the window, from any thread, to come to the front.
 pub fn post_front(hwnd: usize) {

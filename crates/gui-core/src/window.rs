@@ -132,6 +132,120 @@ pub fn debug_boxes() -> bool {
     }
 }
 
+/// What another thread may ask of a named window (`window_named`). The window carries it out on
+/// its own thread.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RemoteCmd {
+    /// restore, show and raise (see `Window::bring_to_front`)
+    Front,
+    /// show or hide (the window stays alive)
+    Visible(bool),
+    /// move the frame's top-left, logical px on the virtual screen
+    Move(f32, f32),
+    /// center on its monitor's work area
+    Center,
+    /// above all non-topmost windows
+    Topmost(bool),
+    /// client size, device px
+    Size(i32, i32),
+    /// the window title
+    Title(String),
+}
+
+struct NamedEntry {
+    send: Box<dyn Fn(RemoteCmd) + Send + Sync>,
+    cursor: Box<dyn Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync>,
+}
+
+static NAMED: std::sync::Mutex<Option<std::collections::HashMap<String, NamedEntry>>> =
+    std::sync::Mutex::new(None);
+
+/// Backend: make a window reachable by `name`. A second window with the same name replaces it.
+pub fn register_window(
+    name: &str,
+    send: impl Fn(RemoteCmd) + Send + Sync + 'static,
+    cursor: impl Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync + 'static,
+) {
+    NAMED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(name.to_string(), NamedEntry { send: Box::new(send), cursor: Box::new(cursor) });
+}
+
+/// Backend: the window is gone.
+pub fn unregister_window(name: &str) {
+    if let Some(m) = NAMED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(name);
+    }
+}
+
+/// A window picked by name, for several windows (one `run_with` per thread). Works from **any
+/// thread**; every call is queued to the window and does nothing if no window has that name
+/// (yet, or any more). Get one with [`window_named`].
+#[derive(Clone, Debug)]
+pub struct NamedWindow(String);
+
+/// The window opened with `WindowOptions::name` = `name` (or, without one, with that title).
+/// `gui::window()` is still "the window of this thread".
+pub fn window_named(name: impl Into<String>) -> NamedWindow {
+    NamedWindow(name.into())
+}
+
+impl NamedWindow {
+    fn with<R>(&self, f: impl FnOnce(&NamedEntry) -> R) -> Option<R> {
+        NAMED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|m| m.get(&self.0))
+            .map(f)
+    }
+    fn send(&self, c: RemoteCmd) {
+        self.with(|e| (e.send)(c));
+    }
+    /// Whether a window with this name is open.
+    pub fn exists(&self) -> bool {
+        self.with(|_| ()).is_some()
+    }
+    /// Restore, show, raise and focus it: like `Window::bring_to_front`, for this window only.
+    pub fn bring_to_front(&self) {
+        self.send(RemoteCmd::Front);
+    }
+    /// Show or hide it.
+    pub fn set_visible(&self, on: bool) {
+        self.send(RemoteCmd::Visible(on));
+    }
+    /// Move its frame's top-left (logical px, virtual screen).
+    pub fn set_position(&self, x: f32, y: f32) {
+        self.send(RemoteCmd::Move(x, y));
+    }
+    /// Center it on its monitor.
+    pub fn center(&self) {
+        self.send(RemoteCmd::Center);
+    }
+    /// Keep it above (or not above) the other windows.
+    pub fn set_topmost(&self, on: bool) {
+        self.send(RemoteCmd::Topmost(on));
+    }
+    /// Resize its client area (device px).
+    pub fn set_size(&self, w: i32, h: i32) {
+        self.send(RemoteCmd::Size(w, h));
+    }
+    /// Set its title.
+    pub fn set_title(&self, title: impl Into<String>) {
+        self.send(RemoteCmd::Title(title.into()));
+    }
+    /// The mouse cursor on the virtual screen (logical px, scaled for this window).
+    pub fn cursor_position(&self) -> Option<(f32, f32)> {
+        self.with(|e| (e.cursor)()).flatten().map(|c| c.0)
+    }
+    /// The mouse cursor relative to this window's client area.
+    pub fn cursor_in_window(&self) -> Option<(f32, f32)> {
+        self.with(|e| (e.cursor)()).flatten().map(|c| c.1)
+    }
+}
+
 type CursorHook = Box<dyn Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync>;
 static CURSOR: std::sync::Mutex<Option<CursorHook>> = std::sync::Mutex::new(None);
 
@@ -168,7 +282,8 @@ pub fn set_front_hook(f: impl Fn() + Send + Sync + 'static) {
     *FRONT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
 }
 
-/// [`Window::bring_to_front`] from **any thread**: a key remapper, a hotkey thread, a socket
+/// [`Window::bring_to_front`] from **any thread**, for the window created last (with several
+/// windows use [`window_named`]): a key remapper, a hotkey thread, a socket
 /// reader. `gui::window()` only works on the UI thread (on another thread it silently does
 /// nothing); this one posts the request to the window, which carries it out on the UI thread.
 /// Does nothing before the window exists.
@@ -373,5 +488,31 @@ mod tests {
         window().set_size(640.0, 480.0);
         assert_eq!(window().size(), (640.0, 480.0));
         assert_eq!(cell.get(), (640.0, 480.0));
+    }
+}
+
+#[cfg(test)]
+mod named_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_named_window_gets_only_its_own_commands() {
+        let a: Arc<Mutex<Vec<RemoteCmd>>> = Default::default();
+        let b: Arc<Mutex<Vec<RemoteCmd>>> = Default::default();
+        let (qa, qb) = (a.clone(), b.clone());
+        register_window("t-main", move |c| qa.lock().unwrap().push(c), || None);
+        register_window("t-overlay", move |c| qb.lock().unwrap().push(c), || Some(((1.0, 2.0), (3.0, 4.0))));
+        window_named("t-overlay").bring_to_front();
+        window_named("t-main").set_position(5.0, 6.0);
+        assert_eq!(*a.lock().unwrap(), vec![RemoteCmd::Move(5.0, 6.0)]);
+        assert_eq!(*b.lock().unwrap(), vec![RemoteCmd::Front]);
+        assert_eq!(window_named("t-overlay").cursor_in_window(), Some((3.0, 4.0)));
+        assert_eq!(window_named("t-main").cursor_position(), None);
+        unregister_window("t-overlay");
+        assert!(!window_named("t-overlay").exists());
+        window_named("t-overlay").bring_to_front(); // nobody there: no effect, no panic
+        assert_eq!(b.lock().unwrap().len(), 1);
+        unregister_window("t-main");
     }
 }

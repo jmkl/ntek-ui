@@ -29,6 +29,7 @@
 //! With no backend installed (headless tests) every call is a harmless no-op.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 
 /// Something the page or the browser reports back.
 #[derive(Clone, Debug, PartialEq)]
@@ -181,6 +182,18 @@ pub struct WebOptions {
     pub allow_new_windows: bool,
     /// `User-Agent` string to send; `None` keeps the browser's.
     pub user_agent: Option<String>,
+    /// Folder where WebView2 keeps this view's persistent data (cache, cookies, login
+    /// sessions, ...). `None` (default) uses WebView2's default folder for the app.
+    /// Views given the same folder share cookies and storage; give a view its own folder
+    /// to isolate it (or to keep its data in a place you choose). Fixed when the view is
+    /// created: changing it afterwards has no effect.
+    pub user_data_dir: Option<PathBuf>,
+    /// The view takes no input at all: the native windows of the page are disabled, so clicks,
+    /// wheel and keys do nothing in it and it can never take the keyboard focus from your app.
+    /// For a page that is only shown (a preview, a background). Clicks are *not* passed on to
+    /// the elements behind it. Default off. Unlike the other options this one can change while the
+    /// view lives (see `web_interactive`).
+    pub no_input: bool,
 }
 
 // ---- origins and the rules that use them

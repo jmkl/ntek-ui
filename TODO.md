@@ -181,6 +181,7 @@
 - [x] text clamping: `truncate()`, `line_clamp(n)` (ellipsis)
 - [x] `Styled::style(|s| ..)` and `Styled::when(cond, |e| ..)`
 - [x] `Element::effect_on_change(value, effect)`: play an effect when a value (tab, status) changes
+- [x] fx is per window: `fx::play` / `set_screen` act on the calling thread's window; `fx::play_on(name, ..)` / `set_screen_on(name, ..)` from any thread (was one process-wide queue that another window could take)
 - [x] `gui::modifiers()` and `Element::on_click_mods(|mods| ..)`
 - [ ] fx: per-element shard "explode" effect (captures a rectangle, draws triangle shards); effect parameters animated by the `Animation` system
 - [x] color picker: the square's marker no longer jumps to the left edge at black (saturation/value remembered) and is no longer clipped at the corners
@@ -194,3 +195,6 @@
 - [ ] (maybe) expand-on-hover text / layout in hover: needs relayout on hover change + enter-small/leave-large hysteresis (flicker loop), test on Windows
 - [x] `WindowOptions::position` / `center` (start position; clamps a saved spot back onto a screen). `topmost`, `click_through`, `no_activate`, `bottom_center` documented (untested on Windows)
 - [x] `gui::cursor_position()` / `gui::cursor_in_window()` (any thread; untested on Windows)
+- [x] docs: elements made in loops need `.id(..)` for transitions (animation.md)
+- [x] `web_no_input()` / `WebOptions::no_input`: a web view that takes no mouse or key input (untested on Windows)
+- [x] several windows (one `run_with` per thread): `WindowOptions::name`, `gui::window_named(name)` with `bring_to_front`/`set_visible`/`set_position`/... from any thread (untested on Windows)

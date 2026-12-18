@@ -169,6 +169,7 @@ fn make_pipeline(
     })
 }
 
+/// The wgpu renderer: surface, pipelines and the texture/image caches.
 pub struct Gpu {
     instance: wgpu::Instance,
     display: RawDisplayHandle,
@@ -627,6 +628,7 @@ impl Gpu {
         }
     }
 
+    /// Point the surface at a new size (in device px) on the next frame.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;

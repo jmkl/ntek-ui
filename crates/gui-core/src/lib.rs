@@ -34,8 +34,7 @@ pub use web::{
     web,
 };
 pub use window::{
-    Backdrop, Window, WindowControl, bring_to_front, cursor_in_window, cursor_position, debug_boxes, set_cursor_hook, set_front_hook, set_translucent,
-    set_window_control, translucent, window,
+    Backdrop, Window, WindowControl, NamedWindow, RemoteCmd, bring_to_front, cursor_in_window, cursor_position, debug_boxes, set_cursor_hook, set_front_hook, register_window, set_translucent, set_window_control, unregister_window, window_named, translucent, window,
 };
 
 /// A point in 2D space; logical px from the UI, device px as events leave a backend.

@@ -236,6 +236,14 @@ fn web_allow_origin(self, origin: impl Into<String>) -> Self
 
 Only pages (and frames) from these origins get `window.ipc` (`"https://app.example"`; a `data:` URL is `"null"`). Without any, every top-level page gets it and iframes never do. Fixed when the view is created.  This is enforced inside the page by the injected script, which protects the app from third-party frames and navigations to other sites; Rust still treats every message as untrusted input.
 
+### `web_user_data_dir`
+
+```rust
+fn web_user_data_dir(self, dir: impl AsRef<std::path::Path>) -> Self
+```
+
+Keep this web view's persistent browser data (cache, cookies, login sessions) in `dir` instead of WebView2's default folder for the app. Views given the same folder share cookies and storage. Fixed when the view is created. See `WebOptions::user_data_dir`.
+
 ### `web_no_context_menu`
 
 ```rust
@@ -259,6 +267,22 @@ fn web_dev_tools(self, on: bool) -> Self
 ```
 
 Force the browser's developer tools on or off (default: on in debug builds only).
+
+### `web_no_input`
+
+```rust
+fn web_no_input(self) -> Self
+```
+
+The page takes no input: no clicks, wheel or keys, and it can never take the keyboard focus from the app. For pages that are only shown. See `WebOptions::no_input`.
+
+### `web_interactive`
+
+```rust
+fn web_interactive(self, on: bool) -> Self
+```
+
+Turn the page's input on or off, **also while it runs**: build the view with the value your state says (`.web_interactive(self.page_active)`) and it follows each rebuild.
 
 ### `web_options`
 

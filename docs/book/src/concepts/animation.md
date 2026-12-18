@@ -15,6 +15,13 @@ div()
 * `Animation::pop_in(from, ms)`, `pop_out`, `slide_in(dx, dy, ms)`, `slide_out`, ... are
   ready-made; `.stagger(index, step_ms)` on an animation delays it by `index * step_ms`, so a
   list's items arrive one after another.
+* **Give elements made in a loop an `.id(..)`.** A transition needs the element to be *the same one*
+  before and after the rebuild, because the "from" value is remembered per element. Without an id an
+  element is identified by where it is built and its position among its siblings, which breaks when the
+  list changes (an item added before it, a conditional sibling, a reordered list): the element then
+  looks new, has nothing to ease from, and just jumps. `.map(|(i, c)| div().id(i) ...)` (or an id from
+  your data) fixes it, like a `key` in other UI libraries. The same goes for `enter`/`exit` and
+  `layout_transition`.
 * `enter_once(..)` plays only the first time an element with that identity appears (not again
   after every rebuild).
 * Popups (select, menu, dialog) use `pop_in` / `pop_out` already.

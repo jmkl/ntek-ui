@@ -130,8 +130,10 @@ struct Entry {
 struct Registry {
     entries: HashMap<String, Entry>,
     counter: u64,
-    screen: Option<Effect>,
-    played: Vec<Effect>,
+    /// window name (`None`: a thread that has no window) -> its window-wide effect
+    screen: HashMap<Option<String>, Effect>,
+    /// (target window, effect); a `None` target belongs to whichever unnamed thread asks first
+    played: Vec<(Option<String>, Effect)>,
     pointer: (f32, f32, bool),
 }
 
@@ -179,32 +181,83 @@ pub fn status(name: &str) -> Status {
     })
 }
 
-/// Run `effect` over the whole window, on top of everything (overlays included). `None` turns it off.
-pub fn set_screen(effect: Option<Effect>) {
-    with(|r| r.screen = effect);
+thread_local! {
+    static WINDOW: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Play `effect` once over the whole window, now: a flash, a transition, a glitch on a click.
-/// Without a duration it plays for 300 ms. Several can overlap. Nothing happens under Reduce Motion.
+/// Name the window that runs on this thread (the platform calls this when it creates the window).
+/// [`play`], [`set_screen`], [`take_played`] and [`screen`] address this window.
+pub fn set_window_name(name: &str) {
+    WINDOW.with(|w| *w.borrow_mut() = Some(name.to_string()));
+}
+
+fn current() -> Option<String> {
+    WINDOW.with(|w| w.borrow().clone())
+}
+
+/// Run `effect` over the whole window of the calling thread, on top of everything (overlays
+/// included). `None` turns it off. Other windows are not touched; see [`set_screen_on`].
+pub fn set_screen(effect: Option<Effect>) {
+    set_screen_key(current(), effect);
+}
+
+/// [`set_screen`] for the window called `window` (see `WindowOptions::name`), from any thread.
+pub fn set_screen_on(window: &str, effect: Option<Effect>) {
+    set_screen_key(Some(window.to_string()), effect);
+}
+
+fn set_screen_key(key: Option<String>, effect: Option<Effect>) {
+    with(|r| match effect {
+        Some(e) => {
+            r.screen.insert(key, e);
+        }
+        None => {
+            r.screen.remove(&key);
+        }
+    });
+}
+
+/// Play `effect` once over the whole window of the calling thread, now: a flash, a transition, a
+/// glitch on a click. Without a duration it plays for 300 ms. Several can overlap. Nothing happens
+/// under Reduce Motion.
+///
+/// It plays on the window whose thread calls this, and only there. From another thread (a key
+/// remapper, a worker) use [`play_on`].
 pub fn play(effect: Effect) {
+    push_played(current(), effect);
+}
+
+/// [`play`] on the window called `window` (see `WindowOptions::name`), from any thread.
+pub fn play_on(window: &str, effect: Effect) {
+    push_played(Some(window.to_string()), effect);
+}
+
+fn push_played(target: Option<String>, effect: Effect) {
     with(|r| {
         let e = if effect.duration_ms.is_some() {
             effect
         } else {
             effect.duration_ms(300.0)
         };
-        r.played.push(e);
+        r.played.push((target, e));
     });
 }
 
-/// The effects started with [`play`] since the last call (UI side).
+/// The effects started for the calling thread's window since the last call (UI side).
 pub fn take_played() -> Vec<Effect> {
-    with(|r| std::mem::take(&mut r.played))
+    let me = current();
+    with(|r| {
+        let (mine, rest): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut r.played).into_iter().partition(|(t, _)| *t == me);
+        r.played = rest;
+        mine.into_iter().map(|(_, e)| e).collect()
+    })
 }
 
-/// The window-wide effect, if any.
+/// The calling thread's window-wide effect, if any.
 pub fn screen() -> Option<Effect> {
-    with(|r| r.screen.clone())
+    let me = current();
+    with(|r| r.screen.get(&me).cloned())
 }
 
 /// The registered source of `name` and its version (renderer side).
@@ -352,5 +405,27 @@ mod tests {
         assert_eq!(screen().unwrap().name.as_ref(), "s");
         set_screen(None);
         assert!(screen().is_none());
+    }
+
+    #[test]
+    fn effects_stay_on_their_window() {
+        // this test thread is window "fx-a"; "fx-b" is another one
+        set_window_name("fx-a");
+        play(Effect::new("w-own"));
+        play_on("fx-b", Effect::new("w-other"));
+        set_screen_on("fx-b", Some("w-screen".into()));
+        assert!(screen().is_none());
+        let mine: Vec<_> = take_played().into_iter().map(|e| e.name.to_string()).collect();
+        assert_eq!(mine, ["w-own"]);
+        // the other window's effect is still waiting for it
+        let h = std::thread::spawn(|| {
+            set_window_name("fx-b");
+            let q: Vec<_> = take_played().into_iter().map(|e| e.name.to_string()).collect();
+            (q, screen().map(|e| e.name.to_string()))
+        });
+        let (q, scr) = h.join().unwrap();
+        assert_eq!(q, ["w-other"]);
+        assert_eq!(scr.as_deref(), Some("w-screen"));
+        set_screen_on("fx-b", None);
     }
 }

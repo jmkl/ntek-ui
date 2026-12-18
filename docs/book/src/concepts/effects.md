@@ -63,6 +63,8 @@ div().effect(Effect::new("flash").duration_ms(600.0))
 
 // from code, over the whole window: a hit, an error, a level-up
 gui::fx::play(Effect::new("glitch").duration_ms(450.0));
+// from another thread (a key remapper, a worker), name the window:
+gui::fx::play_on("main-frame", Effect::new("glitch"));
 ```
 
 ### Play when a value changes (tabs, pages, a status)
@@ -78,7 +80,14 @@ string, a tuple) differs from the last view. Nothing plays when the element firs
 does not spin. The element keeps its identity, so scroll position, focus and hover inside it survive (unlike
 giving the container a new `.id(..)`). It plays for `duration_ms` (300 ms when there is none).
 
-`effect_on_click` defaults to 300 ms; `fx::play` too. Timed effects are skipped under Reduce Motion
+`effect_on_click` defaults to 300 ms; `fx::play` too.
+
+**Effects are per window.** `fx::play` and `fx::set_screen` act on the window of the calling thread and
+never on another one. From a thread that has no window use `fx::play_on(name, ..)` /
+`fx::set_screen_on(name, ..)`, where `name` is the window's `WindowOptions::name` (its title by default).
+A `play_on` for a window that does not exist yet waits until it does.
+
+`effect_on_click` and friends are unaffected: they belong to an element. Timed effects are skipped under Reduce Motion
 ([Accessibility](accessibility.md)) because they are pure decoration. Clicks on disabled elements do not start them.
 
 ### Bounce (jelly) on click

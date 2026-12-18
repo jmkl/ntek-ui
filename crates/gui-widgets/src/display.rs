@@ -77,6 +77,14 @@ impl<M: 'static> Built<WebView, M> {
         self
     }
 
+    /// Keep this view's persistent browser data (cache, cookies, login sessions) in `dir`
+    /// instead of WebView2's default folder for the app. Views given the same folder share
+    /// cookies and storage. Fixed when the view is created.
+    pub fn web_user_data_dir(mut self, dir: impl AsRef<std::path::Path>) -> Self {
+        self.widget.options.user_data_dir = Some(dir.as_ref().to_path_buf());
+        self
+    }
+
     /// Hide the browser's right-click menu. Fixed at creation.
     pub fn web_no_context_menu(mut self) -> Self {
         self.widget.options.no_context_menu = true;
@@ -86,6 +94,21 @@ impl<M: 'static> Built<WebView, M> {
     /// Force the browser's developer tools on or off (default: on in debug builds only).
     pub fn web_dev_tools(mut self, on: bool) -> Self {
         self.widget.options.dev_tools = Some(on);
+        self
+    }
+
+    /// The page takes no input: no clicks, wheel or keys, and it can never take the keyboard
+    /// focus from the app. For pages that are only shown (a preview, a background). Clicks are
+    /// not passed on to what is behind it. Fixed when the view is created.
+    pub fn web_no_input(self) -> Self {
+        self.web_interactive(false)
+    }
+
+    /// Turn the page's input on or off, **also while it runs**: build the view with the value
+    /// your state says (`.web_interactive(self.page_active)`) and it follows each rebuild. The
+    /// other web options are fixed at creation.
+    pub fn web_interactive(mut self, on: bool) -> Self {
+        self.widget.options.no_input = !on;
         self
     }
 
@@ -106,11 +129,16 @@ mod web_tests {
             .web_init_script("a()")
             .web_allow_origin("https://example.com")
             .web_dev_tools(true)
+            .web_user_data_dir("some/dir")
             .web_no_context_menu();
         let o = &b.widget.options;
         assert_eq!(o.scripts, ["a()"]);
         assert_eq!(o.allowed_origins, ["https://example.com"]);
         assert_eq!(o.dev_tools, Some(true));
+        assert_eq!(
+            o.user_data_dir.as_deref(),
+            Some(std::path::Path::new("some/dir"))
+        );
         assert!(o.no_context_menu);
         // ... and the element the widget makes carries them
         let cx = gui_ui::WidgetCx::root();

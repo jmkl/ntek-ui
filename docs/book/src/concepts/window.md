@@ -106,3 +106,33 @@ outside. Both are `None` before the window exists or when Windows has no cursor 
 are converted to logical px with the window's current scale; on mixed-DPI setups the screen position of a
 cursor on another monitor is therefore approximate. `gui::window().cursor_position()` and
 `.cursor_in_window()` are the same on the `Window` handle.
+
+## Several windows
+
+One `gui::run_with` per thread gives one window per thread (an overlay next to the main window, say).
+Each window has its own state: `gui::window()` always means **the window of the current thread**, and the
+messages and `update` of each app run on its own thread. To control a window from *another* thread, pick it
+by name:
+
+```rust
+// the name is `WindowOptions::name`, or the title when there is none
+gui::run_with("overlay", (300, 700), WindowOptions { name: Some("overlay"), ..Default::default() }, app)
+
+gui::window_named("overlay").bring_to_front();      // any thread
+gui::window_named("overlay").set_position(1970.0, 670.0);
+gui::window_named("main").set_visible(false);
+let at = gui::window_named("overlay").cursor_in_window();
+```
+
+`NamedWindow` offers `exists`, `bring_to_front`, `set_visible`, `set_position`, `center`, `set_topmost`,
+`set_size`, `set_title`, `cursor_position` and `cursor_in_window`. Every call is queued to the window and
+carried out on its thread; it does nothing when no window has that name (not opened yet, or closed, which
+removes the name). Two windows with the same name: the later one wins.
+
+Shader effects are per window: `fx::play` / `fx::set_screen` act on the calling thread's window, and
+`fx::play_on(name, ..)` / `fx::set_screen_on(name, ..)` address a named one from any thread.
+
+Two things stay process-wide, not per window. The free `gui::bring_to_front()`, `gui::cursor_position()` and
+`gui::cursor_in_window()` act on **the window created last**; with several windows use `window_named`.
+And `window().set_debug_boxes(..)` is one switch for all windows. One `proxy` queue per message type serves
+the whole process, so two apps with different message types each get their own (see the proxy docs).
