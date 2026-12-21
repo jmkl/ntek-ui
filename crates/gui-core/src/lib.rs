@@ -21,20 +21,20 @@ mod a11y;
 pub mod fx;
 mod glass;
 pub mod proxy;
-pub use proxy::{Proxy, proxy};
+pub use proxy::{Proxy, proxy, proxy_to};
 mod tray;
 mod web;
 mod window;
 pub use tray::{
-    Tray, TrayControl, TrayEvent, TrayIcon, TrayItem, TraySpec, set_tray_control, tray,
+    Tray, TrayControl, TrayEvent, TrayIcon, TrayItem, TraySpec, WindowIcon, set_tray_control, tray,
 };
 pub use web::{
     BRIDGE_JS, WebCmd, WebControl, WebController, WebEvent, WebGuard, WebOptions, WebState,
-    decode_incoming, init_script_source, init_scripts, NO_INPUT_JS, json_string, origin_of, set_web_control,
+    decode_incoming, init_script_source, init_scripts, json_string, origin_of, set_web_control,
     web,
 };
 pub use window::{
-    Backdrop, Window, WindowControl, NamedWindow, RemoteCmd, bring_to_front, cursor_in_window, cursor_position, debug_boxes, set_cursor_hook, set_front_hook, register_window, set_translucent, set_window_control, unregister_window, window_named, translucent, window,
+    Backdrop, Window, WindowControl, NamedWindow, RemoteCmd, debug_boxes, main_window, register_window, set_translucent, set_window_control, unregister_window, window_named, translucent, window,
 };
 
 /// A point in 2D space; logical px from the UI, device px as events leave a backend.
@@ -814,8 +814,12 @@ pub enum Event {
     KeyUp(KeyEvent),
     /// A typed character (already composed; never a control character).
     Char(char),
-    /// The window gained (`true`) or lost (`false`) keyboard focus.
+    /// The window gained (`true`) or lost (`false`) keyboard focus. Focus moving into a child
+    /// window (a web view) counts as lost; for "is my window the active one" see `WindowActive`.
     WindowFocus(bool),
+    /// The window became (`true`) or stopped being (`false`) the active window: the one the
+    /// user is working in. Reaches the app as `App::window_focus`.
+    WindowActive(bool),
 }
 
 /// Display list produced by the UI layer and consumed by the renderer.

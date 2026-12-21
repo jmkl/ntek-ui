@@ -58,15 +58,15 @@ An element made when the tree is built, with the inherited values (`WidgetCx`) k
 fn virtual_list<M>( count: usize, item_h: f32, build: impl Fn(usize) -> Element<M> + 'static, ) -> Element<M>
 ```
 
-A scrolling list of `count` equally tall rows (`item_h` logical px) of which only the visible ones exist: `build(i)` is called for the rows on screen (and a couple beyond), as the scroll position changes, never for the other thousands. Size it like any element (`.h(..)` / `.flex_1()`); it scrolls vertically by itself (wheel, keys, touch pad).  Rows get a fixed height and the full width; don't set those yourself. `build` runs outside `view()`, so cache whatever is expensive to make (decoded images) in your app state and clone it in. Rows may hold overlays (menus, popovers, tooltips): see `virtual_list_heights`.
+A scrolling list of `count` equally tall rows (`item_h` logical px) of which only the visible ones exist: `build(i)` is called for the rows on screen (and a couple beyond), as the scroll position changes, never for the other thousands. Size it like any element (`.h(..)` / `.flex_1()`); it scrolls vertically by itself (wheel, keys, touch pad).  Rows get a fixed height and the full width; don't set those yourself. `build` runs outside `view()`, so cache whatever is expensive to make (decoded images) in your app state and clone it in (or use `virtual_list_with`). Rows may hold overlays (menus, popovers, tooltips), and may differ in height: `.row_heights(..)`.
 
-### `virtual_list_heights`
+### `virtual_list_with`
 
 ```rust
-fn virtual_list_heights<M>( count: usize, height_of: impl Fn(usize) -> f32 + 'static, build: impl Fn(usize) -> Element<M> + 'static, ) -> Element<M>
+fn virtual_list_with<S: 'static, M>( snapshot: S, count: usize, item_h: f32, build: impl Fn(&S, usize) -> Element<M> + 'static, ) -> Element<M>
 ```
 
-A virtual list whose rows have **different heights**: `height_of(i)` (logical px) says how tall row `i` is, and is asked for every row whenever the view is rebuilt, so keep it cheap (a lookup in a `Vec`, a line count times a line height; fine up to a few hundred thousand rows). The total height, the scrollbar and keyboard paging all follow the real heights. Rows are found by binary search, so scrolling costs what a fixed-height list does. List only (a grid has one cell size).  ```ignore virtual_list_heights(self.msgs.len(), { let h = self.heights.clone(); move |i| h[i] }, |i| row(i)) ```
+[`virtual_list`] for an app whose rows need data that cannot be borrowed from `self` (the build closure outlives `view()`): pass it a snapshot, a cheap `Clone` value you make in `view()` (an `Rc`, a few handles, a tuple of them), and `build` gets it by reference.  ```ignore let snap = (self.icons.clone(), self.chats.clone());          // Rc clones: pointer copies virtual_list_with(snap, snap.1.len(), 48.0, |(icons, chats), i| row(icons, &chats[i])) ```
 
 ### `virtual_grid`
 
@@ -106,4 +106,4 @@ An image element: sized to the image unless the style says otherwise.
 fn icon<M>(icon: Icon) -> Element<M>
 ```
 
-An SVG icon element: sized to the icon's declared size unless the style says otherwise. It is drawn as a mask in the nearest explicit `.text_color(..)` of itself or an ancestor (so a button's hover color recolors its icon), or in `.icon_color(..)`.
+An SVG icon element: sized to the icon's declared size unless the style says otherwise. It is drawn as a mask in the nearest explicit `.text_color(..)` of itself or an ancestor (so a button's hover color recolors its icon), or in `.tint(..)`.

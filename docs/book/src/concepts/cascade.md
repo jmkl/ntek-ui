@@ -14,11 +14,11 @@ Text color and text size reach plain `text(..)` and `icon(..)` too: `div().text_
 .child(text("x"))` is `c` unless the text sets its own.
 
 **Nearest wins.** If a descendant sets its own value, it replaces the inherited one for itself
-and its subtree. A value set directly on a widget (`button(..).h_px(40.0)`) wins over
+and its subtree. A value set directly on a widget (`button(..).h(px(40.0))`) wins over
 everything.
 
 ```rust
-div().size_full()
+div().size(full())
     .font_family("Segoe UI Variable")
     .text_size(14.0)
     .density(0)                               // the default size, stated once at the root

@@ -99,6 +99,60 @@ pub enum Length {
     Auto,
 }
 
+/// A size given to `w`, `h`, `min_w`, `max_w`, `basis`, ...: the unit is part of the value.
+///
+/// A bare number is in the 4 px scale (`.w(4.0)` = 16 px, as always); the other units are explicit:
+/// `px(120.0)`, `frac(0.5)` (of the parent), `full()` (100% of the parent), `auto()` (by content).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dim {
+    /// Units of the 4 px scale.
+    Scale(f32),
+    /// Raw logical px.
+    Px(f32),
+    /// Fraction of the parent, 1.0 = 100%.
+    Frac(f32),
+    /// Sized by content / layout.
+    Auto,
+}
+
+impl From<f32> for Dim {
+    fn from(n: f32) -> Dim {
+        Dim::Scale(n)
+    }
+}
+
+impl Dim {
+    /// The layout length this means.
+    pub fn length(self) -> Length {
+        match self {
+            Dim::Scale(n) => Length::Px(n * SCALE),
+            Dim::Px(n) => Length::Px(n),
+            Dim::Frac(f) => Length::Percent(f),
+            Dim::Auto => Length::Auto,
+        }
+    }
+}
+
+/// `n` raw logical px: `.w(px(120.0))`.
+pub fn px(n: f32) -> Dim {
+    Dim::Px(n)
+}
+
+/// A fraction of the parent: `.w(frac(0.5))` is half of it.
+pub fn frac(f: f32) -> Dim {
+    Dim::Frac(f)
+}
+
+/// 100% of the parent: `.w(full())`.
+pub fn full() -> Dim {
+    Dim::Frac(1.0)
+}
+
+/// Sized by the content or the layout (undoes a fixed size): `.w(auto())`.
+pub fn auto() -> Dim {
+    Dim::Auto
+}
+
 /// Main axis of a flex container.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Direction {
@@ -471,6 +525,9 @@ pub struct StyleRefinement {
     /// Size factor about the element's center (1.0 = as laid out); tweens with `transition_ms`.
     /// Layout and hit-testing keep the unscaled box.
     pub scale: Option<f32>,
+    /// The point `scale` holds still, as fractions of the element's box: `(0.5, 0.5)` (the
+    /// default) is the center, `(1.0, 1.0)` the bottom-right corner.
+    pub scale_origin: Option<(f32, f32)>,
     /// When this element's box moves or resizes inside its parent after a layout change, it
     /// glides there over this many ms instead of jumping (visual only; hit-testing and
     /// siblings use the final layout). Give moving siblings one too to make a list flow.
@@ -679,7 +736,7 @@ impl StyleRefinement {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
                flex_shrink, aspect_ratio, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, line_clamp, cursor, transition_ms, rotate, scale, layout_transition_ms, ease, glass, density);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, line_clamp, cursor, transition_ms, rotate, scale, scale_origin, layout_transition_ms, ease, glass, density);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -858,47 +915,29 @@ pub trait Styled: Sized {
         s.min_height.get_or_insert(Length::Px(0.0));
         self
     }
-    /// Take free space in proportion 1 (`flex_grow(1.0)`), without changing shrink or basis.
-    fn grow(mut self) -> Self {
-        self.style_mut().flex_grow = Some(1.0);
-        self
-    }
-    /// Proportional grow, e.g. `.flex_grow(2.0)`.
-    fn flex_grow(mut self, f: f32) -> Self {
-        self.style_mut().flex_grow = Some(f);
-        self
-    }
-    /// Allow shrinking below the natural size when the line is too short.
-    fn shrink(mut self) -> Self {
-        self.style_mut().flex_shrink = Some(1.0);
-        self
-    }
-    /// Never shrink below the natural size, even when the line is too short (the default for
-    /// most elements; use it to protect something from a sibling's `flex_1()`).
-    fn no_shrink(mut self) -> Self {
-        self.style_mut().flex_shrink = Some(0.0);
-        self
-    }
-    /// Width follows the content / layout (undo a fixed width, e.g. the intrinsic size of an `image`).
-    fn w_auto(mut self) -> Self {
-        self.style_mut().width = Some(Length::Auto);
-        self
-    }
-    /// Height follows the content / layout (undo a fixed height, e.g. the intrinsic size of an `image`).
-    fn h_auto(mut self) -> Self {
-        self.style_mut().height = Some(Length::Auto);
-        self
-    }
     /// Keep `width / height = ratio` (`16.0 / 9.0`). Give one side a size (`w_frac(0.8)`, `w(40.0)`)
     /// and leave the other `auto`: the height follows the width, whatever the window size.
     fn aspect_ratio(mut self, ratio: f32) -> Self {
         self.style_mut().aspect_ratio = Some(ratio);
         self
     }
-    /// Initial main size (scale units). With `grow` + `flex_wrap` on the parent this gives
+    /// Initial main size, same units as `w`. With `grow` + `flex_wrap` on the parent this gives
     /// an auto-fitting grid: items wrap when `basis` no longer fits, then stretch to fill.
-    fn basis(mut self, n: f32) -> Self {
-        self.style_mut().basis = Some(Length::Px(n * SCALE));
+    fn basis(mut self, n: impl Into<Dim>) -> Self {
+        self.style_mut().basis = Some(n.into().length());
+        self
+    }
+    /// Share of the free space this element takes: `.grow(1.0)`, `.grow(2.0)` for twice as much.
+    /// Unlike `flex_1()` it leaves shrink and basis alone.
+    fn grow(mut self, f: f32) -> Self {
+        self.style_mut().flex_grow = Some(f);
+        self
+    }
+    /// `shrink(true)`: may shrink below the natural size when the line is too short.
+    /// `shrink(false)`: never does (the default for most elements; use it to protect something from
+    /// a sibling's `flex_1()`).
+    fn shrink(mut self, on: bool) -> Self {
+        self.style_mut().flex_shrink = Some(if on { 1.0 } else { 0.0 });
         self
     }
     /// Let children wrap onto further lines when they don't fit.
@@ -906,34 +945,24 @@ pub trait Styled: Sized {
         self.style_mut().flex_wrap = Some(true);
         self
     }
-    /// Minimum width, scale units.
-    fn min_w(mut self, n: f32) -> Self {
-        self.style_mut().min_width = Some(Length::Px(n * SCALE));
+    /// Minimum width, same units as `w`.
+    fn min_w(mut self, n: impl Into<Dim>) -> Self {
+        self.style_mut().min_width = Some(n.into().length());
         self
     }
-    /// Minimum height, scale units.
-    fn min_h(mut self, n: f32) -> Self {
-        self.style_mut().min_height = Some(Length::Px(n * SCALE));
+    /// Minimum height, same units as `w`.
+    fn min_h(mut self, n: impl Into<Dim>) -> Self {
+        self.style_mut().min_height = Some(n.into().length());
         self
     }
-    /// Maximum width, scale units.
-    fn max_w(mut self, n: f32) -> Self {
-        self.style_mut().max_width = Some(Length::Px(n * SCALE));
+    /// Maximum width, same units as `w`.
+    fn max_w(mut self, n: impl Into<Dim>) -> Self {
+        self.style_mut().max_width = Some(n.into().length());
         self
     }
-    /// Maximum height, scale units.
-    fn max_h(mut self, n: f32) -> Self {
-        self.style_mut().max_height = Some(Length::Px(n * SCALE));
-        self
-    }
-    /// Fraction of the parent's width, `0.5` = half.
-    fn w_frac(mut self, f: f32) -> Self {
-        self.style_mut().width = Some(Length::Percent(f));
-        self
-    }
-    /// Fraction of the parent's height, `0.5` = half.
-    fn h_frac(mut self, f: f32) -> Self {
-        self.style_mut().height = Some(Length::Percent(f));
+    /// Maximum height, same units as `w`.
+    fn max_h(mut self, n: impl Into<Dim>) -> Self {
+        self.style_mut().max_height = Some(n.into().length());
         self
     }
 
@@ -1066,43 +1095,26 @@ pub trait Styled: Sized {
     }
 
     // ---- sizing ----
-    /// Width, scale units (`.w(4.0)` = 16px).
-    fn w(mut self, n: f32) -> Self {
-        self.style_mut().width = Some(Length::Px(n * SCALE));
+    /// Width: a bare number is in scale units (`.w(4.0)` = 16 px); `px(..)`, `frac(..)`, `full()`, `auto()` say otherwise.
+    ///
+    /// ```
+    /// use gui_style::{px, full, Styled, StyleRefinement};
+    /// let _ = StyleRefinement::default().w(4.0).h(px(30.0));
+    /// let _ = StyleRefinement::default().w(full());
+    /// ```
+    fn w(mut self, n: impl Into<Dim>) -> Self {
+        self.style_mut().width = Some(n.into().length());
         self
     }
-    /// Height, scale units (`.h(4.0)` = 16px).
-    fn h(mut self, n: f32) -> Self {
-        self.style_mut().height = Some(Length::Px(n * SCALE));
+    /// Height, same units as `w`.
+    fn h(mut self, n: impl Into<Dim>) -> Self {
+        self.style_mut().height = Some(n.into().length());
         self
     }
-    /// Width and height, both `n` scale units.
-    fn size(self, n: f32) -> Self {
+    /// Width and height, both `n` (same units as `w`): `.size(4.0)`, `.size(full())`.
+    fn size(self, n: impl Into<Dim>) -> Self {
+        let n = n.into();
         self.w(n).h(n)
-    }
-    /// Width in raw px.
-    fn w_px(mut self, px: f32) -> Self {
-        self.style_mut().width = Some(Length::Px(px));
-        self
-    }
-    /// Height in raw px.
-    fn h_px(mut self, px: f32) -> Self {
-        self.style_mut().height = Some(Length::Px(px));
-        self
-    }
-    /// Width 100% of the parent.
-    fn w_full(mut self) -> Self {
-        self.style_mut().width = Some(Length::Percent(1.0));
-        self
-    }
-    /// Height 100% of the parent.
-    fn h_full(mut self) -> Self {
-        self.style_mut().height = Some(Length::Percent(1.0));
-        self
-    }
-    /// Width and height 100% of the parent.
-    fn size_full(self) -> Self {
-        self.w_full().h_full()
     }
 
     // ---- padding ----
@@ -1427,6 +1439,13 @@ pub trait Styled: Sized {
     /// (give it `.transition(..)` to ease it).
     fn scale(mut self, k: f32) -> Self {
         self.style_mut().scale = Some(k.max(0.0));
+        self
+    }
+    /// Which point `scale` holds still, as fractions of the element's box (default the center,
+    /// `(0.5, 0.5)`). A panel pinned to the bottom-right shrinks toward its corner, and stays
+    /// pinned, with `.scale(0.6).scale_origin(1.0, 1.0)`. Not animated: set it once.
+    fn scale_origin(mut self, x: f32, y: f32) -> Self {
+        self.style_mut().scale_origin = Some((x, y));
         self
     }
     /// Rotate an icon (degrees, clockwise); animates with `.transition(ms)`.

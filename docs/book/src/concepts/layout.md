@@ -9,13 +9,13 @@ Layout is flexbox (taffy). `div()` is a **row** by default; `.flex_col()` makes 
 | `w`, `h`, `min_w`, `min_h`, `max_w`, `p`, `px`, `py`, `gap`, `left`, `top`, `rounded`, ... | **scale units**, 1 unit = 4 logical px |
 | `w_px`, `h_px` | raw logical px |
 
-So `.p(4.0)` is 16 px of padding and `.h_px(30.0)` is exactly 30 px. Everything is in logical
+So `.p(4.0)` is 16 px of padding and `.h(px(30.0))` is exactly 30 px. Everything is in logical
 pixels; the renderer applies the monitor's scale.
 
 ## Common patterns
 
 ```rust
-div().size_full().flex_col()                 // fill the parent, stack children
+div().size(full()).flex_col()                 // fill the parent, stack children
     .child(header)
     .child(div().flex_1().overflow_y_scroll().child(body))   // body scrolls
 ```
@@ -39,14 +39,14 @@ give space back. A big list with `flex_grow(1.0)` keeps its full content height 
 place a size of its own:
 
 ```rust
-div().flex_col().size_full()
+div().flex_col().size(full())
     .child(header)
     .child(div().flex_1().overflow_y_scroll().child(list))      // takes what is left
     .child(
         gui::ui::image(img)
-            .w_frac(0.8)
+            .w(frac(0.8))
             .keep_aspect()          // height follows the width, from the image's own proportions
-            .no_shrink()            // never squeezed by the list
+            .shrink(false)            // never squeezed by the list
             .image_fit(ImageFit::Contain),
     )
 ```
@@ -70,6 +70,21 @@ definite width, `w_full()` / `flex_1()` inside a bounded parent. In a row next t
 `div().flex_1().child(text(msg).truncate())` leaves the button its room. `truncate()` cuts between
 characters; `line_clamp` keeps words together and cuts the last kept line. Text that fits is untouched,
 and the element is only as tall as the lines it keeps. Use `.tooltip(full_text)` to show the rest.
+
+**Expanding a clamped text smoothly** (e.g. on hover): the text's own box and the box around it glide
+to the new height with `layout_transition`. Give the text and the row each an `.id(..)` (inside a loop)
+and `.layout_transition(ms)`, and switch `line_clamp` from your state:
+
+```rust
+let lbl = label(msg).id(("msg", i)).layout_transition(150.0)
+    .line_clamp(if open { 6 } else { 1 });
+div().id(i).layout_transition(150.0).on_mouse_enter(Open(i)).on_mouse_leave(Close(i)).child(lbl)
+```
+
+While it grows, the text is clipped to the box it has reached, so lines are revealed top to bottom.
+Closing is not mirrored: the clamped text (with its "…") is laid out at once and the box shrinks to
+it. Let the hover come from a parent whose size does not depend on the clamp, or the row can flicker
+(hover, grow, pointer leaves, shrink). Needs Reduce Motion off.
 
 ## Where is that element?
 

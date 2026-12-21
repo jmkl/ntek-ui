@@ -94,7 +94,7 @@ elements get none.
 
 ## Scale, press effects, group_active
 
-`.scale(k)` scales an element about its center (layout and hit-testing keep the unscaled box); with `.transition(ms)` it eases, so `.active(|s| s.scale(0.96)).transition(120.0)` is a press effect. `.group_active(f)` applies while the element **or an ancestor** is the one being pressed (a slider is held, its knob styles itself): the press counterpart of `group_hover`.
+`.scale(k)` scales an element about its center (layout and hit-testing keep the unscaled box); `.scale_origin(x, y)` moves the point that stays put, as fractions of the box (`(1.0, 1.0)` = bottom-right corner, so a panel pinned to a corner shrinks into it and stays pinned: `.scale(0.6).scale_origin(1.0, 1.0)`); with `.transition(ms)` it eases, so `.active(|s| s.scale(0.96)).transition(120.0)` is a press effect. `.group_active(f)` applies while the element **or an ancestor** is the one being pressed (a slider is held, its knob styles itself): the press counterpart of `group_hover`.
 
 ## Scroll edge
 

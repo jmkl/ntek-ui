@@ -24,7 +24,7 @@
 //! use gui::widgets::hyper;
 //! hyper::enable();                       // widgets take their glass look (re-applies the theme)
 //! // the window itself; text keeps the theme's color (see the book: no `text_on_glass` here)
-//! div().size_full().glass_with(hyper::window()).name("main")
+//! div().size(full()).glass_with(hyper::window()).name("main")
 //! hyper::disable();
 //! ```
 

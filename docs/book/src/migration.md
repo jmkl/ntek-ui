@@ -39,3 +39,18 @@ and `MyThing{..}.build()`.
 | `text(..)` could only wrap or `nowrap()` | `truncate()`, `line_clamp(n)` (with "…") |
 | hand-written `if cond { d = d.bg(..) }` | `.style(\|s\| ..)`, `.when(cond, \|e\| ..)` |
 | `.hover(|s| s.w(..))`, `.active(|s| s.p(..))`, `line_clamp` / `text_size` / `gap` ... inside a state layer | Compile error now: state layers (`hover`, `active`, `focus`, `focus_inside`, `group_*`, `when_disabled`, `hover_of` ...) take a paint-only `StateStyle`. These fields never took effect there (layout is not redone on hover). Keep the state in your model and use `.when(cond, |e| ..)` |
+| `.w_px(n)`, `.h_px(n)` | `.w(px(n))`, `.h(px(n))`. `w`, `h`, `min_*`, `max_*`, `basis` and `size` take a `Dim`: a bare number is still scale units (`.w(4.0)` = 16 px), `px(n)`, `frac(f)`, `full()`, `auto()` name the other units |
+| `.w_frac(f)`, `.w_full()`, `.w_auto()`, `.size_full()` (and the `h_*` ones) | `.w(frac(f))`, `.w(full())`, `.w(auto())`, `.size(full())` |
+| `.grow()`, `.flex_grow(f)` | `.grow(1.0)`, `.grow(f)` (`flex_1()` stays) |
+| `.shrink()`, `.no_shrink()` | `.shrink(true)`, `.shrink(false)` |
+| `.on_click_mods(\|m\| ..)`, `.on_click_opt(\|\| ..)` | `.on_click_with(\|\| ..)`: the closure may return the message or an `Option` of it; read modifiers with `gui::modifiers()` |
+| `.icon_color(c)`, `.image_tint(c)` | `.tint(c)` (icon or image) |
+| `.focus_name(n)` | `.name(n)` |
+| `.bind_typing(k, a)`, `.bind_repeat(k, a)`, `.bind_typing_repeat(k, a)` | `.bind(k, a).typing()`, `.bind(k, a).repeat()`, `.bind(k, a).typing().repeat()` (like `.global()`, they apply to the bind just added) |
+| a plain `bind_typing("enter", ..)` while a text field has focus | never fires there: Enter belongs to the field (see events). Use `.on_submit(..)`, or `ctrl+enter` |
+| `virtual_list_heights(n, height_of, build)` | `virtual_list(n, 28.0, build).row_heights(height_of)` |
+| `.animate_layout(ms)` | `.children_transition(ms)` |
+| `.web_*` on a plain `Element` (init script, origins, dev tools, ...) | only on `webview(..)`, where they always were meant to be used; the `Element` copies are gone |
+| `gui::bring_to_front()`, `gui::cursor_position()`, `gui::cursor_in_window()` (the window created last) | `gui::main_window().bring_to_front()` etc. (the window opened **first**), or `gui::window_named(name)` |
+| `fx::play(e)` / `fx::set_screen(e)` reaching whichever window drew first | per window: the calling thread's window; `fx::play_on(name, e)` from any thread |
+| `.web_interactive(bool)`, `.web_no_input()`, `WebOptions::no_input` | removed: it could not be made to block input reliably in WebView2. To keep a page from being clicked, put a transparent element over the view that handles the pointer, or leave the page unfocused |

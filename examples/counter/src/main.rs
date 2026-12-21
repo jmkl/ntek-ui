@@ -24,7 +24,7 @@ impl App for Counter {
 
     fn view(&self, _cx: &ViewCx) -> Element<Msg> {
         div()
-            .size_full()
+            .size(full())
             .flex_col()
             .p(6.0)
             .gap(4.0)

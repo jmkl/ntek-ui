@@ -6,13 +6,14 @@ use gui_ui::{Element, Widget, WidgetCx, div, text};
 
 use crate::built::{Built, WidgetExt};
 use crate::theme as t;
+use gui_style::{full};
 
 /// One of the three caption buttons. It sends no message: its `window_role` makes the OS
 /// treat it as the real thing (and the platform layer performs the action).
 fn caption_button<M: 'static>(role: WindowRole, hover: Color, icon: Element<M>) -> Element<M> {
     div()
         .w(11.5) // 46 px, the Windows standard
-        .h_full()
+        .h(full())
         .items_center()
         .justify_center()
         .hover(move |s| s.bg(hover))
@@ -59,7 +60,7 @@ impl<M: 'static> Widget<M> for Titlebar<M> {
             .nowrap();
 
         div()
-            .w_full()
+            .w(full())
             .h(10.0)
             .flex_row()
             .items_center()
@@ -73,7 +74,7 @@ impl<M: 'static> Widget<M> for Titlebar<M> {
                         .nowrap(),
                 ),
             )
-            .child(div().grow())
+            .child(div().grow(1.0))
             .child(
                 div()
                     .flex_row()

@@ -191,7 +191,7 @@ pub fn set_window_name(name: &str) {
     WINDOW.with(|w| *w.borrow_mut() = Some(name.to_string()));
 }
 
-fn current() -> Option<String> {
+pub(crate) fn current() -> Option<String> {
     WINDOW.with(|w| w.borrow().clone())
 }
 

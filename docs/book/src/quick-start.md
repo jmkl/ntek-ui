@@ -32,7 +32,7 @@ run_with(
 With `frameless: true` you draw the titlebar yourself:
 
 ```rust
-div().size_full().flex_col()
+div().size(full()).flex_col()
     .child(titlebar("my app", cx.maximized))   // drag, minimize/maximize/close, snap layouts
     .child(body)
 ```

@@ -10,7 +10,7 @@ use gui::widgets::hyper;
 
 hyper::enable();                       // re-applies the theme; next view() uses the set
 // the window itself: regular glass over the desktop, in the theme's tint
-div().size_full()
+div().size(full())
     .glass_with(hyper::window()).name("main")
 hyper::disable();
 ```

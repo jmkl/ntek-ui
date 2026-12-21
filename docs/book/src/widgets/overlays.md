@@ -38,7 +38,7 @@ button("Actions", Msg::Noop)
 ## Dialog
 
 ```rust
-div().size_full()
+div().size(full())
     .overlay_if(self.confirm_open, || {
         dialog("Delete project?", muted("This cannot be undone."), Msg::CloseDialog)
             .action(button("Cancel", Msg::CloseDialog).tone(Tone::Neutral).soft())

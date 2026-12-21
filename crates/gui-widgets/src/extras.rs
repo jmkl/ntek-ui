@@ -16,6 +16,7 @@ use crate::hyper;
 use crate::text_field::{TextField, text_input};
 use crate::theme as t;
 use crate::tone::Tone;
+use gui_style::{frac, full, px};
 
 const SEARCH_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
   stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
@@ -273,7 +274,7 @@ impl<M: Clone + 'static> Widget<M> for NavBar<M> {
             None => div(),
         };
         let bar = div()
-            .w_full()
+            .w(full())
             .h(sp.field_h + 3.0)
             .px(2.0)
             .items_center()
@@ -297,11 +298,11 @@ impl<M: Clone + 'static> Widget<M> for NavBar<M> {
             bar
         } else {
             div()
-                .w_full()
+                .w(full())
                 .flex_col()
                 .bg(t::surface())
                 .child(bar)
-                .child(div().w_full().h_px(1.0).bg(t::border()))
+                .child(div().w(full()).h(px(1.0)).bg(t::border()))
         }
     }
 }
@@ -349,7 +350,7 @@ impl<M: Clone + 'static> Widget<M> for ActionSheet<M> {
                 tx = tx.font_semibold();
             }
             div()
-                .w_full()
+                .w(full())
                 .h(12.0)
                 .items_center()
                 .justify_center()
@@ -359,10 +360,10 @@ impl<M: Clone + 'static> Widget<M> for ActionSheet<M> {
                 .child(tx)
                 .on_click(msg)
         };
-        let mut group = div().w_full().flex_col().overflow_hidden();
+        let mut group = div().w(full()).flex_col().overflow_hidden();
         if let Some(title) = self.title {
             group = group.child(
-                div().w_full().py(3.0).items_center().justify_center().child(
+                div().w(full()).py(3.0).items_center().justify_center().child(
                     text(title)
                         .text_size(12.0)
                         .text_color_themed(t::muted(), 0.8),
@@ -371,7 +372,7 @@ impl<M: Clone + 'static> Widget<M> for ActionSheet<M> {
         }
         for (i, (label, msg, destructive)) in self.items.into_iter().enumerate() {
             if i > 0 || group_has_title(&group) {
-                group = group.child(div().w_full().h_px(1.0).bg(t::border()));
+                group = group.child(div().w(full()).h(px(1.0)).bg(t::border()));
             }
             group = group.child(row(label, msg, destructive.then(t::color::error), false));
         }
@@ -385,7 +386,7 @@ impl<M: Clone + 'static> Widget<M> for ActionSheet<M> {
             }
         };
         div()
-            .w_px(360.0)
+            .w(px(360.0))
             .flex_col()
             .gap(2.0)
             .enter(
@@ -457,8 +458,8 @@ impl<M: Clone + 'static> Widget<M> for Sheet<M> {
     fn view(self, _: &WidgetCx) -> Element<M> {
         let r = if hyper::active() { 6.0 } else { t::radius_box() * 1.5 };
         let mut el = div()
-            .w_px(self.width)
-            .h_frac(if self.full { 0.94 } else { 0.5 })
+            .w(px(self.width))
+            .h(frac(if self.full { 0.94 } else { 0.5 }))
             .flex_col()
             .items_center()
             .gap(2.0)
@@ -472,13 +473,13 @@ impl<M: Clone + 'static> Widget<M> for Sheet<M> {
             )
             .child(
                 div()
-                    .w_px(36.0)
-                    .h_px(5.0)
+                    .w(px(36.0))
+                    .h(px(5.0))
                     .rounded_full()
                     .bg(t::muted().with_alpha(0.5))
                     .on_click(self.on_close.clone()),
             )
-            .child(div().w_full().flex_1().flex_col().child(self.body));
+            .child(div().w(full()).flex_1().flex_col().child(self.body));
         el = if hyper::active() {
             el.glass_with(hyper::pane().thin_rim(14.0).shadow(hyper::soft(0.2), 6.0, 24.0))
         } else {
@@ -633,7 +634,7 @@ impl<M: 'static> Widget<M> for DatePicker<M> {
         let cell_w = 10.0;
         let size = t::small_size(cx);
         let head = div()
-            .w_full()
+            .w(full())
             .items_center()
             .child(nav("‹", Box::new(go(-1))))
             .child(

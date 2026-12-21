@@ -19,6 +19,7 @@ use gui_ui::{Element, Widget, WidgetCx, div, text};
 
 use crate::built::{Built, WidgetExt};
 use crate::theme as t;
+use gui_style::{full, px};
 
 /// Whether a change ends an interaction: `false` while a handle is being dragged (a stream of values, save
 /// nothing yet), `true` when the pointer is released and for every keyboard step or reset. Use it to run
@@ -594,7 +595,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
         let seg = |id: usize, grow: f32, part: usize, on: bool| {
             div()
                 .id(("seg", id))
-                .flex_grow(grow.max(0.0))
+                .grow(grow.max(0.0))
                 .basis(0.0)
                 .h(track_h.unwrap_or(sp.rail))
                 .rounded(track_r.unwrap_or(9999.0))
@@ -631,7 +632,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             let act = active == Some(i);
             let mut h = div()
                 .id(("h", i))
-                .focus_name(format!("{uid}#{i}"))
+                .name(format!("{uid}#{i}"))
                 .w(tw)
                 .h(thumb)
                 .rounded_full()
@@ -671,13 +672,13 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .child(
                     div()
                         .id(("hs", i))
-                        .flex_grow((fr[i] - at_f).max(0.0))
+                        .grow((fr[i] - at_f).max(0.0))
                         .basis(0.0),
                 )
                 .child(
                     div()
                         .id(("slot", i))
-                        .w_px(0.0)
+                        .w(px(0.0))
                         .h(thumb)
                         .flex_col()
                         .items_center()
@@ -689,11 +690,11 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
         handles = handles.child(
             div()
                 .id(("hs", usize::MAX))
-                .flex_grow((1.0 - at_f).max(0.0))
+                .grow((1.0 - at_f).max(0.0))
                 .basis(0.0),
         );
         let mut rail = div()
-            .w_full()
+            .w(full())
             .h(thumb * 1.5)
             .flex_col()
             .rounded(1.0)
@@ -755,23 +756,23 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
         // flow width at 0 so the item is still centred on its value)
         let anchors = |id: &'static str, mut items: Vec<(f32, Element<M>)>, h: f32, slot: f32| {
             items.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut row = div().w_full().flex_row().px(tw / 2.0).h_px(h);
+            let mut row = div().w(full()).flex_row().px(tw / 2.0).h(px(h));
             let mut at = 0.0;
             for (k, (f, el)) in items.into_iter().enumerate() {
                 row = row
                     .child(
                         div()
                             .id((id, 2 * k))
-                            .flex_grow((f - at).max(0.0))
+                            .grow((f - at).max(0.0))
                             .basis(0.0),
                     )
                     .child(
                         div()
                             .id((id, 2 * k + 1))
-                            .w_px(slot)
+                            .w(px(slot))
                             .ml(-slot / SCALE / 2.0)
                             .mr(-slot / SCALE / 2.0)
-                            .h_full()
+                            .h(full())
                             .flex_col()
                             .items_center()
                             .child(el),
@@ -781,12 +782,12 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             row.child(
                 div()
                     .id((id, usize::MAX))
-                    .flex_grow((1.0 - at).max(0.0))
+                    .grow((1.0 - at).max(0.0))
                     .basis(0.0),
             )
         };
 
-        let mut root = div().w_full().flex_col().px(2.0);
+        let mut root = div().w(full()).flex_col().px(2.0);
         if disabled {
             root = root.opacity(0.5);
         }
@@ -847,13 +848,13 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     let c = if on { accent } else { t::border_hi() };
                     let mut col = div()
                         .id(("pip", k))
-                        .w_px(PIP_HIT)
+                        .w(px(PIP_HIT))
                         .flex_col()
                         .items_center()
                         .gap(0.5)
                         .rounded(2.0)
                         .tooltip(fmt(v))
-                        .child(gui_ui::icon(arrow.clone()).icon_color(c).w_px(8.0).h_px(6.0).mt(0.5));
+                        .child(gui_ui::icon(arrow.clone()).tint(c).w(px(8.0)).h(px(6.0)).mt(0.5));
                     if labeled {
                         col = col.child(text(fmt(v)).nowrap().text_size(small).text_color_themed(
                             if on { t::text() } else { t::muted() },
@@ -922,7 +923,7 @@ mod tests {
                 self.log.push(m.1);
             }
             fn view(&self, _: &ViewCx) -> Element<Got> {
-                div().size_full().p(2.0).child(range_slider(&self.v, Got).range(0.0, 100.0))
+                div().size(full()).p(2.0).child(range_slider(&self.v, Got).range(0.0, 100.0))
             }
         }
 
@@ -990,7 +991,7 @@ mod tests {
                 self.commits += m.1 as usize;
             }
             fn view(&self, _: &ViewCx) -> Element<Got> {
-                div().size_full().p(2.0).child(
+                div().size(full()).p(2.0).child(
                     range_slider(&self.v, Got)
                         .range(0.0, 4096.0)
                         .step(5.0)

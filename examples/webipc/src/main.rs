@@ -98,7 +98,7 @@ impl App for Demo {
 
     fn view(&self, _cx: &ViewCx) -> Element<Msg> {
         div()
-            .size_full()
+            .size(full())
             .flex_col()
             .p(4.0)
             .gap(3.0)
@@ -129,7 +129,7 @@ impl App for Demo {
                     // pages may only navigate within this origin; dev tools stay available
                     .web_allow_navigation("null")
                     .web_dev_tools(true)
-                    .w_full()
+                    .w(full())
                     .flex_1(),
             )
     }

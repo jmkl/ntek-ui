@@ -33,5 +33,5 @@ icon(gui::icon_svg(r#"<svg viewBox="0 0 24 24" stroke="currentColor" fill="none"
 
 `image(Image)` draws a decoded image; `Image::from_png(bytes)` decodes a PNG and `Image::from_rgba(w, h, pixels)`
 wraps raw pixels (`None` if the length is not `w * h * 4`). `.image_fit(ImageFit::Cover | Contain | Fill)`
-chooses how it fills its box, `.image_tint(color)` multiplies it. Clone an `Image` freely: the pixels are shared and
+chooses how it fills its box, `.tint(color)` multiplies it. Clone an `Image` freely: the pixels are shared and
 the GPU copy is cached by identity.

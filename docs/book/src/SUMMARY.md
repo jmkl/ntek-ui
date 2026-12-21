@@ -17,6 +17,7 @@
   - [Fonts, icons and images](concepts/fonts-icons.md)
   - [The window, clipboard and tray](concepts/window.md)
   - [Shader effects](concepts/effects.md)
+  - [Performance](concepts/performance.md)
   - [Accessibility settings](concepts/accessibility.md)
   - [HyperGlass (Liquid Glass style set)](concepts/hyperglass.md)
 - [Widgets](widgets/index.md)

@@ -43,11 +43,6 @@ struct Entry {
     shown_url: Option<String>,
     bounds: Bounds,
     applied_bounds: Option<Bounds>,
-    /// `no_input` was applied to the page's windows (they are enabled again if the view goes)
-    input_off: bool,
-    /// what the page's own input blocker was last told (`None`: never installed)
-    page_input_off: Option<bool>,
-    input_warned: bool,
     state: State,
 }
 
@@ -193,55 +188,6 @@ impl WebManager {
                             e.url = url.clone();
                         }
                         e.apply();
-                        // input can be switched while the view lives (the other settings are fixed)
-                        e.options.no_input = options.no_input;
-                        let (x, y, w, h) = e.bounds;
-                        if !options.no_input && e.input_off {
-                            _ = sys::set_children_enabled(
-                                hwnd,
-                                sys::Rect {
-                                    left: x,
-                                    top: y,
-                                    right: x + w,
-                                    bottom: y + h,
-                                },
-                                true,
-                            );
-                            e.input_off = false;
-                        }
-                        if let State::Ready(host) = &e.state {
-                            // the page itself ignores input too: the native windows alone were not
-                            // enough (and a navigation starts a fresh page)
-                            let want = options.no_input;
-                            if e.page_input_off != Some(want)
-                                && (want || e.page_input_off.is_some())
-                            {
-                                ffi::set_page_no_input(host, want, e.page_input_off.is_none());
-                                e.page_input_off = Some(want);
-                            }
-                        }
-                        if e.options.no_input && matches!(e.state, State::Ready(_)) {
-                            // the page's windows appear after creation: keep disabling them
-                            if w > 0 && h > 0 {
-                                let n = sys::set_children_enabled(
-                                    hwnd,
-                                    sys::Rect {
-                                        left: x,
-                                        top: y,
-                                        right: x + w,
-                                        bottom: y + h,
-                                    },
-                                    false,
-                                );
-                                if n == 0 && !e.input_warned {
-                                    e.input_warned = true;
-                                    eprintln!(
-                                        "gui: web_interactive(false): no native window found inside the view yet (the page's own input blocker is on regardless)"
-                                    );
-                                }
-                                e.input_off = true;
-                            }
-                        }
                     }
                     None => {
                         if let Some(n) = name {
@@ -265,9 +211,6 @@ impl WebManager {
                                 shown_url: None,
                                 bounds,
                                 applied_bounds: None,
-                                input_off: false,
-                                page_input_off: None,
-                                input_warned: false,
                                 state: State::Creating,
                             },
                         );
@@ -636,32 +579,6 @@ mod ffi {
     }
 
     /// One command from application code.
-    /// Make the page itself ignore the mouse and keyboard (or listen again): capture-phase
-    /// listeners that cancel the events before the page sees them, `pointer-events: none` for
-    /// good measure, and the focus pushed out. `first` installs the listeners for every later
-    /// page too; each change adds a tiny setter that runs after the earlier ones.
-    pub(super) fn set_page_no_input(host: &WebViewHost, off: bool, first: bool) {
-        const INSTALL: &str = gui_core::NO_INPUT_JS;
-        let set = format!(
-            "(function(){{ window.__guiNoInput = {off}; var h = document.documentElement; if (h) h.classList.toggle('gui-no-input', {off}); if ({off} && document.activeElement && document.activeElement.blur) document.activeElement.blur(); }})();"
-        );
-        let wv = host.webview();
-        if first {
-            _ = wv.add_script_to_execute_on_document_created(INSTALL, |r| {
-                if let Err(e) = r {
-                    eprintln!("gui: web_interactive: install failed: {e:?}");
-                }
-            });
-            _ = wv.execute_script(INSTALL, |_: windows_core::Result<String>| {});
-        }
-        _ = wv.add_script_to_execute_on_document_created(&set, |r| {
-            if let Err(e) = r {
-                eprintln!("gui: web_interactive: flag failed: {e:?}");
-            }
-        });
-        _ = wv.execute_script(&set, |_: windows_core::Result<String>| {});
-    }
-
     pub(super) fn exec(
         host: &WebViewHost,
         cmd: WebCmd,

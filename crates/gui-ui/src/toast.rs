@@ -26,6 +26,7 @@ use gui_core::{Color, CursorIcon, Point};
 use gui_style::{Animation, Easing, ExitSpace, Styled};
 
 use crate::element::{Element, Overlay, Placement, div, text};
+use gui_style::{full, px};
 
 const MAX_SHOWN: usize = 5;
 const WIDTH: f32 = 340.0;
@@ -369,7 +370,7 @@ impl Toasts {
         let stack = div()
             .flex_col()
             .gap(2.5)
-            .w_px(WIDTH)
+            .w(px(WIDTH))
             .children(self.items.iter().map(|i| card::<M>(i, &theme)));
         el.overlay(Overlay::new(stack, Placement::Aligned(1.0, 1.0, 16.0)))
     }
@@ -427,7 +428,7 @@ fn card<M: 'static>(item: &Item, th: &ToastTheme) -> Element<M> {
         .gap(3.0)
         .px(4.0)
         .py(3.0)
-        .w_full()
+        .w(full())
         .bg(if th.glass.is_some() {
             Color::TRANSPARENT
         } else {
@@ -447,11 +448,11 @@ fn card<M: 'static>(item: &Item, th: &ToastTheme) -> Element<M> {
         )
         .exit(Animation::slide_out(28.0, 0.0, 170.0))
         .exit_space(ExitSpace::Collapse)
-        .on_click_opt(move || {
+        .on_click_with(move || {
             dismiss_id(id);
             None
         })
-        .child(div().w_px(8.0).h_px(8.0).rounded_full().bg(tone))
+        .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(tone))
         .child(body);
     if let Some((label, f)) = &t.action {
         if let Some(f) = f.downcast_ref::<Rc<dyn Fn() -> M>>() {
@@ -469,7 +470,7 @@ fn card<M: 'static>(item: &Item, th: &ToastTheme) -> Element<M> {
                             .font_semibold()
                             .text_color(tone),
                     )
-                    .on_click_opt(move || {
+                    .on_click_with(move || {
                         dismiss_id(id);
                         Some(f())
                     }),

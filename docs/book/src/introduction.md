@@ -18,7 +18,7 @@ impl App for Counter {
         match m { Msg::Inc => self.0 += 1, Msg::Dec => self.0 -= 1 }
     }
     fn view(&self, _cx: &ViewCx) -> Element<Msg> {
-        div().size_full().flex_col().p(6.0).gap(4.0)
+        div().size(full()).flex_col().p(6.0).gap(4.0)
             .child(text(format!("Count: {}", self.0)).text_size(24.0))
             .child(div().flex_row().gap(2.0)
                 .child(button("-", Msg::Dec).tone(Tone::Neutral).soft())

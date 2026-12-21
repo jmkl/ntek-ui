@@ -30,7 +30,68 @@ pub enum TrayIcon {
     },
 }
 
+/// The same icon sources serve a window's title bar / taskbar icon (`Window::set_icon`).
+pub type WindowIcon = TrayIcon;
+
 impl TrayIcon {
+    /// The icon as straight RGBA, `px` x `px`: an SVG is drawn in its color, an image is
+    /// averaged down (alpha-weighted, so transparent edges do not darken the colors) or, when
+    /// smaller than `px`, enlarged by repeating pixels. A 256 px logo would otherwise look
+    /// jagged at 16 / 32 px.
+    pub fn rgba(&self, px: u32) -> Vec<u8> {
+        match self {
+            TrayIcon::Svg { svg, color } => match crate::Icon::from_svg(svg) {
+                Ok(i) => {
+                    let img = i.raster(px, px, 0.0);
+                    let mut out = img.rgba.as_ref().clone();
+                    for p in out.chunks_exact_mut(4) {
+                        let a = p[3] as f32 / 255.0 * color.a;
+                        p[0] = (color.r * 255.0).round() as u8;
+                        p[1] = (color.g * 255.0).round() as u8;
+                        p[2] = (color.b * 255.0).round() as u8;
+                        p[3] = (a * 255.0).round() as u8;
+                    }
+                    out
+                }
+                Err(_) => vec![0; (px * px * 4) as usize],
+            },
+            TrayIcon::Image(img) => {
+                // Box filter, alpha-weighted so transparent edges do not darken the colors; an
+                // image smaller than `px` simply repeats pixels. A 256 px logo would otherwise look
+                // jagged at 16 / 32 px.
+                let (sw, sh) = (img.width.max(1), img.height.max(1));
+                let mut out = vec![0u8; (px * px * 4) as usize];
+                for y in 0..px {
+                    let (y0, y1) = (y * sh / px, ((y + 1) * sh / px).max(y * sh / px + 1));
+                    for x in 0..px {
+                        let (x0, x1) = (x * sw / px, ((x + 1) * sw / px).max(x * sw / px + 1));
+                        let (mut r, mut g, mut b, mut a, mut n) = (0f32, 0f32, 0f32, 0f32, 0f32);
+                        for sy in y0..y1.min(sh) {
+                            for sx in x0..x1.min(sw) {
+                                let i = ((sy * sw + sx) * 4) as usize;
+                                if let Some(p) = img.rgba.get(i..i + 4) {
+                                    let al = p[3] as f32;
+                                    r += p[0] as f32 * al;
+                                    g += p[1] as f32 * al;
+                                    b += p[2] as f32 * al;
+                                    a += al;
+                                    n += 1.0;
+                                }
+                            }
+                        }
+                        if n > 0.0 && a > 0.0 {
+                            let d = ((y * px + x) * 4) as usize;
+                            out[d] = (r / a).round() as u8;
+                            out[d + 1] = (g / a).round() as u8;
+                            out[d + 2] = (b / a).round() as u8;
+                            out[d + 3] = (a / n).round() as u8;
+                        }
+                    }
+                }
+                out
+            }
+        }
+    }
     /// An SVG icon drawn in `color`.
     pub fn svg(svg: impl Into<String>, color: Color) -> Self {
         TrayIcon::Svg {
@@ -267,5 +328,43 @@ mod tests {
             ["a|1", "b|1", "b|2", "notify:t:x", "removed"]
         );
         assert!(!t.is_visible());
+    }
+
+    fn img(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> TrayIcon {
+        let mut v = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                v.extend(f(x, y));
+            }
+        }
+        TrayIcon::image(crate::Image::from_rgba(w, h, v).unwrap())
+    }
+
+    #[test]
+    fn a_large_icon_is_averaged_not_sampled() {
+        // 16x16 checkerboard of red and transparent, down to 8x8: every pixel is half-covered
+        // red, and the color stays red (transparent pixels do not darken it)
+        let i = img(16, 16, |x, y| {
+            if (x + y) % 2 == 0 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let out = i.rgba(8);
+        for p in out.chunks_exact(4) {
+            assert_eq!(p[..3], [255, 0, 0]);
+            assert!((126..=129).contains(&p[3]), "alpha {}", p[3]);
+        }
+    }
+
+    #[test]
+    fn a_small_icon_is_enlarged_by_repeating_pixels() {
+        let i = img(2, 2, |x, y| [(x * 100) as u8, (y * 100) as u8, 0, 255]);
+        let out = i.rgba(8);
+        assert_eq!(out.len(), 8 * 8 * 4);
+        assert_eq!(out[..4], [0, 0, 0, 255]); // top-left stays the top-left source pixel
+        let last = (8 * 8 - 1) * 4;
+        assert_eq!(out[last..last + 4], [100, 100, 0, 255]);
     }
 }

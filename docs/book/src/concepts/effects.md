@@ -191,7 +191,7 @@ played it on every change). To run two effects, nest them:
 
 ```rust
 div().effect(Effect::new("slot").duration_ms(1000.0))            // outer: plays when it appears
-    .child(div().w_full().h_full().effect_on_change(tab, Effect::new("blerp")))   // inner: on change
+    .child(div().w(full()).h(full()).effect_on_change(tab, Effect::new("blerp")))   // inner: on change
 ```
 
 An effect covers what is drawn inside its element, so the inner one runs first on the content and

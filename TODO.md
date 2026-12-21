@@ -70,7 +70,7 @@
 - [x] virtual lists: variable row heights (`virtual_list_heights`), cursor follows focus, overlays inside cells (untested on Windows)
 
 ## Keyboard & tray (done this round)
-- `App::keys()` -> `Keymap` (bind / bind_typing / bind_repeat); actions Focus / Press / Nav / Msg / Blur on elements named with `.name(..)`; `Element::hotkey("ctrl+k")`; virtual lists: `active_cell`, `on_cell_active`, `on_cell_activate`.
+- `App::keys()` -> `Keymap` (bind / typing() / repeat()); actions Focus / Press / Nav / Msg / Blur on elements named with `.name(..)`; `Element::hotkey("ctrl+k")`; virtual lists: `active_cell`, `on_cell_active`, `on_cell_activate`.
 - Tray: `gui::core::tray()`, `App::tray_event`, `window().set_visible/set_close_hides/quit`.
 - Open: native tray menu is not dark-themed; OEM keys assume a US layout (`/` is VK 0xBF); Shell_NotifyIconW code is unverified until run on Windows; keymap scoping per modal/overlay; tray in multi-window.
 
@@ -81,7 +81,7 @@
 
 ## Animation round (done)
 - `Easing::spring(bounce)`; `.ease(..)` picks the curve of `.transition` / `.layout_transition`.
-- `Element::animate_layout(ms)`: every direct child glides (curve = the container's `.ease`).
+- `Element::children_transition(ms)`: every direct child glides (curve = the container's `.ease`).
 - `animate_manual(name, anim)` / `.anim_name(name)` + `gui::animation(name).start()/restart()/stop()/pause()/resume()`.
 - `animation(name).seek(ms) / speed(f) / reverse()`; negative speed plays backwards, finished ones rest at either end.
 - `rect_of(name) -> Option<Rect>`: window logical px, scroll applied, last laid-out frame (not the mid-transition draw position).
@@ -132,7 +132,7 @@
 
 ## Threads (out84)
 - [x] `gui::proxy::<Msg>()` / `Proxy::send`, `send_after`: update app state from worker threads through `update` (gui-core/src/proxy.rs, WM_PROXY in the platform); book recipe "Background work"
-- [ ] verify on Windows (message pump path is compile-checked only); async/await executor integration and cancellation tokens if wanted; per-window proxies with multi-window
+- [ ] verify on Windows (message pump path is compile-checked only); async/await executor integration and cancellation tokens if wanted
 - [x] HyperGlass v2: tint strength owned by the set (`Glass::tint_alpha`), rounder radii (`theme::radius_*` follow the set), sheen gradients + lit edges on buttons/cards, glass-bead knobs, gallery enables the set directly (the window command had not run yet when it was read back)
 - [x] corrected: cards/panels are content layer (plain material + hairline, no sheen or lit edge); sheen only on controls. TODO: real glass for buttons (lens per control) instead of the gradient approximation, once performance allows
 - [x] reference look (user image): glass cards/panels (`HyperSet::glass_cards`), glossy solid buttons with glow, white glass neutral buttons, glass checkbox/radio/rails, gallery "Liquid Glass" page
@@ -183,20 +183,26 @@
 - [x] `Element::effect_on_change(value, effect)`: play an effect when a value (tab, status) changes
 - [x] fx is per window: `fx::play` / `set_screen` act on the calling thread's window; `fx::play_on(name, ..)` / `set_screen_on(name, ..)` from any thread (was one process-wide queue that another window could take)
 - [x] expanding a `line_clamp` glides with `layout_transition` (text clipped to the box it has reached; closing is not mirrored)
-- [x] keys: a focused text field gets its keys (cursor, editing, Enter) before `bind_typing` shortcuts; Enter never reaches a `bind_typing("enter")` while typing
+- [x] keys: a focused text field gets its keys (cursor, editing, Enter) before `.typing()` shortcuts; Enter never reaches a `typing()("enter")` while typing
 - [x] `gui::modifiers()` and `Element::on_click_mods(|mods| ..)`
 - [ ] fx: per-element shard "explode" effect (captures a rectangle, draws triangle shards); effect parameters animated by the `Animation` system
 - [x] color picker: the square's marker no longer jumps to the left edge at black (saturation/value remembered) and is no longer clipped at the corners
 - [x] `scroll_direction()` / `scroll_delta()` for virtual-list cell builders (enter animations by scroll direction)
 - [x] `Button::soft_opacity(a)`: soft (daisyUI btn-soft) look with a chosen tint strength
 - [x] `gui::window().bring_to_front()` (untested on Windows)
-- [x] `gui::bring_to_front()` callable from any thread (`gui::window()` is UI-thread only)
+- [x] `gui::main_window().bring_to_front()` callable from any thread (`gui::window()` is UI-thread only; the free `gui::bring_to_front()` is gone)
 - [x] `window().set_debug_boxes(on)` / `toggle_debug_boxes()` / `debug_boxes()`
 - [x] effects: `.effect*` calls replace each other (one slot per element); documented the nesting workaround
 - [x] state layers (`hover`/`active`/`focus`/...) take a paint-only `StateStyle`: layout fields are a compile error instead of a silent no-op
 - [ ] (maybe) expand-on-hover text / layout in hover: needs relayout on hover change + enter-small/leave-large hysteresis (flicker loop), test on Windows
 - [x] `WindowOptions::position` / `center` (start position; clamps a saved spot back onto a screen). `topmost`, `click_through`, `no_activate`, `bottom_center` documented (untested on Windows)
-- [x] `gui::cursor_position()` / `gui::cursor_in_window()` (any thread; untested on Windows)
+- [x] `gui::main_window().cursor_position()` / `.cursor_in_window()` (any thread; untested on Windows)
 - [x] docs: elements made in loops need `.id(..)` for transitions (animation.md)
-- [x] `web_no_input()` / `WebOptions::no_input`: a web view that takes no mouse or key input (untested on Windows)
+- [x] multi-window IPC: `gui::proxy_to::<Msg>(window_name)` for windows that share a `Msg` type (windows with different types are reached by `gui::proxy::<ThatType>()`)
 - [x] several windows (one `run_with` per thread): `WindowOptions::name`, `gui::window_named(name)` with `bring_to_front`/`set_visible`/`set_position`/... from any thread (untested on Windows)
+- [x] window icon: `WindowOptions::icon_png` + `window().set_icon(&WindowIcon)` (small + big HICON at window DPI, alpha-weighted downscale; tray icons use the same scaler); exe-icon how-to in the window chapter. Untested on Windows; `NamedWindow::set_icon` not done
+- [x] `.scale_origin(x, y)`: the point `.scale(k)` holds still (default center; (1,1) = bottom-right)
+- [x] `Element::click_through(bool)`: the element and its subtree are skipped by hit-testing (pointer, wheel, tooltip go to what is below)
+- [x] text fields: undo / redo (ctrl+Z, ctrl+Y / ctrl+shift+Z; word-wise typing steps, persistent history inside `TextField`, 500 steps; `undo/redo/can_undo/can_redo/clear_history`; `set_text` clears it)
+- [x] `App::window_focus(bool)` + `gui::window().is_focused()` / `window_named(..).is_focused()` (active = foreground window, not keyboard focus; `WM_ACTIVATE`; untested on Windows)
+

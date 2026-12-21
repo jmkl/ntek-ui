@@ -6,6 +6,7 @@ use gui_core::{Event, Modifiers, MouseButton, Point, TextMeasure};
 use gui_style::Styled;
 use gui_ui::{App, Ui, ViewCx, div, rect_of, text};
 use std::time::Instant;
+use gui_style::{full, px};
 
 struct Fixed;
 impl TextMeasure for Fixed {
@@ -83,7 +84,7 @@ fn an_explicit_size_on_the_widget_beats_the_cascade() {
     let h = height_of("b", || {
         div()
             .density(2)
-            .child(button("x", 1).h_px(77.0).name("b"))
+            .child(button("x", 1).h(px(77.0)).name("b"))
             .into()
     });
     assert_eq!(h, 77.0);
@@ -118,7 +119,7 @@ fn disabled_on_an_ancestor_disables_everything_below() {
         let mut ui = Ui::new(Page(
             move || {
                 div()
-                    .size_full()
+                    .size(full())
                     .disabled(disabled)
                     .child(button("x", 7).name("b"))
                     .into()
@@ -155,7 +156,7 @@ fn a_user_space_widget_follows_density_and_caller_overrides() {
     let forced = height_of("c", || {
         div()
             .density(2)
-            .child(chip("hi").h_px(50.0).name("c"))
+            .child(chip("hi").h(px(50.0)).name("c"))
             .into()
     });
     assert!(big > plain, "{big} {plain}");

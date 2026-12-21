@@ -55,6 +55,8 @@ pub trait WindowControl {
     }
     /// Set the title bar / taskbar text.
     fn set_title(&self, _title: &str) {}
+    /// Set the title bar and taskbar icon.
+    fn set_icon(&self, _icon: &crate::WindowIcon) {}
     /// the system drop shadow of a frameless window
     fn set_undecorated_shadow(&self, _on: bool) {}
     /// Whether the system shadow is on.
@@ -83,6 +85,10 @@ pub trait WindowControl {
     fn set_close_hides(&self, _on: bool) {}
     /// Whether the window is maximized.
     fn is_maximized(&self) -> bool {
+        false
+    }
+    /// Whether this is the window the user is working in (the foreground window).
+    fn is_focused(&self) -> bool {
         false
     }
     /// Switch the backdrop material; `false` if that isn't possible.
@@ -155,22 +161,34 @@ pub enum RemoteCmd {
 struct NamedEntry {
     send: Box<dyn Fn(RemoteCmd) + Send + Sync>,
     cursor: Box<dyn Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync>,
+    focused: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 static NAMED: std::sync::Mutex<Option<std::collections::HashMap<String, NamedEntry>>> =
     std::sync::Mutex::new(None);
+/// the name of the window opened first (see [`main_window`])
+static MAIN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Backend: make a window reachable by `name`. A second window with the same name replaces it.
 pub fn register_window(
     name: &str,
     send: impl Fn(RemoteCmd) + Send + Sync + 'static,
     cursor: impl Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync + 'static,
+    focused: impl Fn() -> bool + Send + Sync + 'static,
 ) {
     NAMED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .insert(name.to_string(), NamedEntry { send: Box::new(send), cursor: Box::new(cursor) });
+        .insert(name.to_string(), NamedEntry {
+            send: Box::new(send),
+            cursor: Box::new(cursor),
+            focused: Box::new(focused),
+        });
+    let mut main = MAIN.lock().unwrap_or_else(|e| e.into_inner());
+    if main.is_none() {
+        *main = Some(name.to_string());
+    }
 }
 
 /// Backend: the window is gone.
@@ -178,6 +196,18 @@ pub fn unregister_window(name: &str) {
     if let Some(m) = NAMED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         m.remove(name);
     }
+    let mut main = MAIN.lock().unwrap_or_else(|e| e.into_inner());
+    if main.as_deref() == Some(name) {
+        *main = None;
+    }
+}
+
+/// The window that was opened **first**: the app's main window, even when others open later (an
+/// overlay, a tool window). Works from **any thread**, like [`window_named`]; its calls do nothing
+/// while no window is open. Use it for a key remapper or a socket thread in a one-window app; with
+/// several windows name the one you mean with [`window_named`].
+pub fn main_window() -> NamedWindow {
+    NamedWindow(MAIN.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default())
 }
 
 /// A window picked by name, for several windows (one `run_with` per thread). Works from **any
@@ -244,52 +274,10 @@ impl NamedWindow {
     pub fn cursor_in_window(&self) -> Option<(f32, f32)> {
         self.with(|e| (e.cursor)()).flatten().map(|c| c.1)
     }
-}
-
-type CursorHook = Box<dyn Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync>;
-static CURSOR: std::sync::Mutex<Option<CursorHook>> = std::sync::Mutex::new(None);
-
-/// Install the backend's cursor reader (screen and client position, logical px).
-pub fn set_cursor_hook(
-    f: impl Fn() -> Option<((f32, f32), (f32, f32))> + Send + Sync + 'static,
-) {
-    *CURSOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
-}
-
-fn cursor() -> Option<((f32, f32), (f32, f32))> {
-    CURSOR.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|f| f())
-}
-
-/// Where the mouse cursor is on the **virtual screen** (logical px; negative on monitors left of
-/// or above the primary), whether or not it is over this window. **Any thread.** `None` before
-/// the window exists or when Windows has no cursor (a locked desktop).
-pub fn cursor_position() -> Option<(f32, f32)> {
-    cursor().map(|c| c.0)
-}
-
-/// Where the mouse cursor is relative to this window's client area (logical px, top-left is
-/// `(0, 0)`; negative or beyond the size when the cursor is outside). **Any thread.** `None` as
-/// for [`cursor_position`].
-pub fn cursor_in_window() -> Option<(f32, f32)> {
-    cursor().map(|c| c.1)
-}
-
-type FrontHook = Box<dyn Fn() + Send + Sync>;
-static FRONT: std::sync::Mutex<Option<FrontHook>> = std::sync::Mutex::new(None);
-
-/// Install the backend's thread-safe "bring the window to the front" hook.
-pub fn set_front_hook(f: impl Fn() + Send + Sync + 'static) {
-    *FRONT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
-}
-
-/// [`Window::bring_to_front`] from **any thread**, for the window created last (with several
-/// windows use [`window_named`]): a key remapper, a hotkey thread, a socket
-/// reader. `gui::window()` only works on the UI thread (on another thread it silently does
-/// nothing); this one posts the request to the window, which carries it out on the UI thread.
-/// Does nothing before the window exists.
-pub fn bring_to_front() {
-    if let Some(f) = &*FRONT.lock().unwrap_or_else(|e| e.into_inner()) {
-        f();
+    /// Whether it is the window the user is working in (the foreground window); `false` when
+    /// it is closed. Callable from any thread.
+    pub fn is_focused(&self) -> bool {
+        self.with(|e| (e.focused)()).unwrap_or(false)
     }
 }
 
@@ -363,6 +351,12 @@ impl Window {
     pub fn set_title(&self, title: &str) {
         with((), |c| c.set_title(title))
     }
+    /// Set the icon shown in the title bar, the taskbar and Alt+Tab. Any `WindowIcon` works
+    /// (an SVG in one color, or a decoded image), so it can change at run time, e.g. to show a
+    /// status. For a fixed icon, `WindowOptions::icon_png` sets it at creation.
+    pub fn set_icon(&self, icon: &crate::WindowIcon) {
+        with((), |c| c.set_icon(icon))
+    }
     /// Minimize to the taskbar.
     pub fn minimize(&self) {
         with((), |c| c.minimize())
@@ -413,18 +407,23 @@ impl Window {
         self.set_debug_boxes(on);
         on
     }
-    /// The mouse cursor on the virtual screen, logical px: see [`cursor_position`] (usable
-    /// from any thread as a free function).
+    /// The mouse cursor on the virtual screen, logical px (see [`NamedWindow::cursor_position`],
+    /// the same from any thread).
     pub fn cursor_position(&self) -> Option<(f32, f32)> {
-        cursor_position()
+        window_named(crate::fx::current().unwrap_or_default()).cursor_position()
     }
-    /// The mouse cursor relative to the window's client area: see [`cursor_in_window`].
+    /// The mouse cursor relative to this window's client area (see [`NamedWindow::cursor_in_window`]).
     pub fn cursor_in_window(&self) -> Option<(f32, f32)> {
-        cursor_in_window()
+        window_named(crate::fx::current().unwrap_or_default()).cursor_in_window()
     }
     /// Whether the window is visible.
     pub fn is_visible(&self) -> bool {
         with(true, |w| w.is_visible())
+    }
+    /// Whether this is the window the user is working in (the foreground window). To react to
+    /// changes instead of polling, implement `App::window_focus`.
+    pub fn is_focused(&self) -> bool {
+        with(false, |w| w.is_focused())
     }
     /// The X button / `close()` hide the window instead of ending the app: the tray keeps it
     /// running. `quit()` still exits.
@@ -501,14 +500,26 @@ mod named_tests {
         let a: Arc<Mutex<Vec<RemoteCmd>>> = Default::default();
         let b: Arc<Mutex<Vec<RemoteCmd>>> = Default::default();
         let (qa, qb) = (a.clone(), b.clone());
-        register_window("t-main", move |c| qa.lock().unwrap().push(c), || None);
-        register_window("t-overlay", move |c| qb.lock().unwrap().push(c), || Some(((1.0, 2.0), (3.0, 4.0))));
+        register_window("t-main", move |c| qa.lock().unwrap().push(c), || None, || false);
+        register_window(
+            "t-overlay",
+            move |c| qb.lock().unwrap().push(c),
+            || Some(((1.0, 2.0), (3.0, 4.0))),
+            || true,
+        );
+        // the first window opened is the main one, whatever opens later
+        main_window().set_title("first");
+        assert_eq!(*a.lock().unwrap(), vec![RemoteCmd::Title("first".into())]);
+        a.lock().unwrap().clear();
         window_named("t-overlay").bring_to_front();
         window_named("t-main").set_position(5.0, 6.0);
         assert_eq!(*a.lock().unwrap(), vec![RemoteCmd::Move(5.0, 6.0)]);
         assert_eq!(*b.lock().unwrap(), vec![RemoteCmd::Front]);
         assert_eq!(window_named("t-overlay").cursor_in_window(), Some((3.0, 4.0)));
         assert_eq!(window_named("t-main").cursor_position(), None);
+        assert!(window_named("t-overlay").is_focused());
+        assert!(!window_named("t-main").is_focused());
+        assert!(!window_named("t-nobody").is_focused());
         unregister_window("t-overlay");
         assert!(!window_named("t-overlay").exists());
         window_named("t-overlay").bring_to_front(); // nobody there: no effect, no panic

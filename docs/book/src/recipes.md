@@ -4,7 +4,7 @@
 
 ```rust
 div().name("card").p(4.0).rounded(2.0).bg(t::surface())
-    .child(image(texture).w_full())
+    .child(image(texture).w(full()))
     .child(
         div().absolute().top(2.0).right(2.0).flex_row().gap(1.0)
             .opacity(0.0).group_hover(|s| s.opacity(1.0)).transition(120.0)
@@ -35,7 +35,7 @@ fn keys(&self) -> Keymap<Msg> {
 ## A larger UI for the whole window
 
 ```rust
-div().size_full().sized(Size::Lg).child(..)
+div().size(full()).sized(Size::Lg).child(..)
 ```
 
 ## Disable a whole form while saving

@@ -57,8 +57,8 @@ refusals remain (a fullscreen game, an elevated foreground window): then the win
 taskbar button flashes.
 
 **`gui::window()` only works on the UI thread**: on any other thread it silently does nothing. From a
-key remapper, hotkey or socket thread call the free function `gui::bring_to_front()` instead; it posts
-the request to the window, which raises it and takes the focus on the UI thread. (To do something
+key remapper, hotkey or socket thread call `gui::main_window().bring_to_front()` (or `gui::window_named(..)`) instead; it
+posts the request to the window, which raises it and takes the focus on the UI thread. (To do something
 else in the app, e.g. switch a tab, send a message through the proxy and handle it in `update`.)
 
 ## Frame roles
@@ -68,10 +68,80 @@ With a frameless window the OS asks what is under the pointer before any mouse e
 (snap layouts, double-click maximize) works; the `titlebar` widget sets them for you. Resize grips are
 provided at the window border.
 
+## Is the window focused?
+
+```rust
+impl App for MyApp {
+    // ...
+    fn window_focus(&self, focused: bool) -> Option<Msg> {
+        Some(Msg::Focus(focused))   // e.g. pause a poller, dim the UI, refresh on return
+    }
+}
+
+gui::window().is_focused()                    // ask instead of reacting
+gui::window_named("overlay").is_focused()     // any window, from any thread
+```
+
+"Focused" means the window is the **active (foreground) window**: the one the user is working
+in. Clicking into a web view inside your window does not count as losing it, even though the
+keyboard focus moves to the web view. Switching to another window or app does.
+
+`window_focus` is called on every change. The first call comes when the window is first
+activated, so for the state before that, ask `is_focused()` (for example in the first
+`view`). A closed or unknown window is "not focused". The UI also drops drags, presses and hover
+state when the window is deactivated, so a button never stays stuck "pressed" under another window.
+
 ## Clipboard
 
 Text only: `gui::core::clipboard_text() -> Option<String>` and `set_clipboard_text(&str)`. Text fields
 already handle Ctrl+C/X/V.
+
+## Window icon
+
+Two different icons, set in two different places. Set both for a finished app.
+
+**The running window** (title bar, taskbar button, Alt+Tab) is set from your code:
+
+```rust
+let options = WindowOptions {
+    icon_png: Some(include_bytes!("../assets/icon.png")),   // a square PNG, 256 px is plenty
+    ..Default::default()
+};
+
+// later, e.g. to show a status; an SVG in one color works too
+gui::window().set_icon(&WindowIcon::svg(BUSY_SVG, Color::hex(0xf59e0b)));
+```
+
+The image is scaled to the sizes Windows asks for (small and big, at the window's DPI) with an
+averaging filter, so a large logo stays crisp at 16 px. Only the PNG variants the built-in
+decoder reads work for `icon_png` (see `Image::from_png`); a file it rejects prints a line to
+stderr and the window keeps the default icon. `set_icon` is for the window it is called from;
+other windows are not reachable by name yet.
+
+**The `.exe` file** (Explorer, the desktop, a pinned taskbar shortcut, the Start menu) is a
+resource embedded at build time, which only your app's build can do. With the
+[`winresource`](https://crates.io/crates/winresource) build dependency:
+
+```toml
+# Cargo.toml
+[build-dependencies]
+winresource = "0.1"
+```
+
+```rust
+// build.rs
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("assets/app.ico");
+        res.compile().expect("embedding the icon");
+    }
+}
+```
+
+The `.ico` should hold several sizes (256, 64, 48, 32, 16), for example
+`magick icon.png -define icon:auto-resize=256,64,48,32,16 assets/app.ico`. Explorer caches icons:
+if the old one still shows after a rebuild, rename the exe or restart Explorer.
 
 ## Tray icon
 
@@ -95,8 +165,8 @@ on the UI thread. See [Background work](../recipes-threads.md) and [Proxy](../re
 ## Where is the mouse?
 
 ```rust
-let screen = gui::cursor_position();   // Option<(f32, f32)>: virtual screen, logical px
-let local  = gui::cursor_in_window();  // Option<(f32, f32)>: relative to the client area
+let screen = gui::main_window().cursor_position();   // Option<(f32, f32)>: virtual screen, logical px
+let local  = gui::main_window().cursor_in_window();  // Option<(f32, f32)>: relative to the client area
 ```
 
 Both work from **any thread** (a key remapper, a timer) and whether or not the cursor is over your window,
@@ -105,7 +175,7 @@ the primary. The window-relative one is negative or larger than `window().size()
 outside. Both are `None` before the window exists or when Windows has no cursor (a locked desktop). Values
 are converted to logical px with the window's current scale; on mixed-DPI setups the screen position of a
 cursor on another monitor is therefore approximate. `gui::window().cursor_position()` and
-`.cursor_in_window()` are the same on the `Window` handle.
+`.cursor_in_window()` are the same on the `Window` handle (UI thread).
 
 ## Several windows
 
@@ -132,7 +202,27 @@ removes the name). Two windows with the same name: the later one wins.
 Shader effects are per window: `fx::play` / `fx::set_screen` act on the calling thread's window, and
 `fx::play_on(name, ..)` / `fx::set_screen_on(name, ..)` address a named one from any thread.
 
-Two things stay process-wide, not per window. The free `gui::bring_to_front()`, `gui::cursor_position()` and
-`gui::cursor_in_window()` act on **the window created last**; with several windows use `window_named`.
-And `window().set_debug_boxes(..)` is one switch for all windows. One `proxy` queue per message type serves
-the whole process, so two apps with different message types each get their own (see the proxy docs).
+`gui::main_window()` is the window opened **first** (the same handle as `window_named`, for a one-window app or
+a helper thread that does not know the name); a window opened later never takes its place.
+
+### Messages between windows
+
+Each window runs its own app on its own thread. A message goes to an app by its **`Msg` type**:
+
+```rust
+// the overlay's app has `enum OverlayMsg`; any thread (including the main window's) can reach it
+gui::proxy::<OverlayMsg>().send(OverlayMsg::Show("hello".into()));
+```
+
+So two windows with different message types already talk to each other: the main app sends an
+`OverlayMsg`, the overlay sends a `MainMsg`. When two windows share **one** `Msg` type, name the one
+you mean (the name is `WindowOptions::name`, or the title):
+
+```rust
+gui::proxy_to::<Msg>("overlay").send(Msg::Show("hello".into()));
+```
+
+A `proxy::<Msg>()` with several windows of the same type is taken by whichever of them runs first.
+A named message for a window that is not open yet waits for it.
+
+One thing stays process-wide: `window().set_debug_boxes(..)` is one switch for all windows.

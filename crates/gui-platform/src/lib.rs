@@ -68,6 +68,7 @@ enum Cmd {
     Center,
     Topmost(bool),
     Title(String),
+    Icon(gui_core::WindowIcon),
     Backdrop(Backdrop),
     Dark(bool),
     Shadow(bool),
@@ -98,6 +99,8 @@ struct CtlShared {
     desktop_glass: Cell<bool>,
     /// re-take the snapshot this often (ms); 0 = only when the window is activated
     desktop_refresh: Cell<u32>,
+    /// the HICONs (small, big) this window's icon was made of; 0 = none
+    window_icons: Cell<[usize; 2]>,
     tray: RefCell<tray::TrayState>,
     taskbar_created: Cell<u32>,
     /// what other threads asked of this window (`gui::window_named`), run on WM_REMOTE
@@ -109,6 +112,20 @@ struct CtlShared {
 }
 
 impl CtlShared {
+    /// Title bar / taskbar icon: a big and a small one, made at the window's DPI. The handles
+    /// are ours, so the ones they replace are destroyed.
+    fn set_icon(&self, hwnd: *mut c_void, icon: &gui_core::WindowIcon) {
+        let (big, small) = sys::icon_sizes(hwnd);
+        let new = [tray::make_icon(icon, small), tray::make_icon(icon, big)];
+        for (kind, h) in [(0usize, new[0]), (1, new[1])] {
+            sys::set_window_icon(hwnd, kind, h);
+        }
+        let old = self.window_icons.replace([new[0] as usize, new[1] as usize]);
+        for h in old.into_iter().filter(|h| *h != 0) {
+            sys::destroy_icon(h as *mut c_void);
+        }
+    }
+
     fn apply(&self, hwnd: *mut c_void, cmd: Cmd) {
         match cmd {
             Cmd::Size(w, h) => sys::resize_client(
@@ -122,6 +139,7 @@ impl CtlShared {
             Cmd::Center => sys::center(hwnd),
             Cmd::Topmost(on) => sys::set_topmost(hwnd, on),
             Cmd::Title(t) => sys::set_title(hwnd, &t),
+            Cmd::Icon(i) => self.set_icon(hwnd, &i),
             Cmd::Dark(on) => {
                 self.dark.set(on);
                 sys::set_dark_mode(hwnd, on);
@@ -228,10 +246,6 @@ unsafe extern "system" fn sub_proc(
     };
     if msg == sys::WM_DRAIN {
         shared.drain(hwnd);
-        return 0;
-    }
-    if msg == sys::WM_FRONT {
-        shared.apply(hwnd, Cmd::Front);
         return 0;
     }
     if msg == sys::WM_REMOTE {
@@ -365,6 +379,9 @@ impl gui_core::WindowControl for WinCtl {
     fn set_title(&self, title: &str) {
         self.push(Cmd::Title(title.to_string()));
     }
+    fn set_icon(&self, icon: &gui_core::WindowIcon) {
+        self.push(Cmd::Icon(icon.clone()));
+    }
     fn set_undecorated_shadow(&self, on: bool) {
         self.push(Cmd::Shadow(on));
     }
@@ -401,6 +418,9 @@ impl gui_core::WindowControl for WinCtl {
     }
     fn is_maximized(&self) -> bool {
         sys::is_zoomed(self.hwnd)
+    }
+    fn is_focused(&self) -> bool {
+        sys::is_foreground(self.hwnd)
     }
     fn set_backdrop(&self, b: Backdrop) -> bool {
         if b != Backdrop::Opaque && !self.shared.transparent {
@@ -481,6 +501,12 @@ pub struct WindowOptions {
     pub position: Option<(f32, f32)>,
     /// Open centered on the work area of the monitor the OS first chooses.
     pub center: bool,
+    /// The window's icon (title bar, taskbar, Alt+Tab) as the bytes of a PNG file:
+    /// `icon_png: Some(include_bytes!("../assets/icon.png"))`. Use a square image, 256 px is
+    /// plenty (it is scaled down for each use). To change it later, `window().set_icon(..)`.
+    /// The icon of the `.exe` file in Explorer is a separate resource, see the book chapter
+    /// "Window icon".
+    pub icon_png: Option<&'static [u8]>,
 }
 
 /// Width of the invisible resize grip along a frameless window's edges, logical px.
@@ -777,8 +803,13 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
             return Some(0);
         }
         // the window came to the front: what is behind it may have changed
-        desktop::WM_ACTIVATE if (wparam & 0xFFFF) != 0 && rt.host().ctl.desktop_glass.get() => {
-            desktop_capture(rt);
+        desktop::WM_ACTIVATE => {
+            let active = (wparam & 0xFFFF) != 0; // WA_INACTIVE is 0
+            // the window came to the front: what is behind it may have changed
+            if active && rt.host().ctl.desktop_glass.get() {
+                desktop_capture(rt);
+            }
+            rt.event(Event::WindowActive(active));
             return None;
         }
         sys::WM_ENTERSIZEMOVE => {
@@ -1041,6 +1072,7 @@ pub fn run_with<A: App + 'static>(
         close_hides: Cell::new(false),
         desktop_glass: Cell::new(false),
         desktop_refresh: Cell::new(options.desktop_refresh_ms),
+        window_icons: Cell::new([0; 2]),
         tray: RefCell::new(tray::TrayState::default()),
         taskbar_created: Cell::new(tray::taskbar_created_message()),
         #[cfg(feature = "webview")]
@@ -1085,9 +1117,18 @@ pub fn run_with<A: App + 'static>(
         sys::set_client_size(hwnd, want.0, want.1, (scale * 96.0).round() as u32);
     }
 
+    if let Some(png) = options.icon_png {
+        match gui_core::Image::from_png(png) {
+            Ok(img) => ctl.set_icon(hwnd, &gui_core::WindowIcon::image(img)),
+            Err(e) => eprintln!("gui: WindowOptions::icon_png is not a PNG this decoder reads: {e}"),
+        }
+    }
+
     let prev = sys::subclass(hwnd, sub_proc);
     SUB.with(|s| *s.borrow_mut() = Some((ctl.clone(), prev)));
     let wake_hwnd = hwnd as usize;
+    // the window's name first: the waker, the effects and the proxy mailbox are all per window
+    gui_core::fx::set_window_name(&ctl.name);
     gui_core::proxy::set_waker::<A::Msg>(move || sys::post_proxy(wake_hwnd));
     gui_core::set_clipboard(Box::new(WinClipboard(hwnd)));
     #[cfg(feature = "webview")]
@@ -1098,9 +1139,6 @@ pub fn run_with<A: App + 'static>(
     }));
     {
         let h = hwnd as usize;
-        gui_core::set_front_hook(move || sys::post_front(h));
-        gui_core::set_cursor_hook(move || sys::cursor(h as *mut c_void));
-        gui_core::fx::set_window_name(&ctl.name);
         let q = ctl.remote.clone();
         gui_core::register_window(
             &ctl.name,
@@ -1111,6 +1149,7 @@ pub fn run_with<A: App + 'static>(
                 sys::post_remote(h);
             },
             move || sys::cursor(h as *mut c_void),
+            move || sys::is_foreground(h as *mut c_void),
         );
     }
     gui_core::set_window_control(Box::new(WinCtl {

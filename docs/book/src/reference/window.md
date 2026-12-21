@@ -84,6 +84,14 @@ fn set_title(&self, title: &str)
 
 Set the window title.
 
+### `set_icon`
+
+```rust
+fn set_icon(&self, icon: &crate::WindowIcon)
+```
+
+Set the icon shown in the title bar, the taskbar and Alt+Tab. Any `WindowIcon` works (an SVG in one color, or a decoded image), so it can change at run time, e.g. to show a status. For a fixed icon, `WindowOptions::icon_png` sets it at creation.
+
 ### `minimize`
 
 ```rust
@@ -170,7 +178,7 @@ Flip the debug boxes; returns the new state.
 fn cursor_position(&self) -> Option<(f32, f32)>
 ```
 
-The mouse cursor on the virtual screen, logical px: see [`cursor_position`] (usable from any thread as a free function).
+The mouse cursor on the virtual screen, logical px (see [`NamedWindow::cursor_position`], the same from any thread).
 
 ### `cursor_in_window`
 
@@ -178,7 +186,7 @@ The mouse cursor on the virtual screen, logical px: see [`cursor_position`] (usa
 fn cursor_in_window(&self) -> Option<(f32, f32)>
 ```
 
-The mouse cursor relative to the window's client area: see [`cursor_in_window`].
+The mouse cursor relative to this window's client area (see [`NamedWindow::cursor_in_window`]).
 
 ### `is_visible`
 
@@ -187,6 +195,14 @@ fn is_visible(&self) -> bool
 ```
 
 Whether the window is visible.
+
+### `is_focused`
+
+```rust
+fn is_focused(&self) -> bool
+```
+
+Whether this is the window the user is working in (the foreground window). To react to changes instead of polling, implement `App::window_focus`.
 
 ### `set_close_hides`
 

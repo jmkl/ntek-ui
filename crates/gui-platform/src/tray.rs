@@ -119,40 +119,14 @@ pub fn taskbar_created_message() -> u32 {
 }
 
 /// Straight RGBA -> HICON, scaled to `px` x `px` (nearest, the sources are small).
-fn make_icon(icon: &TrayIcon, px: u32) -> *mut c_void {
+pub(crate) fn make_icon(icon: &TrayIcon, px: u32) -> *mut c_void {
     let px = px.max(8);
-    let rgba: Vec<u8> = match icon {
-        TrayIcon::Svg { svg, color } => match gui_core::Icon::from_svg(svg) {
-            Ok(i) => {
-                let img = i.raster(px, px, 0.0);
-                let mut out = img.rgba.as_ref().clone();
-                for p in out.chunks_exact_mut(4) {
-                    let a = p[3] as f32 / 255.0 * color.a;
-                    p[0] = (color.r * 255.0).round() as u8;
-                    p[1] = (color.g * 255.0).round() as u8;
-                    p[2] = (color.b * 255.0).round() as u8;
-                    p[3] = (a * 255.0).round() as u8;
-                }
-                out
-            }
-            Err(_) => vec![0; (px * px * 4) as usize],
-        },
-        TrayIcon::Image(img) => {
-            let (sw, sh) = (img.width.max(1), img.height.max(1));
-            let mut out = vec![0u8; (px * px * 4) as usize];
-            for y in 0..px {
-                for x in 0..px {
-                    let (sx, sy) = (x * sw / px, y * sh / px);
-                    let s = ((sy * sw + sx) * 4) as usize;
-                    let d = ((y * px + x) * 4) as usize;
-                    if let Some(p) = img.rgba.get(s..s + 4) {
-                        out[d..d + 4].copy_from_slice(p);
-                    }
-                }
-            }
-            out
-        }
-    };
+    let rgba = icon.rgba(px);
+    make_hicon(rgba, px)
+}
+
+/// Straight RGBA -> HICON.
+fn make_hicon(rgba: Vec<u8>, px: u32) -> *mut c_void {
     // BGRA for the color bitmap; the 1-bpp mask is unused with an alpha bitmap (all zero)
     let mut bgra = rgba;
     for p in bgra.chunks_exact_mut(4) {

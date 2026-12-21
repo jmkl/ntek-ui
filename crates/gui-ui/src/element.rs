@@ -11,6 +11,7 @@ use gui_style::Animation;
 
 use crate::widget::WidgetCx;
 use gui_style::{StateStyle, StyleRefinement, Styled};
+use gui_style::{px};
 
 /// Event handlers. Key/char/wheel handlers return `None` to let the event bubble up.
 pub(crate) struct Handlers<M> {
@@ -159,6 +160,7 @@ pub struct Element<M> {
     pub(crate) id: Option<u64>,
     pub(crate) focus_flag: bool,
     pub(crate) autofocus: bool,
+    pub(crate) click_through: bool,
     pub(crate) focus_name: Option<String>,
     pub(crate) remote: Vec<Remote>,
     pub(crate) hotkeys: Vec<gui_core::Hotkey>,
@@ -234,7 +236,8 @@ pub fn component<M>(f: impl FnOnce(&WidgetCx) -> Element<M> + 'static) -> Elemen
 ///
 /// Rows get a fixed height and the full width; don't set those yourself. `build` runs outside
 /// `view()`, so cache whatever is expensive to make (decoded images) in your app state and
-/// clone it in. Rows may hold overlays (menus, popovers, tooltips): see `virtual_list_heights`.
+/// clone it in (or use `virtual_list_with`). Rows may hold overlays (menus, popovers, tooltips),
+/// and may differ in height: `.row_heights(..)`.
 #[track_caller]
 pub fn virtual_list<M>(
     count: usize,
@@ -244,27 +247,28 @@ pub fn virtual_list<M>(
     virtual_cells(count, None, item_h, Rc::new(build), Location::caller())
 }
 
-/// A virtual list whose rows have **different heights**: `height_of(i)` (logical px) says how tall
-/// row `i` is, and is asked for every row whenever the view is rebuilt, so keep it cheap (a lookup
-/// in a `Vec`, a line count times a line height; fine up to a few hundred thousand rows). The
-/// total height, the scrollbar and keyboard paging all follow the real heights. Rows are found by
-/// binary search, so scrolling costs what a fixed-height list does. List only (a grid has one
-/// cell size).
+/// [`virtual_list`] for an app whose rows need data that cannot be borrowed from `self` (the
+/// build closure outlives `view()`): pass it a snapshot, a cheap `Clone` value you make in `view()`
+/// (an `Rc`, a few handles, a tuple of them), and `build` gets it by reference.
 ///
 /// ```ignore
-/// virtual_list_heights(self.msgs.len(), { let h = self.heights.clone(); move |i| h[i] }, |i| row(i))
+/// let snap = (self.icons.clone(), self.chats.clone());          // Rc clones: pointer copies
+/// virtual_list_with(snap, snap.1.len(), 48.0, |(icons, chats), i| row(icons, &chats[i]))
 /// ```
 #[track_caller]
-pub fn virtual_list_heights<M>(
+pub fn virtual_list_with<S: 'static, M>(
+    snapshot: S,
     count: usize,
-    height_of: impl Fn(usize) -> f32 + 'static,
-    build: impl Fn(usize) -> Element<M> + 'static,
+    item_h: f32,
+    build: impl Fn(&S, usize) -> Element<M> + 'static,
 ) -> Element<M> {
-    let mut e = virtual_cells(count, None, 28.0, Rc::new(build), Location::caller());
-    if let Some(v) = &mut e.virt {
-        v.heights = Some(Rc::new(height_of));
-    }
-    e
+    virtual_cells(
+        count,
+        None,
+        item_h,
+        Rc::new(move |i| build(&snapshot, i)),
+        Location::caller(),
+    )
 }
 
 /// Like `virtual_list`, laid out as a grid of `item_w` x `item_h` cells (logical px) with as
@@ -326,7 +330,7 @@ pub fn text<M>(s: impl Into<String>) -> Element<M> {
 #[track_caller]
 pub fn image<M>(img: Image) -> Element<M> {
     let (w, h) = (img.width as f32, img.height as f32);
-    let mut e = Element::new(Kind::Div, Location::caller()).w_px(w).h_px(h);
+    let mut e = Element::new(Kind::Div, Location::caller()).w(px(w)).h(px(h));
     e.image = Some(ImageSpec {
         image: img,
         fit: ImageFit::Fill,
@@ -337,11 +341,11 @@ pub fn image<M>(img: Image) -> Element<M> {
 
 /// An SVG icon element: sized to the icon's declared size unless the style says otherwise.
 /// It is drawn as a mask in the nearest explicit `.text_color(..)` of itself or an ancestor (so
-/// a button's hover color recolors its icon), or in `.icon_color(..)`.
+/// a button's hover color recolors its icon), or in `.tint(..)`.
 #[track_caller]
 pub fn icon<M>(icon: Icon) -> Element<M> {
     let (w, h) = icon.size();
-    let mut e = Element::new(Kind::Div, Location::caller()).w_px(w).h_px(h);
+    let mut e = Element::new(Kind::Div, Location::caller()).w(px(w)).h(px(h));
     e.icon = Some(IconSpec {
         icon,
         tint: None,
@@ -375,7 +379,7 @@ impl<M> Element<M> {
 
     /// Size the image by its own proportions: the height follows the width (a fixed `w(..)`,
     /// `w_frac(..)` or a stretch) so it never needs a hand-computed height:
-    /// `image(img).w_frac(0.8).keep_aspect()`.
+    /// `image(img).w(frac(0.8)).keep_aspect()`.
     pub fn keep_aspect(mut self) -> Self {
         if let Some(i) = &self.image {
             let (w, h) = (i.image.width as f32, i.image.height as f32);
@@ -387,10 +391,14 @@ impl<M> Element<M> {
         self
     }
 
-    /// Color of an `icon` (default: the text color it inherits).
-    pub fn icon_color(mut self, c: Color) -> Self {
+    /// Tint of an `icon` or an `image`. An icon defaults to the text color it inherits; an image
+    /// is multiplied by `c` (use alpha to fade it, a color to recolor a white icon image).
+    pub fn tint(mut self, c: Color) -> Self {
         if let Some(i) = &mut self.icon {
             i.tint = Some(c);
+        }
+        if let Some(i) = &mut self.image {
+            i.tint = c;
         }
         self
     }
@@ -433,7 +441,7 @@ impl<M> Element<M> {
     /// at once. Children keep their own `layout_transition` if they set one; the curve is this
     /// element's `.ease(..)`. Give children `.id(..)` in dynamic lists so they keep their
     /// identity.
-    pub fn animate_layout(mut self, ms: f32) -> Self {
+    pub fn children_transition(mut self, ms: f32) -> Self {
         self.auto_layout = Some(ms);
         self
     }
@@ -469,6 +477,23 @@ impl<M> Element<M> {
     /// slide together (list items).
     pub fn exit_space(mut self, s: gui_style::ExitSpace) -> Self {
         self.exit_space = s;
+        self
+    }
+
+    /// Give the rows of a `virtual_list` **different heights**: `height_of(i)` (logical px) says
+    /// how tall row `i` is, and is asked for every row whenever the view is rebuilt, so keep it
+    /// cheap (a lookup in a `Vec`, a line count times a line height; fine up to a few hundred
+    /// thousand rows). The total height, the scrollbar and keyboard paging follow the real
+    /// heights. Rows are found by binary search, so scrolling costs what a fixed-height list does.
+    /// The `item_h` given to `virtual_list` is then only a fallback. A grid has one cell size.
+    ///
+    /// ```ignore
+    /// virtual_list(self.msgs.len(), 28.0, |i| row(i)).row_heights({ let h = self.heights.clone(); move |i| h[i] })
+    /// ```
+    pub fn row_heights(mut self, height_of: impl Fn(usize) -> f32 + 'static) -> Self {
+        if let Some(v) = &mut self.virt {
+            v.heights = Some(Rc::new(height_of));
+        }
         self
     }
 
@@ -525,14 +550,6 @@ impl<M> Element<M> {
         self
     }
 
-    /// Multiply the image by `c` (use alpha to fade it, a color to recolor white icons).
-    pub fn image_tint(mut self, c: Color) -> Self {
-        if let Some(i) = &mut self.image {
-            i.tint = c;
-        }
-        self
-    }
-
     fn new(kind: Kind, site: &'static Location<'static>) -> Self {
         Element {
             kind,
@@ -542,6 +559,7 @@ impl<M> Element<M> {
             id: None,
             focus_flag: false,
             autofocus: false,
+            click_through: false,
             focus_name: None,
             remote: Vec::new(),
             hotkeys: Vec::new(),
@@ -624,6 +642,7 @@ impl<M> Element<M> {
         inner.site = o.site;
         inner.focus_flag |= o.focus_flag;
         inner.autofocus |= o.autofocus;
+        inner.click_through |= o.click_through;
         inner.focus_name = o.focus_name.or(inner.focus_name);
         inner.remote.extend(o.remote);
         inner.hotkeys.extend(o.hotkeys);
@@ -683,89 +702,6 @@ impl<M> Element<M> {
         self.native.as_ref()
     }
 
-    /// Run `js` in every page of this named web view before the page's own scripts (like
-    /// Tauri's `initialization_script`), after the `window.ipc` bridge is defined. Fixed when
-    /// the view is created; no effect on other elements.
-    pub fn web_init_script(mut self, js: impl Into<String>) -> Self {
-        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
-            options.scripts.push(js.into());
-        }
-        self
-    }
-
-    /// Only pages (and frames) from these origins get `window.ipc` (`"https://app.example"`;
-    /// a `data:` URL is `"null"`). Without any, every top-level page gets it and iframes never
-    /// do. Fixed when the view is created.
-    ///
-    /// This is enforced inside the page by the injected script, which protects the app from
-    /// third-party frames and navigations to other sites; Rust still treats every message
-    /// as untrusted input.
-    pub fn web_allow_origin(mut self, origin: impl Into<String>) -> Self {
-        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
-            options.allowed_origins.push(origin.into());
-        }
-        self
-    }
-
-    /// Keep this web view's persistent browser data (cache, cookies, login sessions) in
-    /// `dir` instead of WebView2's default folder for the app. Views given the same folder
-    /// share cookies and storage. Fixed when the view is created. See
-    /// `WebOptions::user_data_dir`.
-    pub fn web_user_data_dir(mut self, dir: impl AsRef<std::path::Path>) -> Self {
-        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
-            options.user_data_dir = Some(dir.as_ref().to_path_buf());
-        }
-        self
-    }
-
-    /// Hide the browser's right-click menu in this web view. Fixed at creation.
-    pub fn web_no_context_menu(mut self) -> Self {
-        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
-            options.no_context_menu = true;
-        }
-        self
-    }
-
-    /// Cancel navigations to origins other than the view's own URL and these (repeatable;
-    /// `WebEvent::Blocked` reports them).
-    pub fn web_allow_navigation(mut self, origin: impl Into<String>) -> Self {
-        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
-            options.allowed_navigation.push(origin.into());
-        }
-        self
-    }
-
-    /// Force the browser's developer tools on or off (default: on in debug builds only).
-    pub fn web_dev_tools(mut self, on: bool) -> Self {
-        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
-            options.dev_tools = Some(on);
-        }
-        self
-    }
-
-    /// The page takes no input: no clicks, wheel or keys, and it can never take the keyboard
-    /// focus from the app. For pages that are only shown. See `WebOptions::no_input`.
-    pub fn web_no_input(self) -> Self {
-        self.web_interactive(false)
-    }
-
-    /// Turn the page's input on or off, **also while it runs**: build the view with the value
-    /// your state says (`.web_interactive(self.page_active)`) and it follows each rebuild.
-    pub fn web_interactive(mut self, on: bool) -> Self {
-        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
-            options.no_input = !on;
-        }
-        self
-    }
-
-    /// Set every web view option at once (see `WebOptions` for the locked-down defaults).
-    pub fn web_options(mut self, o: gui_core::WebOptions) -> Self {
-        if let Some(NativeContent::Web { options, .. }) = &mut self.native {
-            *options = o;
-        }
-        self
-    }
-
     /// Attach an overlay (see `Overlay`). Anchored placements use this element's box.
     pub fn overlay(mut self, o: Overlay<M>) -> Self {
         self.overlays.push(o);
@@ -796,17 +732,25 @@ impl<M> Element<M> {
         self
     }
 
-    /// A name for `set_focus(name)`, which moves keyboard focus here from `update`.
-    pub fn focus_name(mut self, name: impl Into<String>) -> Self {
-        self.focus_name = Some(name.into());
+    /// Make the element (and everything inside it) invisible to the pointer: hover, clicks,
+    /// drags, the wheel and tooltips go to whatever is underneath, as if it were not there.
+    /// For decoration laid over content (a glow, a gradient fade, a badge, a drag shield).
+    ///
+    /// Unlike `.disabled(true)` it changes no style and does not stop Tab focus; unlike
+    /// `.visibility(..)` it is still drawn. A native web view inside is a separate window
+    /// and is not affected.
+    pub fn click_through(mut self, on: bool) -> Self {
+        self.click_through = on;
         self
     }
 
     /// Give the element a name that keyboard shortcuts can address: `Action::focus("search")`,
-    /// `Action::press("save")`, `Action::nav("grid", Nav::Down)` (see `App::keys`). Same as
-    /// `focus_name`; names should be unique in the view.
-    pub fn name(self, name: impl Into<String>) -> Self {
-        self.focus_name(name)
+    /// `Action::press("save")`, `Action::nav("grid", Nav::Down)` (see `App::keys`), and
+    /// `set_focus(name)`, which moves keyboard focus here from `update`. Names should be unique in
+    /// the view.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.focus_name = Some(name.into());
+        self
     }
 
     /// Style another element by its `name`, driven by this element's state: while `on` holds
@@ -1001,6 +945,20 @@ impl<M> Element<M> {
         self
     }
 
+    /// Hover state in one handler: `f(true)` when the pointer enters this element (or a
+    /// descendant), `f(false)` when it leaves, replacing a pair of `on_mouse_enter` /
+    /// `on_mouse_leave`: `.on_hover(move |on| Msg::Hover(i, on))`. It sets both of those handlers.
+    pub fn on_hover<F>(mut self, f: F) -> Self
+    where
+        F: Fn(bool) -> M + 'static,
+    {
+        let f = Rc::new(f);
+        let g = f.clone();
+        self.handlers.mouse_enter = Some(Rc::new(move || Some(f(true))));
+        self.handlers.mouse_leave = Some(Rc::new(move || Some(g(false))));
+        self
+    }
+
     /// The pointer moved while over this element or a descendant (no button needed; use
     /// `on_pointer_drag` for a press-drag). `e.local` is relative to this element. Fires for
     /// the deepest hovered element that has the handler and returns `Some`; `None` lets it
@@ -1019,23 +977,12 @@ impl<M> Element<M> {
         self.on_click_with(move || msg.clone())
     }
 
-    /// Emit whatever `f` returns when clicked. No `Clone` needed on the message.
-    pub fn on_click_with(mut self, f: impl Fn() -> M + 'static) -> Self {
-        self.handlers.click = Some(Rc::new(move || Some(f())));
-        self
-    }
-
-    /// Like `on_click_with`, told which modifier keys were held at the click:
-    /// `.on_click_mods(|m| if m.ctrl { Msg::OpenInNewTab } else { Msg::Open })`. Anywhere else,
-    /// `gui::modifiers()` answers the same question.
-    pub fn on_click_mods(self, f: impl Fn(gui_core::Modifiers) -> M + 'static) -> Self {
-        self.on_click_with(move || f(gui_core::modifiers()))
-    }
-
-    /// Like `on_click_with`, for a click that may have nothing to say (`None`): run a side
-    /// effect, or decide at click time.
-    pub fn on_click_opt(mut self, f: impl Fn() -> Option<M> + 'static) -> Self {
-        self.handlers.click = Some(Rc::new(f));
+    /// Emit whatever `f` returns when clicked. `f` may return the message itself (no `Clone`
+    /// needed) or an `Option` of it, where `None` sends nothing: run a side effect, or decide at
+    /// click time. The modifier keys held at the click are `gui::modifiers()`:
+    /// `.on_click_with(|| if gui::modifiers().ctrl { Msg::OpenInNewTab } else { Msg::Open })`.
+    pub fn on_click_with<R: Into<Option<M>>>(mut self, f: impl Fn() -> R + 'static) -> Self {
+        self.handlers.click = Some(Rc::new(move || f().into()));
         self
     }
 

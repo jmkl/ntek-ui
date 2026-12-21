@@ -15,7 +15,7 @@ mod widget;
 
 pub use element::{
     Element, Overlay, Placement, Trigger, component, div, icon, image, text, virtual_grid,
-    virtual_list, virtual_list_heights,
+    virtual_list, virtual_list_with,
 };
 pub use keys::{Action, Keymap, Nav};
 pub use toast::{
@@ -57,7 +57,7 @@ pub enum Breakpoint {
 }
 
 impl ViewCx {
-    /// Whether the element named `name` (`.name(..)` / `.focus_name(..)`) has keyboard focus
+    /// Whether the element named `name` (`.name(..)` / `.name(..)`) has keyboard focus
     /// now. The view is rebuilt when focus moves, so it can style itself by this:
     /// `if cx.has_focus("search") { .. }`.
     pub fn has_focus(&self, name: &str) -> bool {
@@ -91,13 +91,21 @@ pub trait App {
     fn view(&self, cx: &ViewCx) -> Element<Self::Msg>;
 
     /// Keyboard shortcuts, asked on every key press, before the focused element's own
-    /// `on_key_down` (plain keys stay out of text fields unless bound with `bind_typing`).
+    /// `on_key_down` (plain keys stay out of text fields unless bound with `.typing()`).
     fn keys(&self) -> Keymap<Self::Msg> {
         Keymap::new()
     }
 
     /// The user clicked the tray icon or chose one of its menu items (see `gui_core::tray`).
     fn tray_event(&self, _event: gui_core::TrayEvent) -> Option<Self::Msg> {
+        None
+    }
+
+    /// The window became the active one (`true`) or lost that to another window or app
+    /// (`false`). Focus moving into a web view inside the window does not count as a loss.
+    /// The first event arrives when the window is first activated; ask
+    /// `gui::window().is_focused()` for the state before that.
+    fn window_focus(&self, _focused: bool) -> Option<Self::Msg> {
         None
     }
 

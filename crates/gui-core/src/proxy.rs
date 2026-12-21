@@ -22,11 +22,17 @@ use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
+type Queue = VecDeque<Box<dyn Any + Send>>;
 
+/// Everything waiting for one message type.
 #[derive(Default)]
 struct Mailbox {
-    queue: VecDeque<Box<dyn Any + Send>>,
-    wake: Option<Waker>,
+    /// sent with [`proxy`]: for whichever window of this type takes it first
+    shared: Queue,
+    /// sent with [`proxy_to`]: for that window only
+    named: HashMap<&'static str, Queue>,
+    /// one waker per window of this type (`None`: a window without a name)
+    wake: HashMap<Option<String>, Waker>,
 }
 
 static MAILBOXES: OnceLock<Mutex<HashMap<TypeId, Mailbox>>> = OnceLock::new();
@@ -42,10 +48,12 @@ fn mailbox(map: &mut HashMap<TypeId, Mailbox>, ty: TypeId) -> &mut Mailbox {
     map.entry(ty).or_default()
 }
 
-/// A handle that sends messages of type `M` to the app's `update`, from any thread. Cheap to
-/// clone. `M` must be the app's `Msg` type: delivery is by type, so a proxy for `M` only ever
-/// reaches the app whose `Msg` is `M`.
+/// A handle that sends messages of type `M` to an app's `update`, from any thread. Cheap to
+/// clone and `Copy`. `M` must be the app's `Msg` type: delivery is by type, so a proxy for `M`
+/// only ever reaches apps whose `Msg` is `M`.
 pub struct Proxy<M> {
+    /// `Some(name)`: only the window opened with that `WindowOptions::name`
+    to: Option<&'static str>,
     _m: PhantomData<fn(M)>,
 }
 
@@ -58,21 +66,39 @@ impl<M> Copy for Proxy<M> {}
 
 /// A proxy for the app's message type `M`. Make it before `run` or inside the app, hand
 /// clones to your threads. It is only a handle: mailboxes are keyed by message type, so
-/// every `proxy::<M>()`, made on any thread (or cloned or copied), delivers to the same app.
+/// every `proxy::<M>()`, made on any thread (or cloned or copied), delivers to the app of that
+/// type. With **several windows that share one `Msg` type**, the first of them to run takes
+/// the message; use [`proxy_to`] to pick the window.
 pub fn proxy<M: Send + 'static>() -> Proxy<M> {
-    Proxy { _m: PhantomData }
+    Proxy { to: None, _m: PhantomData }
+}
+
+/// A proxy that reaches only the window called `window` (its `WindowOptions::name`, or its title
+/// when it has none), even when other windows use the same `Msg` type. Messages for a window that
+/// is not open yet wait for it. To reach a window with a different `Msg` type, use
+/// `proxy::<ThatType>()`.
+pub fn proxy_to<M: Send + 'static>(window: &'static str) -> Proxy<M> {
+    Proxy { to: Some(window), _m: PhantomData }
 }
 
 impl<M: Send + 'static> Proxy<M> {
     /// Queue `msg` for `update` and wake the UI thread. Never blocks on the UI.
     pub fn send(&self, msg: M) {
-        let wake = {
+        let wakers: Vec<Waker> = {
             let mut map = lock();
             let box_ = mailbox(&mut map, TypeId::of::<M>());
-            box_.queue.push_back(Box::new(msg));
-            box_.wake.clone()
+            match self.to {
+                None => {
+                    box_.shared.push_back(Box::new(msg));
+                    box_.wake.values().cloned().collect()
+                }
+                Some(name) => {
+                    box_.named.entry(name).or_default().push_back(Box::new(msg));
+                    box_.wake.get(&Some(name.to_string())).cloned().into_iter().collect()
+                }
+            }
         };
-        if let Some(w) = wake {
+        for w in wakers {
             w();
         }
     }
@@ -87,32 +113,37 @@ impl<M: Send + 'static> Proxy<M> {
     }
 }
 
-/// Backend side: register the waker for messages of type `M` (the app's own `Msg`).
-/// Wakes once right away if messages are already waiting.
+/// Backend side: register the waker of the window of this thread (see `fx::set_window_name`)
+/// for messages of type `M`. Wakes once right away if messages are already waiting for it.
 pub fn set_waker<M: 'static>(wake: impl Fn() + Send + Sync + 'static) {
     let wake: Waker = Arc::new(wake);
+    let me = crate::fx::current();
     let pending = {
         let mut map = lock();
         let box_ = mailbox(&mut map, TypeId::of::<M>());
-        box_.wake = Some(wake.clone());
-        !box_.queue.is_empty()
+        let named = me.as_deref().is_some_and(|n| box_.named.get(n).is_some_and(|q| !q.is_empty()));
+        box_.wake.insert(me, wake.clone());
+        !box_.shared.is_empty() || named
     };
     if pending {
         wake();
     }
 }
 
-/// Backend side: everything sent to `M` so far, oldest first.
+/// Backend side: everything waiting for the window of this thread, oldest first: what was sent
+/// to it by name, then what was sent to the type.
 pub fn take<M: 'static>() -> Vec<M> {
+    let me = crate::fx::current();
     let mut map = lock();
-    match map.get_mut(&TypeId::of::<M>()) {
-        Some(box_) => box_
-            .queue
-            .drain(..)
-            .filter_map(|b| b.downcast::<M>().ok().map(|m| *m))
-            .collect(),
-        None => Vec::new(),
+    let Some(box_) = map.get_mut(&TypeId::of::<M>()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Box<dyn Any + Send>> = Vec::new();
+    if let Some(q) = me.as_deref().and_then(|n| box_.named.get_mut(n)) {
+        out.extend(q.drain(..));
     }
+    out.extend(box_.shared.drain(..));
+    out.into_iter().filter_map(|b| b.downcast::<M>().ok().map(|m| *m)).collect()
 }
 
 #[cfg(test)]
@@ -162,5 +193,44 @@ mod tests {
         assert_eq!(take::<A>(), vec![A::X(1), A::X(3)]);
         assert_eq!(take::<B>(), vec![B::Y(2)]);
         assert!(take::<A>().is_empty());
+    }
+
+    #[test]
+    fn a_named_proxy_reaches_only_its_window_even_with_a_shared_type() {
+        #[derive(Debug, PartialEq)]
+        enum C {
+            Z(u32),
+        }
+        let hits = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        // two windows (two threads) with the same Msg type
+        let mut handles = Vec::new();
+        for name in ["win-a", "win-b"] {
+            let hits = hits.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            handles.push((
+                std::thread::spawn(move || {
+                    crate::fx::set_window_name(name);
+                    let h2 = hits.clone();
+                    set_waker::<C>(move || h2.lock().unwrap().push(name));
+                    tx.send(()).unwrap();
+                    done_rx.recv().unwrap();
+                    take::<C>()
+                }),
+                rx,
+                done_tx,
+            ));
+        }
+        for (_, rx, _) in &handles {
+            rx.recv().unwrap();
+        }
+        proxy_to::<C>("win-b").send(C::Z(7));
+        assert_eq!(*hits.lock().unwrap(), vec!["win-b"]);
+        let mut got = Vec::new();
+        for (h, _, done) in handles {
+            done.send(()).unwrap();
+            got.push(h.join().unwrap());
+        }
+        assert_eq!(got, vec![vec![], vec![C::Z(7)]]);
     }
 }

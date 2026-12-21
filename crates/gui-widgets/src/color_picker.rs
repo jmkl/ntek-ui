@@ -25,6 +25,7 @@ use gui_ui::{Element, Widget, WidgetCx, div, text};
 use crate::built::{Built, WidgetExt};
 use crate::text_field::{TextField, text_input};
 use crate::theme as t;
+use gui_style::{full, px};
 
 #[derive(Default, Clone)]
 struct State {
@@ -228,8 +229,8 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
             .absolute()
             .left((sat * w - ring / 2.0) / SCALE)
             .top(((1.0 - val) * sq_h - ring / 2.0) / SCALE)
-            .w_px(ring)
-            .h_px(ring)
+            .w(px(ring))
+            .h(px(ring))
             .rounded_full()
             .border(2.0)
             .border_color(Color::WHITE)
@@ -251,7 +252,7 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
                     .rounded(3.0)
                     .gradient_y(Color::BLACK.with_alpha(0.0), Color::BLACK),
             );
-        let mut square = div().w_px(w).h_px(sq_h).child(clipped).child(marker);
+        let mut square = div().w(px(w)).h(px(sq_h)).child(clipped).child(marker);
         if !disabled {
             let sq = {
                 let put = put.clone();
@@ -272,7 +273,7 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
 
         // ---- hue strip
         let stops: Vec<Color> = (0..=6).map(|i| hsv_to_rgb(i as f32 * 60.0, 1.0, 1.0)).collect();
-        let mut bar = div().w_px(w).h_px(12.0).rounded_full().overflow_hidden().flex_row();
+        let mut bar = div().w(px(w)).h(px(12.0)).rounded_full().overflow_hidden().flex_row();
         for i in 0..6 {
             // children are not clipped to the rounded bar: round the two ends themselves
             let r = match i {
@@ -283,19 +284,19 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
             bar = bar.child(
                 div()
                     .flex_1()
-                    .h_full()
+                    .h(full())
                     .rounded(r)
                     .gradient_x(stops[i], stops[i + 1]),
             );
         }
         let knob = 16.0;
-        let strip = div().w_px(w).h_px(knob).items_center().child(bar).child(
+        let strip = div().w(px(w)).h(px(knob)).items_center().child(bar).child(
             div()
                 .absolute()
                 .left((hue / 360.0 * (w - knob)) / SCALE)
                 .top(0.0)
-                .w_px(knob)
-                .h_px(knob)
+                .w(px(knob))
+                .h(px(knob))
                 .rounded_full()
                 .bg(hsv_to_rgb(hue, 1.0, 1.0))
                 .border(2.0)
@@ -325,8 +326,8 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
         // ---- palette + recent swatches
         let swatch = |c: Color, size: f32, picked: bool| {
             div()
-                .w_px(size)
-                .h_px(size)
+                .w(px(size))
+                .h(px(size))
                 .rounded(1.5)
                 .bg(c)
                 .border(if picked { 2.0 } else { 1.0 })
@@ -345,7 +346,7 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
             any = true;
         }
         if !palette.is_empty() && !st.recent.is_empty() {
-            row = row.child(div().w_px(1.0).h_px(18.0).bg(t::border()));
+            row = row.child(div().w(px(1.0)).h(px(18.0)).bg(t::border()));
         }
         for (i, c) in st.recent.iter().enumerate() {
             let put = put.clone();
@@ -375,7 +376,7 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
                 on_change(list)
             })
             .placeholder("#RRGGBB")
-            .w_px(w)
+            .w(px(w))
             .disabled(disabled)
         };
 
@@ -392,8 +393,8 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
                 .gap(1.0)
                 .child(
                     div()
-                        .w_px(48.0)
-                        .h_px(48.0)
+                        .w(px(48.0))
+                        .h(px(48.0))
                         .rounded(2.5)
                         .bg(*c)
                         .border(if picked { 2.0 } else { 1.0 })
@@ -418,7 +419,7 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
             .flex_col()
             .gap(3.0)
             .p(3.0)
-            .w_px(w + 24.0)
+            .w(px(w + 24.0))
             .rounded(t::radius_box().min(5.0))
             .bg(t::surface())
             .child(square)

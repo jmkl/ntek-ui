@@ -379,7 +379,7 @@ impl App for Studio {
             .tone(w::Tone::Neutral)
             .variant(w::Variant::Soft);
         div()
-            .size_full()
+            .size(full())
             .flex_col()
             .gradient(c0, c1, 135.0)
             .child(w::titlebar("WGSL Studio", cx.maximized).extra(self.chip()).extra(theme_btn))
@@ -389,12 +389,12 @@ impl App for Studio {
                     .gap(3.0)
                     .px(4.0)
                     .pb(4.0)
-                    .flex_grow(1.0)
+                    .grow(1.0)
                     .child(
                         div()
                             .flex_row()
                             .gap(3.0)
-                            .h_px(top_h)
+                            .h(px(top_h))
                             .child(self.left())
                             .child(self.preview()),
                     )
@@ -409,7 +409,7 @@ const CUBE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 const DOC_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>"#;
 
 fn small_icon(svg: &'static str, color: Color) -> Element<Msg> {
-    icon(gui::core::icon_svg(svg)).icon_color(color).w_px(16.0).h_px(16.0)
+    icon(gui::core::icon_svg(svg)).tint(color).w(px(16.0)).h(px(16.0))
 }
 
 /// The first `line:column` position in a compiler message (`wgsl:12:5`, `┌─ shader:12:5`).
@@ -449,7 +449,7 @@ impl Studio {
             .py(1.0)
             .rounded_full()
             .bg(color.with_alpha(0.15))
-            .child(div().w_px(8.0).h_px(8.0).rounded_full().bg(color))
+            .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(color))
             .child(text(txt).text_size(12.0).text_color(color))
             .into()
     }
@@ -473,11 +473,11 @@ impl Studio {
                 .flex_row()
                 .items_center()
                 .gap(2.0)
-                .child(text(label).text_size(13.0).w_px(110.0).nowrap())
-                .child(div().flex_grow(1.0).basis(0.0).child(slider))
+                .child(text(label).text_size(13.0).w(px(110.0)).nowrap())
+                .child(div().grow(1.0).basis(0.0).child(slider))
                 .child(
                     div()
-                        .w_px(64.0)
+                        .w(px(64.0))
                         .py(1.0)
                         .items_center()
                         .rounded(2.0)
@@ -541,7 +541,7 @@ impl Studio {
                     .gap(2.0)
                     .items_center()
                     .child(
-                        div().flex_grow(1.0).basis(0.0).child(
+                        div().grow(1.0).basis(0.0).child(
                             w::text_input(&self.path, Msg::Path)
                                 .placeholder("folder with .wgsl files")
                                 .on_submit(Msg::Load),
@@ -559,15 +559,15 @@ impl Studio {
             ))
             .child(field_label("Runs"))
             .child(w::tabs(["Always", "On click"], (self.trigger == Trigger::Click) as usize, Msg::Trigger))
-            .child(div().h_px(4.0))
+            .child(div().h(px(4.0)))
             .child(vars)
-            .child(div().h_px(4.0))
+            .child(div().h(px(4.0)))
             .child(live)
             .child(div().flex_row().gap(2.0).child(apply).child(play));
         if let Some(e) = self.problem() {
             col = col.child(text(e).font_family("Consolas").text_size(11.0).text_color(Color::hex(0xf87171)));
         }
-        w::panel().w_px(LEFT).overflow_y_scroll().child(col).into()
+        w::panel().w(px(LEFT)).overflow_y_scroll().child(col).into()
     }
 
     /// An error to show in full: a read error, or the compiler's message.
@@ -603,9 +603,9 @@ impl Studio {
     fn input(&self, i: usize, hint: &str) -> Element<Msg> {
         self.wrap(
             Target::TextInput,
-            w::text_input(&self.inputs[i], move |f| Msg::Input(i, f)).placeholder(hint.to_string()).w_full(),
+            w::text_input(&self.inputs[i], move |f| Msg::Input(i, f)).placeholder(hint.to_string()).w(full()),
         )
-        .flex_grow(1.0)
+        .grow(1.0)
         .basis(0.0)
     }
 
@@ -627,7 +627,7 @@ impl Studio {
                 .flex_col()
                 .gap(2.0)
                 .p(4.0)
-                .flex_grow(1.0)
+                .grow(1.0)
                 .basis(0.0)
                 .min_w(0.0)
                 .rounded(3.0)
@@ -649,7 +649,7 @@ impl Studio {
             .min_w(0.0)
             .gap(2.0)
             .child(
-                div().w_full().min_w(0.0).child(
+                div().w(full()).min_w(0.0).child(
                     text("lorem ipsum dolor sit amet consectetur adipiscing elit repellendus proident voluptas et facilis commodo officia dolore qui et occaecat in quas ut ut voluptate similique cillum quos voluptate pariatur lorem")
                         .text_size(13.0),
                 ),
@@ -661,7 +661,7 @@ impl Studio {
             .justify_center()
             .gap(2.0)
             .p(6.0)
-            .flex_grow(1.0)
+            .grow(1.0)
             .basis(0.0)
             .rounded(4.0)
             .overflow_hidden()
@@ -680,14 +680,14 @@ impl Studio {
             .child(
                 div()
                     .flex_row()
-                    .child(self.wrap(Target::Card, sub(form.into(), true)).flex_grow(1.0).basis(0.0))
-                    .child(self.wrap(Target::Card, sub(lorem.into(), false)).flex_grow(1.0).basis(0.0)),
+                    .child(self.wrap(Target::Card, sub(form.into(), true)).grow(1.0).basis(0.0))
+                    .child(self.wrap(Target::Card, sub(lorem.into(), false)).grow(1.0).basis(0.0)),
             )
             .child(
                 div()
                     .flex_row()
-                    .child(self.wrap(Target::Button, div().w_full().child(w::slider(self.demo[0], |v, _| Msg::Demo(0, v)))).flex_grow(1.0).basis(0.0))
-                    .child(self.wrap(Target::Button, div().w_full().child(w::slider(self.demo[1], |v, _| Msg::Demo(1, v)))).flex_grow(1.0).basis(0.0)),
+                    .child(self.wrap(Target::Button, div().w(full()).child(w::slider(self.demo[0], |v, _| Msg::Demo(0, v)))).grow(1.0).basis(0.0))
+                    .child(self.wrap(Target::Button, div().w(full()).child(w::slider(self.demo[1], |v, _| Msg::Demo(1, v)))).grow(1.0).basis(0.0)),
             );
         let canvas = if self.target == Target::Canvas && self.running() {
             match self.trigger {
@@ -699,7 +699,7 @@ impl Studio {
         };
 
         w::panel()
-            .flex_grow(1.0)
+            .grow(1.0)
             .basis(0.0)
             .min_w(0.0)
             .gap(2.0)
@@ -710,7 +710,7 @@ impl Studio {
                     .gap(2.0)
                     .child(small_icon(CUBE_SVG, t::muted()))
                     .child(w::subheading("Preview"))
-                    .child(div().grow())
+                    .child(div().grow(1.0))
                     .child(w::muted(self.hint())),
             )
             .child(canvas)
@@ -728,12 +728,12 @@ impl Studio {
                 || r.ty.to_lowercase().contains(&q)
         };
         let cols = [api::COLUMNS, api::WGSL, api::EXAMPLES][self.ref_tab.min(2)];
-        let mut body = div().flex_row().gap(4.0).flex_grow(1.0).basis(0.0).overflow_y_scroll();
+        let mut body = div().flex_row().gap(4.0).grow(1.0).basis(0.0).overflow_y_scroll();
         for (n, sections) in cols.iter().enumerate() {
             if n > 0 {
-                body = body.child(div().w_px(1.0).bg(Color::WHITE.with_alpha(0.12)));
+                body = body.child(div().w(px(1.0)).bg(Color::WHITE.with_alpha(0.12)));
             }
-            let mut col = div().flex_col().gap(3.0).flex_grow(1.0).basis(0.0).min_w(0.0);
+            let mut col = div().flex_col().gap(3.0).grow(1.0).basis(0.0).min_w(0.0);
             for s in sections.iter() {
                 let rows: Vec<&api::Row> = s.rows.iter().filter(|r| hit(r)).collect();
                 if rows.is_empty() {
@@ -752,7 +752,7 @@ impl Studio {
                                 .child(
                                     div()
                                         .flex_col()
-                                        .flex_grow(1.0)
+                                        .grow(1.0)
                                         .basis(0.0)
                                         .min_w(0.0)
                                         .child(
@@ -770,15 +770,15 @@ impl Studio {
             body = body.child(col);
         }
         w::panel()
-            .h_px(height)
+            .h(px(height))
             .gap(2.0)
             .child(
                 div()
                     .flex_row()
                     .items_center()
                     .child(w::tabs(["API Documentation", "WGSL Reference", "Examples"], self.ref_tab, Msg::RefTab))
-                    .child(div().grow())
-                    .child(div().w_px(260.0).child(w::search_field(&self.search, Msg::Search).placeholder("Search..."))),
+                    .child(div().grow(1.0))
+                    .child(div().w(px(260.0)).child(w::search_field(&self.search, Msg::Search).placeholder("Search..."))),
             )
             .child(body)
             .into()

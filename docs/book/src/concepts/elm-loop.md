@@ -5,7 +5,7 @@ trait App {
     type Msg;
     fn update(&mut self, msg: Self::Msg);
     fn view(&self, cx: &ViewCx) -> Element<Self::Msg>;
-    // optional: keys(), tray_event(..), web_event(..), ...
+    // optional: keys(), tray_event(..), web_event(..), window_focus(..)
 }
 ```
 

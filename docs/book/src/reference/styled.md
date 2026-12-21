@@ -102,54 +102,6 @@ fn flex_1(self) -> Self
 
 CSS `flex: 1`: share the free space, and may shrink below content size. Unlike CSS it also sets `min_w` / `min_h` to 0 (unless you set them), so a `flex_1()` column holding a long list fits its parent and a scroll box inside it scrolls, with no `min_h(0.0)` to remember.
 
-### `grow`
-
-```rust
-fn grow(self) -> Self
-```
-
-Take free space in proportion 1 (`flex_grow(1.0)`), without changing shrink or basis.
-
-### `flex_grow`
-
-```rust
-fn flex_grow(self, f: f32) -> Self
-```
-
-Proportional grow, e.g. `.flex_grow(2.0)`.
-
-### `shrink`
-
-```rust
-fn shrink(self) -> Self
-```
-
-Allow shrinking below the natural size when the line is too short.
-
-### `no_shrink`
-
-```rust
-fn no_shrink(self) -> Self
-```
-
-Never shrink below the natural size, even when the line is too short (the default for most elements; use it to protect something from a sibling's `flex_1()`).
-
-### `w_auto`
-
-```rust
-fn w_auto(self) -> Self
-```
-
-Width follows the content / layout (undo a fixed width, e.g. the intrinsic size of an `image`).
-
-### `h_auto`
-
-```rust
-fn h_auto(self) -> Self
-```
-
-Height follows the content / layout (undo a fixed height, e.g. the intrinsic size of an `image`).
-
 ### `aspect_ratio`
 
 ```rust
@@ -161,10 +113,26 @@ Keep `width / height = ratio` (`16.0 / 9.0`). Give one side a size (`w_frac(0.8)
 ### `basis`
 
 ```rust
-fn basis(self, n: f32) -> Self
+fn basis(self, n: impl Into<Dim>) -> Self
 ```
 
-Initial main size (scale units). With `grow` + `flex_wrap` on the parent this gives an auto-fitting grid: items wrap when `basis` no longer fits, then stretch to fill.
+Initial main size, same units as `w`. With `grow` + `flex_wrap` on the parent this gives an auto-fitting grid: items wrap when `basis` no longer fits, then stretch to fill.
+
+### `grow`
+
+```rust
+fn grow(self, f: f32) -> Self
+```
+
+Share of the free space this element takes: `.grow(1.0)`, `.grow(2.0)` for twice as much. Unlike `flex_1()` it leaves shrink and basis alone.
+
+### `shrink`
+
+```rust
+fn shrink(self, on: bool) -> Self
+```
+
+`shrink(true)`: may shrink below the natural size when the line is too short. `shrink(false)`: never does (the default for most elements; use it to protect something from a sibling's `flex_1()`).
 
 ### `flex_wrap`
 
@@ -177,50 +145,34 @@ Let children wrap onto further lines when they don't fit.
 ### `min_w`
 
 ```rust
-fn min_w(self, n: f32) -> Self
+fn min_w(self, n: impl Into<Dim>) -> Self
 ```
 
-Minimum width, scale units.
+Minimum width, same units as `w`.
 
 ### `min_h`
 
 ```rust
-fn min_h(self, n: f32) -> Self
+fn min_h(self, n: impl Into<Dim>) -> Self
 ```
 
-Minimum height, scale units.
+Minimum height, same units as `w`.
 
 ### `max_w`
 
 ```rust
-fn max_w(self, n: f32) -> Self
+fn max_w(self, n: impl Into<Dim>) -> Self
 ```
 
-Maximum width, scale units.
+Maximum width, same units as `w`.
 
 ### `max_h`
 
 ```rust
-fn max_h(self, n: f32) -> Self
+fn max_h(self, n: impl Into<Dim>) -> Self
 ```
 
-Maximum height, scale units.
-
-### `w_frac`
-
-```rust
-fn w_frac(self, f: f32) -> Self
-```
-
-Fraction of the parent's width, `0.5` = half.
-
-### `h_frac`
-
-```rust
-fn h_frac(self, f: f32) -> Self
-```
-
-Fraction of the parent's height, `0.5` = half.
+Maximum height, same units as `w`.
 
 ## Positioning
 
@@ -423,66 +375,26 @@ Space between children, scale units.
 ### `w`
 
 ```rust
-fn w(self, n: f32) -> Self
+fn w(self, n: impl Into<Dim>) -> Self
 ```
 
-Width, scale units (`.w(4.0)` = 16px).
+Width: a bare number is in scale units (`.w(4.0)` = 16 px); `px(..)`, `frac(..)`, `full()`, `auto()` say otherwise.  ``` use gui_style::{px, full, Styled, StyleRefinement}; let _ = StyleRefinement::default().w(4.0).h(px(30.0)); let _ = StyleRefinement::default().w(full()); ```
 
 ### `h`
 
 ```rust
-fn h(self, n: f32) -> Self
+fn h(self, n: impl Into<Dim>) -> Self
 ```
 
-Height, scale units (`.h(4.0)` = 16px).
+Height, same units as `w`.
 
 ### `size`
 
 ```rust
-fn size(self, n: f32) -> Self
+fn size(self, n: impl Into<Dim>) -> Self
 ```
 
-Width and height, both `n` scale units.
-
-### `w_px`
-
-```rust
-fn w_px(self, px: f32) -> Self
-```
-
-Width in raw px.
-
-### `h_px`
-
-```rust
-fn h_px(self, px: f32) -> Self
-```
-
-Height in raw px.
-
-### `w_full`
-
-```rust
-fn w_full(self) -> Self
-```
-
-Width 100% of the parent.
-
-### `h_full`
-
-```rust
-fn h_full(self) -> Self
-```
-
-Height 100% of the parent.
-
-### `size_full`
-
-```rust
-fn size_full(self) -> Self
-```
-
-Width and height 100% of the parent.
+Width and height, both `n` (same units as `w`): `.size(4.0)`, `.size(full())`.
 
 ## Padding
 
@@ -905,6 +817,14 @@ fn scale(self, k: f32) -> Self
 ```
 
 Scale the element about its center: `.active(|s| s.scale(0.96))` is a press effect (give it `.transition(..)` to ease it).
+
+### `scale_origin`
+
+```rust
+fn scale_origin(self, x: f32, y: f32) -> Self
+```
+
+Which point `scale` holds still, as fractions of the element's box (default the center, `(0.5, 0.5)`). A panel pinned to the bottom-right shrinks toward its corner, and stays pinned, with `.scale(0.6).scale_origin(1.0, 1.0)`. Not animated: set it once.
 
 ### `rotate`
 

@@ -4,8 +4,8 @@
 //! fn keys(&self) -> Keymap<Msg> {
 //!     Keymap::new()
 //!         .bind("/", Action::focus("search"))              // jump to the search box
-//!         .bind_typing("down", Action::focus("grid"))      // also while typing in a field
-//!         .bind_repeat("alt+right", Action::msg(Msg::NextPage))
+//!         .bind("down", Action::focus("grid")).typing()      // also while typing in a field
+//!         .bind("alt+right", Action::msg(Msg::NextPage)).repeat()
 //!         .bind("enter", Action::nav("grid", Nav::Activate))
 //! }
 //! ```
@@ -132,7 +132,7 @@ impl<M> Keymap<M> {
         Self::default()
     }
 
-    fn push(mut self, spec: &str, action: Action<M>, typing: bool, repeat: bool) -> Self {
+    fn push(mut self, spec: &str, action: Action<M>) -> Self {
         let Some(hotkey) = Hotkey::parse(spec) else {
             warn_bad_hotkey(spec);
             return self;
@@ -140,8 +140,8 @@ impl<M> Keymap<M> {
         self.binds.push(Bind {
             hotkey,
             action,
-            typing,
-            repeat,
+            typing: false,
+            repeat: false,
             global: false,
         });
         self
@@ -153,22 +153,26 @@ impl<M> Keymap<M> {
     /// A `spec` that isn't a valid key combination (see `gui_core::Hotkey`) is skipped, with
     /// one warning on stderr, instead of panicking.
     pub fn bind(self, spec: &str, action: Action<M>) -> Self {
-        self.push(spec, action, false, false)
+        self.push(spec, action)
     }
 
-    /// Like `bind`, but also fires while a text field has focus (`"down"`, `"esc"`, `"enter"`).
-    pub fn bind_typing(self, spec: &str, action: Action<M>) -> Self {
-        self.push(spec, action, true, false)
+    /// Make the bind added last also fire while a text field has focus, even for a plain key
+    /// (`"down"`, `"esc"`): `.bind("esc", Action::Blur).typing()`. A text field still gets the keys it
+    /// uses itself first (cursor keys, editing, Enter), so `typing()` is for keys it leaves alone.
+    pub fn typing(mut self) -> Self {
+        if let Some(b) = self.binds.last_mut() {
+            b.typing = true;
+        }
+        self
     }
 
-    /// Like `bind`, and repeats while the key is held (paging, moving a cursor).
-    pub fn bind_repeat(self, spec: &str, action: Action<M>) -> Self {
-        self.push(spec, action, false, true)
-    }
-
-    /// `bind_typing` + `bind_repeat`.
-    pub fn bind_typing_repeat(self, spec: &str, action: Action<M>) -> Self {
-        self.push(spec, action, true, true)
+    /// Make the bind added last repeat while the key is held (paging, moving a cursor):
+    /// `.bind("pagedown", Action::nav("list", Nav::PageDown)).repeat()`.
+    pub fn repeat(mut self) -> Self {
+        if let Some(b) = self.binds.last_mut() {
+            b.repeat = true;
+        }
+        self
     }
 
     /// Make the bind added last fire even while a modal overlay (a dialog) is open. Without it

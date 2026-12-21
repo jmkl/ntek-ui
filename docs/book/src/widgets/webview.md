@@ -8,7 +8,7 @@ webview("https://example.com")
     .web_init_script("window.APP = 1")     // runs in every page, before the page's own scripts
     .web_allow_origin("https://example.com")   // only this origin gets window.ipc
     .web_dev_tools(true)
-    .w_full().flex_1()
+    .w(full()).flex_1()
 ```
 
 It is a native child window: it draws above everything we render (a dropdown that overlaps it is
@@ -24,8 +24,6 @@ and has square corners.
 | `.web_allow_origin(origin)` | origins whose pages get `window.ipc` (default: the top-level page only, never iframes) |
 | `.web_allow_navigation(origin)` | cancel navigation to other origins (reported as `WebEvent::Blocked`) |
 | `.web_no_context_menu()` | hide the right-click menu |
-| `.web_interactive(bool)` | switch the page's input on or off **at run time**: `.web_interactive(self.page_active)` follows each rebuild (the other web options are fixed at creation). `.web_no_input()` is `.web_interactive(false)`; same rules as below |
-| `.web_no_input()` | the page takes **no input**: clicks, wheel and keys do nothing and it can never take the keyboard focus from your app. For pages that are only shown. Clicks are *not* passed to the elements behind it. Done twice (the page-side blocker is in place from the very first document when the view starts with no input, and is switched by script afterwards): the page's native windows are disabled (re-applied while it lays out), and the page itself gets capture-phase listeners that cancel mouse, wheel and key events and `pointer-events: none`, so it still works if WebView2 ignores the first. The first start prints `gui: web_interactive(false): no native window found ...` if it found none. Untested on Windows |
 | `.web_user_data_dir(path)` | keep this view's browser data (cache, cookies, logins) in `path` instead of WebView2's default folder for the app. Views with the same folder share cookies and storage; a separate folder isolates a view. Fixed when the view is created |
 | `.web_dev_tools(bool)` | default: on in debug builds only |
 | `.web_options(WebOptions)` | everything at once, including `user_agent`, `allow_permissions`, `allow_downloads`, `allow_new_windows` |

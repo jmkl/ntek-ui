@@ -79,6 +79,7 @@ struct Node<M> {
     handlers: Handlers<M>,
     focus_flag: bool,
     autofocus: bool,
+    click_through: bool,
     focus_name: Option<String>,
     remote: Vec<crate::element::Remote>,
     hotkeys: Vec<gui_core::Hotkey>,
@@ -600,6 +601,7 @@ fn build<M>(
         handlers,
         focus_flag,
         autofocus,
+        click_through,
         focus_name,
         remote,
         hotkeys,
@@ -700,6 +702,7 @@ fn build<M>(
         handlers,
         focus_flag,
         autofocus,
+        click_through,
         focus_name,
         remote,
         hotkeys,
@@ -742,7 +745,7 @@ thread_local! {
     static FOCUS_REQUEST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Move keyboard focus to the element named `name` (`.focus_name(name)`) once the next view is
+/// Move keyboard focus to the element named `name` (`.name(name)`) once the next view is
 /// built: call it from `update`. Does nothing if no focusable element has that name.
 pub fn set_focus(name: impl Into<String>) {
     FOCUS_REQUEST.with(|r| *r.borrow_mut() = Some(name.into()));
@@ -1255,7 +1258,7 @@ fn path_at<'a, M>(
     out: &mut Vec<&'a Node<M>>,
     scroll: &HashMap<NodeKey, ScrollState>,
 ) -> bool {
-    if !node.rect.contains(p) || node.is_hidden() {
+    if !node.rect.contains(p) || node.is_hidden() || node.click_through {
         return false;
     }
     out.push(node);
@@ -1559,7 +1562,7 @@ pub fn scroll_direction() -> f32 {
     SCROLL_DELTA.with(|c| c.get().1)
 }
 
-/// Where the element called `name` (`.name("..")` / `.focus_name("..")`) is in the window, as
+/// Where the element called `name` (`.name("..")` / `.name("..")`) is in the window, as
 /// of the last laid-out frame: logical px, scroll offsets applied, like JavaScript's
 /// `getBoundingClientRect()`. `None` while it isn't in the view (or before the first frame).
 /// It is the box's final layout place, not where a `layout_transition` currently draws it.
@@ -2279,7 +2282,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
             cx.animating |= e.live || e.duration_ms.is_some();
         }
     }
-    // an animated scale resizes everything this node drew, about its center
+    // an animated scale resizes everything this node drew, about its `scale_origin` (the center)
     let center = Point {
         x: rect.x + rect.w / 2.0,
         y: rect.y + rect.h / 2.0,
@@ -2288,7 +2291,12 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         if scale <= 0.001 {
             cx.out.truncate(captured_from);
         } else {
-            scale_cmds(&mut cx.out[captured_from..], center, scale);
+            let (ox, oy) = node.style.scale_origin.unwrap_or((0.5, 0.5));
+            let pivot = Point {
+                x: rect.x + rect.w * ox,
+                y: rect.y + rect.h * oy,
+            };
+            scale_cmds(&mut cx.out[captured_from..], pivot, scale);
         }
     }
     if let Some(exit) = &node.exit {
@@ -3324,6 +3332,10 @@ impl<A: App> Ui<A> {
                 self.mods_changed_mid_drag(k.mods)
             }
             Event::Char(c) => self.char_input(c),
+            Event::WindowActive(active) => {
+                let msg = self.app.window_focus(active);
+                self.dispatch(msg)
+            }
             Event::WindowFocus(focused) => {
                 if !focused {
                     self.bar_drag = None;
@@ -3689,7 +3701,7 @@ impl<A: App> Ui<A> {
         }
         self.swallow_char = false;
         // a text field in focus owns the keys it uses (cursor keys, editing, Enter): they reach
-        // it before any shortcut, even a `bind_typing` one. Dialog > field > the rest.
+        // it before any shortcut, even a `.typing()` one. Dialog > field > the rest.
         if self.typing() {
             let msg = self.focused.and_then(|fk| {
                 let (_, path) = self.find(fk)?;
@@ -3851,7 +3863,7 @@ impl<A: App> Ui<A> {
             if !b.hotkey.matches(ke) || (typing && b.hotkey.is_plain() && !b.typing) {
                 continue;
             }
-            // Enter belongs to the field (submit, or a new line): a `bind_typing("enter")` only
+            // Enter belongs to the field (submit, or a new line): a `typing()("enter")` only
             // fires outside a field; use ctrl+enter for a shortcut that works while typing
             if typing && ke.key == Key::Enter && !ke.mods.ctrl && !ke.mods.alt {
                 continue;
@@ -4856,11 +4868,12 @@ fn to_taffy(s: &StyleRefinement) -> taffy::Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gui_style::auto;
 
     #[test]
     fn aspect_ratio_and_no_shrink_reach_the_layout_engine() {
         use gui_style::Styled as _;
-        let s = div::<()>().aspect_ratio(16.0 / 9.0).no_shrink().h_auto();
+        let s = div::<()>().aspect_ratio(16.0 / 9.0).shrink(false).h(auto());
         let t = to_taffy(&s.style);
         assert_eq!(t.aspect_ratio, Some(16.0 / 9.0));
         assert_eq!(t.flex_shrink, 0.0);

@@ -126,7 +126,7 @@ impl App for Demo {
     fn view(&self, cx: &ViewCx) -> Element<Msg> {
         let busy = self.busy.is_some();
         div()
-            .size_full()
+            .size(full())
             .flex_col()
             .child(titlebar("ChatGPT image bridge", cx.maximized))
             .child(
@@ -139,7 +139,7 @@ impl App for Demo {
                             .web_name(bridge::VIEW)
                             .web_options(bridge::options())
                             .flex_1()
-                            .h_full(),
+                            .h(full()),
                     )
                     .child(
                         div()
@@ -148,7 +148,7 @@ impl App for Demo {
                             .gap(3.0)
                             .p(4.0)
                             .child(heading("Prompt"))
-                            .child(text_area(&self.prompt, Msg::Prompt).rows(4).w_full())
+                            .child(text_area(&self.prompt, Msg::Prompt).rows(4).w(full()))
                             .child(
                                 div()
                                     .flex_row()
@@ -163,7 +163,7 @@ impl App for Demo {
                                     ),
                             )
                             .child(muted(self.status.clone()))
-                            .children(self.result.clone().map(|img| image(img).w_full())),
+                            .children(self.result.clone().map(|img| image(img).w(full()))),
                     ),
             )
     }

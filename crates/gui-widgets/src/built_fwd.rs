@@ -23,15 +23,16 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
 
     /// Size the image by its own proportions: the height follows the width (a fixed `w(..)`,
     /// `w_frac(..)` or a stretch) so it never needs a hand-computed height:
-    /// `image(img).w_frac(0.8).keep_aspect()`.
+    /// `image(img).w(frac(0.8)).keep_aspect()`.
     pub fn keep_aspect(mut self) -> Self  {
         self.shell = self.shell.keep_aspect();
         self
     }
 
-    /// Color of an `icon` (default: the text color it inherits).
-    pub fn icon_color(mut self, c: Color) -> Self  {
-        self.shell = self.shell.icon_color(c);
+    /// Tint of an `icon` or an `image`. An icon defaults to the text color it inherits; an image
+    /// is multiplied by `c` (use alpha to fade it, a color to recolor a white icon image).
+    pub fn tint(mut self, c: Color) -> Self  {
+        self.shell = self.shell.tint(c);
         self
     }
 
@@ -69,8 +70,8 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// at once. Children keep their own `layout_transition` if they set one; the curve is this
     /// element's `.ease(..)`. Give children `.id(..)` in dynamic lists so they keep their
     /// identity.
-    pub fn animate_layout(mut self, ms: f32) -> Self  {
-        self.shell = self.shell.animate_layout(ms);
+    pub fn children_transition(mut self, ms: f32) -> Self  {
+        self.shell = self.shell.children_transition(ms);
         self
     }
 
@@ -106,6 +107,21 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// slide together (list items).
     pub fn exit_space(mut self, s: gui_style::ExitSpace) -> Self  {
         self.shell = self.shell.exit_space(s);
+        self
+    }
+
+    /// Give the rows of a `virtual_list` **different heights**: `height_of(i)` (logical px) says
+    /// how tall row `i` is, and is asked for every row whenever the view is rebuilt, so keep it
+    /// cheap (a lookup in a `Vec`, a line count times a line height; fine up to a few hundred
+    /// thousand rows). The total height, the scrollbar and keyboard paging follow the real
+    /// heights. Rows are found by binary search, so scrolling costs what a fixed-height list does.
+    /// The `item_h` given to `virtual_list` is then only a fallback. A grid has one cell size.
+    ///
+    /// ```ignore
+    /// virtual_list(self.msgs.len(), 28.0, |i| row(i)).row_heights({ let h = self.heights.clone(); move |i| h[i] })
+    /// ```
+    pub fn row_heights(mut self, height_of: impl Fn(usize) -> f32 + 'static) -> Self  {
+        self.shell = self.shell.row_heights(height_of);
         self
     }
 
@@ -147,12 +163,6 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// 2). More makes fast scrolling safer and rebuilds rarer, at a cost per rebuild.
     pub fn overscan(mut self, rows: usize) -> Self  {
         self.shell = self.shell.overscan(rows);
-        self
-    }
-
-    /// Multiply the image by `c` (use alpha to fade it, a color to recolor white icons).
-    pub fn image_tint(mut self, c: Color) -> Self  {
-        self.shell = self.shell.image_tint(c);
         self
     }
 
@@ -226,15 +236,22 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
         self
     }
 
-    /// A name for `set_focus(name)`, which moves keyboard focus here from `update`.
-    pub fn focus_name(mut self, name: impl Into<String>) -> Self  {
-        self.shell = self.shell.focus_name(name);
+    /// Make the element (and everything inside it) invisible to the pointer: hover, clicks,
+    /// drags, the wheel and tooltips go to whatever is underneath, as if it were not there.
+    /// For decoration laid over content (a glow, a gradient fade, a badge, a drag shield).
+    ///
+    /// Unlike `.disabled(true)` it changes no style and does not stop Tab focus; unlike
+    /// `.visibility(..)` it is still drawn. A native web view inside is a separate window
+    /// and is not affected.
+    pub fn click_through(mut self, on: bool) -> Self  {
+        self.shell = self.shell.click_through(on);
         self
     }
 
     /// Give the element a name that keyboard shortcuts can address: `Action::focus("search")`,
-    /// `Action::press("save")`, `Action::nav("grid", Nav::Down)` (see `App::keys`). Same as
-    /// `focus_name`; names should be unique in the view.
+    /// `Action::press("save")`, `Action::nav("grid", Nav::Down)` (see `App::keys`), and
+    /// `set_focus(name)`, which moves keyboard focus here from `update`. Names should be unique in
+    /// the view.
     pub fn name(mut self, name: impl Into<String>) -> Self  {
         self.shell = self.shell.name(name);
         self
@@ -384,6 +401,14 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
         self
     }
 
+    /// Hover state in one handler: `f(true)` when the pointer enters this element (or a
+    /// descendant), `f(false)` when it leaves, replacing a pair of `on_mouse_enter` /
+    /// `on_mouse_leave`: `.on_hover(move |on| Msg::Hover(i, on))`. It sets both of those handlers.
+    pub fn on_hover<F>(mut self, f: F) -> Self where F: Fn(bool) -> M + 'static, {
+        self.shell = self.shell.on_hover(f);
+        self
+    }
+
     /// The pointer moved while over this element or a descendant (no button needed; use
     /// `on_pointer_drag` for a press-drag). `e.local` is relative to this element. Fires for
     /// the deepest hovered element that has the handler and returns `Some`; `None` lets it
@@ -400,24 +425,12 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
         self
     }
 
-    /// Emit whatever `f` returns when clicked. No `Clone` needed on the message.
-    pub fn on_click_with(mut self, f: impl Fn() -> M + 'static) -> Self  {
+    /// Emit whatever `f` returns when clicked. `f` may return the message itself (no `Clone`
+    /// needed) or an `Option` of it, where `None` sends nothing: run a side effect, or decide at
+    /// click time. The modifier keys held at the click are `gui::modifiers()`:
+    /// `.on_click_with(|| if gui::modifiers().ctrl { Msg::OpenInNewTab } else { Msg::Open })`.
+    pub fn on_click_with<R: Into<Option<M>>>(mut self, f: impl Fn() -> R + 'static) -> Self  {
         self.shell = self.shell.on_click_with(f);
-        self
-    }
-
-    /// Like `on_click_with`, told which modifier keys were held at the click:
-    /// `.on_click_mods(|m| if m.ctrl { Msg::OpenInNewTab } else { Msg::Open })`. Anywhere else,
-    /// `gui::modifiers()` answers the same question.
-    pub fn on_click_mods(mut self, f: impl Fn(gui_core::Modifiers) -> M + 'static) -> Self  {
-        self.shell = self.shell.on_click_mods(f);
-        self
-    }
-
-    /// Like `on_click_with`, for a click that may have nothing to say (`None`): run a side
-    /// effect, or decide at click time.
-    pub fn on_click_opt(mut self, f: impl Fn() -> Option<M> + 'static) -> Self  {
-        self.shell = self.shell.on_click_opt(f);
         self
     }
 

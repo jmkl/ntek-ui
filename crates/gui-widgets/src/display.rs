@@ -1,7 +1,7 @@
 //! Display widgets: spinner, progress, badge, avatar, separator, panel, card, table, web view.
 
 use gui_core::{Color, NativeContent};
-use gui_style::{Animation, SCALE, Styled};
+use gui_style::{Animation, SCALE, Styled, frac, full, px};
 use gui_ui::{Element, Widget, WidgetCx, div, icon, text};
 
 use crate::built::{Built, WidgetExt};
@@ -97,21 +97,6 @@ impl<M: 'static> Built<WebView, M> {
         self
     }
 
-    /// The page takes no input: no clicks, wheel or keys, and it can never take the keyboard
-    /// focus from the app. For pages that are only shown (a preview, a background). Clicks are
-    /// not passed on to what is behind it. Fixed when the view is created.
-    pub fn web_no_input(self) -> Self {
-        self.web_interactive(false)
-    }
-
-    /// Turn the page's input on or off, **also while it runs**: build the view with the value
-    /// your state says (`.web_interactive(self.page_active)`) and it follows each rebuild. The
-    /// other web options are fixed at creation.
-    pub fn web_interactive(mut self, on: bool) -> Self {
-        self.widget.options.no_input = !on;
-        self
-    }
-
     /// Set every web view option at once (see `WebOptions` for the locked-down defaults).
     pub fn web_options(mut self, o: gui_core::WebOptions) -> Self {
         self.widget.options = o;
@@ -197,15 +182,15 @@ impl<M: 'static> Widget<M> for Progress {
     fn view(self, cx: &WidgetCx) -> Element<M> {
         let f = crate::controls::finite(self.fraction, 0.0).clamp(0.0, 1.0);
         div()
-            .w_full()
+            .w(full())
             .h(t::spec(cx).rail * 4.0 / 3.0)
             .rounded_full()
             .bg(t::surface_hi())
             .overflow_hidden()
             .child(
                 div()
-                    .h_full()
-                    .w_frac(f)
+                    .h(full())
+                    .w(frac(f))
                     .rounded_full()
                     .bg(self.tone.color())
                     .layout_transition(280.0),
@@ -337,9 +322,9 @@ pub struct Separator {
 impl<M: 'static> Widget<M> for Separator {
     fn view(self, _: &WidgetCx) -> Element<M> {
         if self.vertical {
-            div().h_full().w_px(1.0).bg(t::border())
+            div().h(full()).w(px(1.0)).bg(t::border())
         } else {
-            div().w_full().h_px(1.0).bg(t::border())
+            div().w(full()).h(px(1.0)).bg(t::border())
         }
     }
 }
@@ -450,7 +435,7 @@ impl<M: 'static> Widget<M> for Table {
         let size = t::body_size(cx);
         let cell = |s: &str, i: usize, color: Color| -> Element<M> {
             div()
-                .w_frac(weights[i] / total)
+                .w(frac(weights[i] / total))
                 .px(3.0)
                 .child(text(s.to_string()).text_size(size).text_color(color))
         };
@@ -468,7 +453,7 @@ impl<M: 'static> Widget<M> for Table {
         div()
             .flex_col()
             // columns are fractions of this width, so the table claims its parent's width
-            .w_full()
+            .w(full())
             .rounded(t::radius_box())
             .overflow_hidden()
             .border(1.0)

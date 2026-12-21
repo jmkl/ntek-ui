@@ -5,7 +5,7 @@ Every element takes the same event methods (full list in [Element methods](../re
 
 | What | Methods |
 |---|---|
-| Click | `on_click`, `on_click_with`, `on_click_opt` (send nothing when `None`) |
+| Click | `on_click(msg)`, `on_click_with(|| msg)` (the closure may return `Option`: `None` sends nothing) |
 | Pointer | `on_pointer_down`, `on_pointer_drag`, `on_pointer_up`, `on_pointer_cancel` (a `PointerEvent` with `local` position and `size`) |
 | Hover | `on_mouse_enter`, `on_mouse_leave` (DOM semantics: fire once per element, not per child), `on_mouse_move` |
 | Wheel | `on_wheel` |
@@ -34,18 +34,18 @@ fn keys(&self) -> Keymap<Msg> {
         .bind("ctrl+k", Action::focus("search"))
         .bind("ctrl+s", Action::msg(Msg::Save))
         .bind("f5", Action::chain([Action::msg(Msg::Refresh), Action::focus("list")]))
-        .bind_typing("escape", Action::msg(Msg::Close)) // also while a text field has focus
+        .bind("escape", Action::msg(Msg::Close)).typing() // also while a text field has focus
 }
 ```
 
 - **Priority is dialog > text field > everything else.** While a text field has focus, the keys it uses
   (cursor keys, editing, Ctrl+A/C/V, and **Enter**: submit or a new line) go to the field first, even if
-  you bound them with `bind_typing`; a `bind_typing` shortcut runs only for keys the field does not use
-  (Esc, Down in a one-line field, F-keys, Ctrl+K...). `bind_typing("enter", ..)` therefore never fires
+  you bound them with `.typing()`; a `.typing()` shortcut runs only for keys the field does not use
+  (Esc, Down in a one-line field, F-keys, Ctrl+K...). `bind("enter", ..).typing()` therefore never fires
   while a field has focus; use `ctrl+enter`, or `.on_submit(..)` on the field. A modal dialog still shuts
   out the keymap behind it (see below).
-- `bind` shortcuts are not delivered while a text field has focus (plain keys must type); `bind_typing`
-  ones are. `bind_repeat` / `bind_typing_repeat` also fire on key auto-repeat.
+- `bind` shortcuts are not delivered while a text field has focus (plain keys must type); `.typing()`
+  ones are. `.repeat()` / `.typing().repeat()` also fire on key auto-repeat.
 - A spec is `"ctrl+shift+k"`, `"alt+right"`, `"/"`, `"f5"`. An invalid spec is skipped and reported once
   on stderr instead of crashing.
 - `Action` is `msg(m)`, `send(|| m)`, `focus(name)`, `press(name)` (click a named element),
@@ -55,7 +55,7 @@ fn keys(&self) -> Keymap<Msg> {
 ### Is Ctrl (Shift, Alt) held?
 
 ```rust
-button("Open", Msg::Open).on_click_mods(|m| if m.ctrl { Msg::OpenInNewTab } else { Msg::Open })
+button("Open", Msg::Open).on_click_with(|| if gui::modifiers().ctrl { Msg::OpenInNewTab } else { Msg::Open })
 
 // or anywhere (update, view, a handler), like event.ctrlKey in a browser:
 if gui::modifiers().shift { /* .. */ }
@@ -86,10 +86,10 @@ add `.global()` after the bind:
 
 ```rust
 Keymap::new()
-    .bind_typing("esc", Action::chain([Action::Blur, Action::msg(Msg::EscapeKey)])).global()
+    .bind("esc", Action::chain([Action::Blur, Action::msg(Msg::EscapeKey)])).typing().global()
 ```
 
-(`bind_typing` lets it fire while a field has focus; `.global()` lets it fire behind a modal.)
+(`.typing()` lets it fire while a field has focus; `.global()` lets it fire behind a modal.)
 
 ### Asking for focus
 
@@ -97,6 +97,23 @@ Keymap::new()
 focus (`cx.focused` is the name, if any). The view is rebuilt when focus moves, so it can show or
 hide things by it, e.g. a hint under a field only while it is being edited. For pure styling, `.focus_of(target, |s| ..)`
 restyles a named element while another has focus, with no rebuild logic in your code.
+
+## Letting the pointer through
+
+`.click_through(true)` makes an element and everything inside it invisible to the pointer:
+hover, clicks, drags, the wheel and tooltips go to whatever is underneath. Use it on decoration
+laid over content (a fade at the edge of a list, a glow, a badge):
+
+```rust
+stack_child.child(
+    div().absolute().bottom(0.0).w(full()).h(8.0).bg(fade).click_through(true),
+)
+```
+
+It is still drawn. It differs from `.disabled(true)` (greys the element out, keeps it in the
+Tab order, blocks the pointer *at* its place instead of passing it on) and from
+`.visibility(Invisible)` (not drawn). A native web view inside is its own window and keeps its
+mouse input. A window-drag area underneath works through it too.
 
 ## Window dragging
 

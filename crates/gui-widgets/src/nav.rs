@@ -9,6 +9,7 @@ use gui_ui::{Element, Widget, WidgetCx, div, text};
 use crate::built::{Built, WidgetExt};
 use crate::icons::chevron;
 use crate::theme as t;
+use gui_style::{px};
 
 // -------------------------------------------------------------------------- tabs
 
@@ -57,8 +58,8 @@ impl<M: 'static> Widget<M> for Tabs<M> {
                 .absolute()
                 .left(x / SCALE)
                 .top(y / SCALE)
-                .w_px(w)
-                .h_px(h)
+                .w(px(w))
+                .h(px(h))
                 .rounded(if hyper { 9999.0 } else { t::radius_field() })
                 .glass_with(gui_style::Glass::lens().dark(dark))
                 .layout_transition(220.0)

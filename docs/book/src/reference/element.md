@@ -18,15 +18,15 @@ How an `image` fills its box (default: stretch).
 fn keep_aspect(self) -> Self
 ```
 
-Size the image by its own proportions: the height follows the width (a fixed `w(..)`, `w_frac(..)` or a stretch) so it never needs a hand-computed height: `image(img).w_frac(0.8).keep_aspect()`.
+Size the image by its own proportions: the height follows the width (a fixed `w(..)`, `w_frac(..)` or a stretch) so it never needs a hand-computed height: `image(img).w(frac(0.8)).keep_aspect()`.
 
-### `icon_color`
+### `tint`
 
 ```rust
-fn icon_color(self, c: Color) -> Self
+fn tint(self, c: Color) -> Self
 ```
 
-Color of an `icon` (default: the text color it inherits).
+Tint of an `icon` or an `image`. An icon defaults to the text color it inherits; an image is multiplied by `c` (use alpha to fade it, a color to recolor a white icon image).
 
 ### `icon_rotate`
 
@@ -60,10 +60,10 @@ fn anim_name(self, name: impl Into<String>) -> Self
 
 Name an `animate`d element so `gui_ui::animation(name)` can stop, pause and restart it.
 
-### `animate_layout`
+### `children_transition`
 
 ```rust
-fn animate_layout(self, ms: f32) -> Self
+fn children_transition(self, ms: f32) -> Self
 ```
 
 Every direct child glides to its new place when the layout changes (a sibling was added, removed or resized, the window changed): `layout_transition(ms)` for all of them at once. Children keep their own `layout_transition` if they set one; the curve is this element's `.ease(..)`. Give children `.id(..)` in dynamic lists so they keep their identity.
@@ -99,6 +99,14 @@ fn exit_space(self, s: gui_style::ExitSpace) -> Self
 ```
 
 What the removed element's place does while its `exit` plays. By default siblings close the gap at once; `ExitSpace::Hold` keeps the space until the exit ends, and `ExitSpace::Collapse` shrinks it away along the parent's direction so the neighbours slide together (list items).
+
+### `row_heights`
+
+```rust
+fn row_heights(self, height_of: impl Fn(usize) -> f32 + 'static) -> Self
+```
+
+Give the rows of a `virtual_list` **different heights**: `height_of(i)` (logical px) says how tall row `i` is, and is asked for every row whenever the view is rebuilt, so keep it cheap (a lookup in a `Vec`, a line count times a line height; fine up to a few hundred thousand rows). The total height, the scrollbar and keyboard paging follow the real heights. Rows are found by binary search, so scrolling costs what a fixed-height list does. The `item_h` given to `virtual_list` is then only a fallback. A grid has one cell size.  ```ignore virtual_list(self.msgs.len(), 28.0, |i| row(i)).row_heights({ let h = self.heights.clone(); move |i| h[i] }) ```
 
 ### `cell_gap`
 
@@ -147,14 +155,6 @@ fn overscan(self, rows: usize) -> Self
 ```
 
 `virtual_list` / `virtual_grid`: rows built above and below the visible ones (default 2). More makes fast scrolling safer and rebuilds rarer, at a cost per rebuild.
-
-### `image_tint`
-
-```rust
-fn image_tint(self, c: Color) -> Self
-```
-
-Multiply the image by `c` (use alpha to fade it, a color to recolor white icons).
 
 ### `child`
 
@@ -220,78 +220,6 @@ fn native_content(&self) -> Option<&NativeContent>
 
 The native view this element stands for, if it is one (see `native_view`).
 
-### `web_init_script`
-
-```rust
-fn web_init_script(self, js: impl Into<String>) -> Self
-```
-
-Run `js` in every page of this named web view before the page's own scripts (like Tauri's `initialization_script`), after the `window.ipc` bridge is defined. Fixed when the view is created; no effect on other elements.
-
-### `web_allow_origin`
-
-```rust
-fn web_allow_origin(self, origin: impl Into<String>) -> Self
-```
-
-Only pages (and frames) from these origins get `window.ipc` (`"https://app.example"`; a `data:` URL is `"null"`). Without any, every top-level page gets it and iframes never do. Fixed when the view is created.  This is enforced inside the page by the injected script, which protects the app from third-party frames and navigations to other sites; Rust still treats every message as untrusted input.
-
-### `web_user_data_dir`
-
-```rust
-fn web_user_data_dir(self, dir: impl AsRef<std::path::Path>) -> Self
-```
-
-Keep this web view's persistent browser data (cache, cookies, login sessions) in `dir` instead of WebView2's default folder for the app. Views given the same folder share cookies and storage. Fixed when the view is created. See `WebOptions::user_data_dir`.
-
-### `web_no_context_menu`
-
-```rust
-fn web_no_context_menu(self) -> Self
-```
-
-Hide the browser's right-click menu in this web view. Fixed at creation.
-
-### `web_allow_navigation`
-
-```rust
-fn web_allow_navigation(self, origin: impl Into<String>) -> Self
-```
-
-Cancel navigations to origins other than the view's own URL and these (repeatable; `WebEvent::Blocked` reports them).
-
-### `web_dev_tools`
-
-```rust
-fn web_dev_tools(self, on: bool) -> Self
-```
-
-Force the browser's developer tools on or off (default: on in debug builds only).
-
-### `web_no_input`
-
-```rust
-fn web_no_input(self) -> Self
-```
-
-The page takes no input: no clicks, wheel or keys, and it can never take the keyboard focus from the app. For pages that are only shown. See `WebOptions::no_input`.
-
-### `web_interactive`
-
-```rust
-fn web_interactive(self, on: bool) -> Self
-```
-
-Turn the page's input on or off, **also while it runs**: build the view with the value your state says (`.web_interactive(self.page_active)`) and it follows each rebuild.
-
-### `web_options`
-
-```rust
-fn web_options(self, o: gui_core::WebOptions) -> Self
-```
-
-Set every web view option at once (see `WebOptions` for the locked-down defaults).
-
 ### `overlay`
 
 ```rust
@@ -324,13 +252,13 @@ fn autofocus(self, on: bool) -> Self
 
 Make this element a Tab stop / click-to-focus target. Elements with a click, key or char handler are focusable already. Take keyboard focus when this element appears in the view: the first frame, when a conditional child is added, or when it becomes `true` after being `false`. While it stays `true` and on screen, focus is left alone. The element must be focusable (inputs and anything clickable are).
 
-### `focus_name`
+### `click_through`
 
 ```rust
-fn focus_name(self, name: impl Into<String>) -> Self
+fn click_through(self, on: bool) -> Self
 ```
 
-A name for `set_focus(name)`, which moves keyboard focus here from `update`.
+Make the element (and everything inside it) invisible to the pointer: hover, clicks, drags, the wheel and tooltips go to whatever is underneath, as if it were not there. For decoration laid over content (a glow, a gradient fade, a badge, a drag shield).  Unlike `.disabled(true)` it changes no style and does not stop Tab focus; unlike `.visibility(..)` it is still drawn. A native web view inside is a separate window and is not affected.
 
 ### `name`
 
@@ -338,7 +266,7 @@ A name for `set_focus(name)`, which moves keyboard focus here from `update`.
 fn name(self, name: impl Into<String>) -> Self
 ```
 
-Give the element a name that keyboard shortcuts can address: `Action::focus("search")`, `Action::press("save")`, `Action::nav("grid", Nav::Down)` (see `App::keys`). Same as `focus_name`; names should be unique in the view.
+Give the element a name that keyboard shortcuts can address: `Action::focus("search")`, `Action::press("save")`, `Action::nav("grid", Nav::Down)` (see `App::keys`), and `set_focus(name)`, which moves keyboard focus here from `update`. Names should be unique in the view.
 
 ### `style_of`
 
@@ -476,6 +404,14 @@ fn on_mouse_leave_with(self, f: impl Fn() -> M + 'static) -> Self
 
 `on_mouse_leave` computing the message.
 
+### `on_hover`
+
+```rust
+fn on_hover<F>(self, f: F) -> Self where F: Fn(bool) -> M + 'static,
+```
+
+Hover state in one handler: `f(true)` when the pointer enters this element (or a descendant), `f(false)` when it leaves, replacing a pair of `on_mouse_enter` / `on_mouse_leave`: `.on_hover(move |on| Msg::Hover(i, on))`. It sets both of those handlers.
+
 ### `on_mouse_move`
 
 ```rust
@@ -495,26 +431,10 @@ Shortcut: emit a clone of `msg` when clicked (mouse down + up inside the element
 ### `on_click_with`
 
 ```rust
-fn on_click_with(self, f: impl Fn() -> M + 'static) -> Self
+fn on_click_with<R: Into<Option<M>>>(self, f: impl Fn() -> R + 'static) -> Self
 ```
 
-Emit whatever `f` returns when clicked. No `Clone` needed on the message.
-
-### `on_click_mods`
-
-```rust
-fn on_click_mods(self, f: impl Fn(gui_core::Modifiers) -> M + 'static) -> Self
-```
-
-Like `on_click_with`, told which modifier keys were held at the click: `.on_click_mods(|m| if m.ctrl { Msg::OpenInNewTab } else { Msg::Open })`. Anywhere else, `gui::modifiers()` answers the same question.
-
-### `on_click_opt`
-
-```rust
-fn on_click_opt(self, f: impl Fn() -> Option<M> + 'static) -> Self
-```
-
-Like `on_click_with`, for a click that may have nothing to say (`None`): run a side effect, or decide at click time.
+Emit whatever `f` returns when clicked. `f` may return the message itself (no `Clone` needed) or an `Option` of it, where `None` sends nothing: run a side effect, or decide at click time. The modifier keys held at the click are `gui::modifiers()`: `.on_click_with(|| if gui::modifiers().ctrl { Msg::OpenInNewTab } else { Msg::Open })`.
 
 ### `on_key_down`
 

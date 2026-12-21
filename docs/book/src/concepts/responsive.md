@@ -39,16 +39,16 @@ virtual_list(self.items.len(), 28.0, {
 - `build` runs outside `view`: cache what is expensive (decoded images) in your state.
 - `cell_gap(x, y)`, `cell_stretch(true)` (grid rows fill the width) and `overscan(rows)` tune the layout.
 - Rows have one height by default; for rows of different heights use
-  `virtual_list_heights(count, |i| height_px(i), build)` (see below).
+  `virtual_list(count, item_h, build).row_heights(|i| height_px(i))` (see below).
 - Keep the cursor in your model: the list reports `on_cell_active(i)` and you pass it back with `active_cell(i)`.
 
 ### Rows of different heights
 
 ```rust
-virtual_list_heights(self.msgs.len(), {
+virtual_list(self.msgs.len(), 28.0, move |i| message_row(i)).row_heights({
     let h = self.heights.clone();              // Rc<Vec<f32>>, measured or estimated by you
     move |i| h[i]
-}, move |i| message_row(i))
+})
 ```
 
 `height_of(i)` is asked for every row on each rebuild of the view, so keep it a lookup. The total

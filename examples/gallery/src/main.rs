@@ -448,21 +448,21 @@ impl App for Gallery {
             // box, for the keys a text field doesn't need); Enter picks; Alt+arrows page
             k = k
                 .bind("/", Action::focus("grid-search"))
-                .bind_typing("esc", Action::Blur)
-                .bind_typing("enter", Action::press("grid"))
-                .bind_typing_repeat("down", Action::nav("grid", Nav::Down))
-                .bind_typing_repeat("up", Action::nav("grid", Nav::Up))
-                .bind_typing_repeat("pagedown", Action::nav("grid", Nav::PageDown))
-                .bind_typing_repeat("pageup", Action::nav("grid", Nav::PageUp))
-                .bind_typing_repeat("alt+right", Action::msg(Msg::GridPage(1)))
-                .bind_typing_repeat("alt+left", Action::msg(Msg::GridPage(-1)));
+                .bind("esc", Action::Blur).typing()
+                .bind("enter", Action::press("grid")).typing()
+                .bind("down", Action::nav("grid", Nav::Down)).typing().repeat()
+                .bind("up", Action::nav("grid", Nav::Up)).typing().repeat()
+                .bind("pagedown", Action::nav("grid", Nav::PageDown)).typing().repeat()
+                .bind("pageup", Action::nav("grid", Nav::PageUp)).typing().repeat()
+                .bind("alt+right", Action::msg(Msg::GridPage(1))).typing().repeat()
+                .bind("alt+left", Action::msg(Msg::GridPage(-1))).typing().repeat();
             for (spec, nav) in [
                 ("left", Nav::Left),
                 ("right", Nav::Right),
                 ("home", Nav::Home),
                 ("end", Nav::End),
             ] {
-                k = k.bind_repeat(spec, Action::nav("grid", nav));
+                k = k.bind(spec, Action::nav("grid", nav)).repeat();
             }
         }
         k
@@ -749,7 +749,7 @@ impl App for Gallery {
                 .child(content)
         };
 
-        let mut root = div().size_full().flex_col();
+        let mut root = div().size(full()).flex_col();
         if w::hyper::active() {
             // HyperGlass (Window page): the whole window frosts and bends the desktop behind it.
             // Regular glass darkens or lightens the picture itself, so text keeps the theme's
@@ -917,7 +917,7 @@ impl Gallery {
             .child(captioned("flex_col", three(1)));
 
         let row = |j: u8| -> Element<Msg> {
-            let r = frame(div().w_full().flex_row())
+            let r = frame(div().w(full()).flex_row())
                 .child(tile("A", palette()[0]))
                 .child(tile("B", palette()[1]))
                 .child(tile("C", palette()[2]));
@@ -955,17 +955,17 @@ impl Gallery {
 
         let grow = frame(
             div()
-                .w_full()
+                .w(full())
                 .flex_row()
                 .gap(2.0)
                 .child(tile("fixed w(20)", palette()[3]).w(20.0))
-                .child(tile("grow 1", palette()[0]).flex_grow(1.0).basis(0.0))
-                .child(tile("grow 2", palette()[1]).flex_grow(2.0).basis(0.0)),
+                .child(tile("grow 1", palette()[0]).grow(1.0).basis(0.0))
+                .child(tile("grow 2", palette()[1]).grow(2.0).basis(0.0)),
         );
 
         let wrap = frame(
             div()
-                .w_full()
+                .w(full())
                 .flex_row()
                 .flex_wrap()
                 .gap(2.0)
@@ -974,9 +974,9 @@ impl Gallery {
 
         let overlay = frame(
             div()
-                .w_full()
+                .w(full())
                 .h(20.0)
-                .child(tile("content", t::surface_hi()).w_full().h_full())
+                .child(tile("content", t::surface_hi()).w(full()).h(full()))
                 .child(
                     div()
                         .absolute()
@@ -988,7 +988,7 @@ impl Gallery {
 
         let limits = frame(
             div()
-                .w_full()
+                .w(full())
                 .flex_col()
                 .gap(2.0)
                 .child(tile("max_w(60)", palette()[0]).max_w(60.0))
@@ -997,12 +997,12 @@ impl Gallery {
                         .min_w(50.0)
                         .ml(6.0),
                 )
-                .child(tile("w_frac(0.5)", palette()[2]).w_frac(0.5)),
+                .child(tile("w_frac(0.5)", palette()[2]).w(frac(0.5))),
         );
 
         let strip = frame(
             div()
-                .w_full()
+                .w(full())
                 .flex_row()
                 .gap(2.0)
                 .overflow_x_scroll()
@@ -1012,7 +1012,7 @@ impl Gallery {
         );
         let vscroll = frame(
             div()
-                .w_full()
+                .w(full())
                 .h(30.0)
                 .flex_col()
                 .gap(1.0)
@@ -1296,8 +1296,8 @@ impl Gallery {
             captioned(
                 label,
                 gui::ui::image(self.img.clone())
-                    .w_px(110.0)
-                    .h_px(80.0)
+                    .w(px(110.0))
+                    .h(px(80.0))
                     .rounded(3.0)
                     .bg(t::surface_deep())
                     .border(1.0)
@@ -1317,11 +1317,11 @@ impl Gallery {
             .child(captioned(
                 "Tinted + rounded",
                 gui::ui::image(self.img.clone())
-                    .w_px(110.0)
-                    .h_px(80.0)
+                    .w(px(110.0))
+                    .h(px(80.0))
                     .rounded_full()
                     .image_fit(F::Cover)
-                    .image_tint(t::accent_hi()),
+                    .tint(t::accent_hi()),
             ));
 
         div()
@@ -1496,10 +1496,10 @@ impl Gallery {
             ))
             .child(section(
                 "Colors and sizes",
-                ".text_color(..) / .icon_color(..); .size(n) resizes (rasterized crisp at any size)",
+                ".text_color(..) / .tint(..); .size(n) resizes (rasterized crisp at any size)",
                 row()
                     .children(palette.iter().map(|&c| {
-                        gui::ui::icon(home.1.clone()).size(8.0).icon_color(c)
+                        gui::ui::icon(home.1.clone()).size(8.0).tint(c)
                     }))
                     .child(gui::ui::icon(home.1.clone()).size(4.0).text_color(t::text()))
                     .child(gui::ui::icon(home.1.clone()).size(6.0).text_color(t::text()))
@@ -1743,8 +1743,8 @@ impl Gallery {
                     .transition(100.0)
                     .child(
                         gui::ui::image(img)
-                            .w_px(96.0)
-                            .h_px(96.0)
+                            .w(px(96.0))
+                            .h(px(96.0))
                             .rounded(t::radius_field()),
                     )
                     .child(
@@ -1763,8 +1763,8 @@ impl Gallery {
             .cell_gap(8.0, 8.0)
             .cell_stretch(true)
             .p(2.0)
-            .w_full()
-            .h_px((cx.height - 330.0).max(220.0))
+            .w(full())
+            .h(px((cx.height - 330.0).max(220.0)))
             .rounded(t::radius_box())
             .bg(t::surface_deep())
         };
@@ -1785,7 +1785,7 @@ impl Gallery {
                     .child(
                         w::text_input(&self.grid_filter, Msg::GridFilter)
                             .placeholder("Filter by name  ( / )")
-                            .focus_name("grid-search")
+                            .name("grid-search")
                             .width(280.0),
                     )
                     .child(w::muted(format!(
@@ -2124,7 +2124,7 @@ impl Gallery {
         let tab_w = 26.0; // scale units: 104 px
         // the picture the glass sits on: a gradient, big shapes and lines of text
         let mut backdrop = div()
-            .w_full()
+            .w(full())
             .h(100.0)
             .rounded(4.0)
             .gradient(rgb(0x1d4ed8), rgb(0xf97316), 120.0)
@@ -2222,7 +2222,7 @@ impl Gallery {
                 )
         };
         let stage = div()
-            .w_full()
+            .w(full())
             .h(100.0)
             .child(backdrop)
             .child(variant(110.0, "Regular", w::hyper::pane()))
@@ -2406,7 +2406,7 @@ impl Gallery {
                 div()
                     .flex_row()
                     .gap(2.0)
-                    .animate_layout(450.0)
+                    .children_transition(450.0)
                     .ease(Easing::spring(0.3))
                     .children(self.shuffle.iter().map(|n| {
                         div()
@@ -2455,8 +2455,8 @@ impl Gallery {
                     .absolute()
                     .bottom(0.0)
                     .left(x / 4.0)
-                    .w_px(wd)
-                    .h_px(3.0)
+                    .w(px(wd))
+                    .h(px(3.0))
                     .rounded(2.0)
                     .bg(t::accent())
                     .layout_transition(350.0)
@@ -2503,7 +2503,7 @@ impl Gallery {
             ))
             .child(section(
                 "Automatic sibling layout",
-                ".animate_layout(ms) on the container: every child glides when the others move or change. No layout_transition on the rows.",
+                ".children_transition(ms) on the container: every child glides when the others move or change. No layout_transition on the rows.",
                 shuffled,
             ))
             .child(section(
@@ -2871,7 +2871,7 @@ impl Gallery {
                         if i == self.site { b } else { b.tone(Tone::Neutral).soft() }
                     })),
             )
-            .child(w::webview(SITES[self.site].1).w_full().h(120.0))
+            .child(w::webview(SITES[self.site].1).w(full()).h(120.0))
     }
 
     fn inputs_page(&self, cx: &ViewCx) -> Element<Msg> {
@@ -2908,7 +2908,7 @@ impl Gallery {
                     .child(
                         w::text_input(&self.name, Msg::Name)
                             .placeholder("Your name")
-                            .focus_name("name")
+                            .name("name")
                             .on_submit(Msg::Submit)
                             .width(320.0),
                     )
@@ -2916,7 +2916,7 @@ impl Gallery {
                     .child(
                         w::text_input(&self.search, Msg::Search)
                             .placeholder("Fills the row")
-                            .focus_name("search"),
+                            .name("search"),
                     )
                     .child(
                         w::text_input(&TextField::new("read only for now"), |_| Msg::Clicked)
@@ -3272,7 +3272,7 @@ impl Gallery {
                 div()
                     .id(i)
                     .basis(48.0)
-                    .grow()
+                    .grow(1.0)
                     .h(16.0)
                     .items_center()
                     .justify_center()

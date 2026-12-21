@@ -14,13 +14,31 @@ text_area(&self.bio, Msg::Bio).rows(3).width(240.0)   // multi-line, wraps, scro
 
 `TextField` holds the text, caret and selection; keep one per field in your state
 (`TextField::new("initial")`) and read `.text()` when you need the string. Editing is complete:
-selection by mouse, double-click to pick a word, shift-arrows, word moves, clipboard.
+selection by mouse, double-click to pick a word, shift-arrows, word moves, clipboard, undo / redo.
 
 The font, text size and density come from the cascade like everywhere else. A field can still
 have its own: `text_input(..).font_family("Consolas")`.
 
-Moving focus from code: give a field `.focus_name("name")` and call `set_focus("name")` from
+Moving focus from code: give a field `.name("name")` and call `set_focus("name")` from
 `update`.
+
+## Undo and redo
+
+Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes. Nothing to set up: the history lives inside the
+`TextField` value, so every field has its own and it survives your `update` storing the new value.
+
+- A run of typing is one step; a new step starts at the first letter after a space, so undo
+  walks back word by word. Backspace and Delete runs are one step each.
+- A paste, a cut, a word delete (Ctrl+Backspace) and Enter in an area are steps of their own.
+- Undo puts the caret and selection back as they were (a replaced selection comes back selected).
+- Moving the caret ends a run. Up to 500 steps are kept.
+- With nothing left to undo, Ctrl+Z is **not** consumed by the field, so an app-level undo (a
+  `Keymap` bind, an editor canvas) still gets the key.
+
+From code: `field.undo()`, `field.redo()`, `can_undo()`, `can_redo()`, `clear_history()`.
+`set_text(..)` means "new content" and clears the history; `insert(..)` is an ordinary, undoable
+edit (so `select_all()` + `insert(..)` replaces the text in a way the user can still undo).
+Two fields with the same text, caret and selection are equal whatever their history.
 
 ## Colored text (code editors)
 

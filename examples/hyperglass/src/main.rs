@@ -95,7 +95,7 @@ impl App for Demo {
         };
 
         div()
-            .size_full()
+            .size(full())
             .glass_with(glass)
             .name("main")
             .flex_col()
@@ -103,14 +103,14 @@ impl App for Demo {
             .child(
                 // the drag strip
                 div()
-                    .w_full()
+                    .w(full())
                     .h(10.0)
                     .px(4.0)
                     .items_center()
                     .flex_row()
                     .window_drag()
                     .child(text("hyperglass").text_color(soft))
-                    .child(div().flex_grow(1.0))
+                    .child(div().grow(1.0))
                     .child(
                         div()
                             .px(3.0)

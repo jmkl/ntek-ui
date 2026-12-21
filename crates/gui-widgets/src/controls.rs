@@ -10,6 +10,7 @@ use crate::range_slider::Commit;
 use crate::built::{Built, WidgetExt};
 use crate::theme as t;
 use crate::tone::Tone;
+use gui_style::{full};
 
 pub(crate) const CHECK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
   stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
@@ -342,7 +343,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
             snap(min + k * span)
         };
         div()
-            .w_full()
+            .w(full())
             .h(sp.thumb * 1.5)
             .flex_row()
             .items_center()
@@ -351,7 +352,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
             .child(
                 div()
                     .id(0)
-                    .flex_grow(v)
+                    .grow(v)
                     .basis(0.0)
                     .h(th.unwrap_or(sp.rail))
                     .rounded(tr.unwrap_or(9999.0))
@@ -382,7 +383,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
             .child(
                 div()
                     .id(2)
-                    .flex_grow(1.0 - v)
+                    .grow(1.0 - v)
                     .basis(0.0)
                     .h(th.unwrap_or(sp.rail))
                     .rounded(tr.unwrap_or(9999.0))
@@ -494,7 +495,7 @@ mod tests {
             self.1.push(commit);
         }
         fn view(&self, _: &ViewCx) -> Element<(f32, bool)> {
-            div().size_full().flex_col().child(slider(self.0, |v, c| (v, c)))
+            div().size(full()).flex_col().child(slider(self.0, |v, c| (v, c)))
         }
     }
 

@@ -5,6 +5,7 @@ use super::*;
 use crate::{Action, Keymap, Nav, div, text};
 use gui_core::WindowRole;
 use gui_style::Styled;
+use gui_style::{full, px};
 
 struct Fixed;
 impl TextMeasure for Fixed {
@@ -135,7 +136,7 @@ impl H {
 }
 
 fn root() -> Element<String> {
-    div().size_full().flex_col()
+    div().size(full()).flex_col()
 }
 
 // ---------------------------------------------------------------- clicks
@@ -143,8 +144,8 @@ fn root() -> Element<String> {
 fn button_view(_: &Probe) -> Element<String> {
     root().child(
         div()
-            .w_px(100.0)
-            .h_px(30.0)
+            .w(px(100.0))
+            .h(px(30.0))
             .on_click("click".to_string())
             .child(text("ok")),
     )
@@ -195,8 +196,8 @@ fn disabled_gets_nothing() {
     fn v(_: &Probe) -> Element<String> {
         root().child(
             div()
-                .w_px(100.0)
-                .h_px(30.0)
+                .w(px(100.0))
+                .h(px(30.0))
                 .disabled(true)
                 .on_click("click".to_string())
                 .on_pointer_down(|_| Some("down".to_string())),
@@ -213,10 +214,10 @@ fn disabled_gets_nothing() {
 
 fn slider_view(_: &Probe) -> Element<String> {
     // 20 px gap above, so local coordinates differ from window coordinates
-    root().child(div().h_px(20.0)).child(
+    root().child(div().h(px(20.0))).child(
         div()
-            .w_px(100.0)
-            .h_px(20.0)
+            .w(px(100.0))
+            .h(px(20.0))
             .on_pointer_down(|e| {
                 Some(format!(
                     "down {:.0},{:.0} of {:.0}",
@@ -262,6 +263,30 @@ fn escape_cancels_the_capture() {
 }
 
 #[test]
+fn the_app_hears_when_the_window_becomes_active_or_inactive() {
+    use std::cell::RefCell;
+    struct F(RefCell<Vec<bool>>);
+    impl App for F {
+        type Msg = bool;
+        fn update(&mut self, m: bool) {
+            self.0.borrow_mut().push(m);
+        }
+        fn view(&self, _: &ViewCx) -> Element<bool> {
+            div().size(full())
+        }
+        fn window_focus(&self, focused: bool) -> Option<bool> {
+            Some(focused)
+        }
+    }
+    let mut ui = Ui::new(F(RefCell::new(Vec::new())));
+    assert!(ui.event_at(Event::WindowActive(false), Instant::now()));
+    ui.event_at(Event::WindowActive(true), Instant::now());
+    // keyboard focus moving elsewhere (into a web view) is not a deactivation
+    ui.event_at(Event::WindowFocus(false), Instant::now());
+    assert_eq!(*ui.app.0.borrow(), [false, true]);
+}
+
+#[test]
 fn window_focus_loss_cancels_the_capture() {
     let mut h = H::new(slider_view);
     h.down(30.0, 25.0);
@@ -285,8 +310,8 @@ fn capture_is_dropped_when_the_element_disappears() {
         if p.log.is_empty() {
             root().child(
                 div()
-                    .w_px(100.0)
-                    .h_px(20.0)
+                    .w(px(100.0))
+                    .h(px(20.0))
                     .on_pointer_down(|_| Some("down".to_string()))
                     .on_pointer_drag(|_| Some("drag".to_string()))
                     .on_pointer_up(|_| Some("up".to_string())),
@@ -308,15 +333,15 @@ fn local_position_accounts_for_scroll() {
     fn v(_: &Probe) -> Element<String> {
         root().child(
             div()
-                .w_px(100.0)
-                .h_px(50.0)
+                .w(px(100.0))
+                .h(px(50.0))
                 .flex_col()
                 .overflow_y_scroll()
                 .children((0..5).map(|i| {
                     div()
                         .id(i)
-                        .w_px(100.0)
-                        .h_px(30.0)
+                        .w(px(100.0))
+                        .h(px(30.0))
                         .on_pointer_down(move |e| Some(format!("row {i} y {:.0}", e.local.y)))
                 })),
         )
@@ -338,15 +363,15 @@ fn local_position_accounts_for_scroll() {
 fn bar_view(_: &Probe) -> Element<String> {
     root().child(
         div()
-            .w_px(100.0)
-            .h_px(50.0)
+            .w(px(100.0))
+            .h(px(50.0))
             .flex_col()
             .overflow_y_scroll()
             .children((0..5).map(|i| {
                 div()
                     .id(i)
-                    .w_px(100.0)
-                    .h_px(30.0)
+                    .w(px(100.0))
+                    .h(px(30.0))
                     .on_pointer_down(move |e| Some(format!("row {i} y {:.0}", e.local.y)))
             })),
     )
@@ -403,8 +428,8 @@ fn releasing_ends_the_drag() {
 fn count_view(_: &Probe) -> Element<String> {
     root().child(
         div()
-            .w_px(100.0)
-            .h_px(30.0)
+            .w(px(100.0))
+            .h(px(30.0))
             .on_pointer_down(|e| Some(format!("{}", e.click_count))),
     )
 }
@@ -431,11 +456,11 @@ fn horizontal_container_takes_the_vertical_wheel() {
     fn v(_: &Probe) -> Element<String> {
         root().child(
             div()
-                .w_px(100.0)
-                .h_px(30.0)
+                .w(px(100.0))
+                .h(px(30.0))
                 .flex_row()
                 .overflow_x_scroll()
-                .children((0..6).map(|i| div().id(i).w_px(60.0).h_px(30.0))),
+                .children((0..6).map(|i| div().id(i).w(px(60.0)).h(px(30.0)))),
         )
     }
     let mut h = H::new(v);
@@ -465,18 +490,18 @@ fn dropdown_view(p: &Probe) -> Element<String> {
     root()
         .child(
             div()
-                .w_px(100.0)
-                .h_px(30.0)
+                .w(px(100.0))
+                .h(px(30.0))
                 .on_click("toggle".to_string())
                 .overlay_if(is_open(p), || {
                     Overlay::new(
-                        div().w_px(60.0).h_px(40.0).on_click("item".to_string()),
+                        div().w(px(60.0)).h(px(40.0)).on_click("item".to_string()),
                         Placement::Below,
                     )
                     .on_dismiss("dismiss".to_string())
                 }),
         )
-        .child(div().w_px(100.0).h_px(100.0).on_click("under".to_string()))
+        .child(div().w(px(100.0)).h(px(100.0)).on_click("under".to_string()))
 }
 
 #[test]
@@ -573,17 +598,17 @@ fn modal_view(p: &Probe) -> Element<String> {
         .overlay_if(is_dialog_open(p), || {
             Overlay::new(
                 div()
-                    .w_px(80.0)
-                    .h_px(60.0)
+                    .w(px(80.0))
+                    .h(px(60.0))
                     .flex_col()
-                    .child(div().w_px(80.0).h_px(20.0).on_click("close".to_string())),
+                    .child(div().w(px(80.0)).h(px(20.0)).on_click("close".to_string())),
                 Placement::Center,
             )
             .modal()
             .on_dismiss("close".to_string())
         })
-        .child(div().w_px(100.0).h_px(30.0).on_click("open".to_string()))
-        .child(div().w_px(100.0).h_px(100.0).on_click("under".to_string()))
+        .child(div().w(px(100.0)).h(px(30.0)).on_click("open".to_string()))
+        .child(div().w(px(100.0)).h(px(100.0)).on_click("under".to_string()))
 }
 
 #[test]
@@ -696,7 +721,7 @@ fn text_wraps_to_its_container_width() {
     fn v(_: &Probe) -> Element<String> {
         root().child(
             div()
-                .w_px(100.0)
+                .w(px(100.0))
                 .flex_col()
                 .child(text("the quick brown fox")),
         )
@@ -738,7 +763,7 @@ fn nowrap_text_stays_on_one_line() {
     fn v(_: &Probe) -> Element<String> {
         root().child(
             div()
-                .w_px(100.0)
+                .w(px(100.0))
                 .flex_col()
                 .child(text("the quick brown fox").nowrap()),
         )
@@ -754,11 +779,11 @@ fn wrapped_text_pushes_following_content_down() {
         root()
             .child(
                 div()
-                    .w_px(100.0)
+                    .w(px(100.0))
                     .flex_col()
                     .child(text("the quick brown fox")), // 2 lines = 40 px
             )
-            .child(div().w_px(100.0).h_px(10.0).on_click("marker".to_string()))
+            .child(div().w(px(100.0)).h(px(10.0)).on_click("marker".to_string()))
     }
     let mut ui = probe(v);
     let t = Instant::now();
@@ -789,22 +814,22 @@ fn titlebar_view(_: &Probe) -> Element<String> {
     root()
         .child(
             div()
-                .w_px(200.0)
-                .h_px(30.0)
+                .w(px(200.0))
+                .h(px(30.0))
                 .flex_row()
                 .window_drag()
                 .child(text("title")) // plain text: still the drag region
-                .child(div().w_px(50.0).h_px(20.0).on_click("search".to_string()))
-                .child(div().grow())
+                .child(div().w(px(50.0)).h(px(20.0)).on_click("search".to_string()))
+                .child(div().grow(1.0))
                 .child(
                     div()
-                        .w_px(30.0)
-                        .h_px(30.0)
+                        .w(px(30.0))
+                        .h(px(30.0))
                         .hover(|s| s.bg(Color::WHITE))
                         .window_role(WindowRole::Close),
                 ),
         )
-        .child(div().w_px(200.0).h_px(100.0))
+        .child(div().w(px(200.0)).h(px(100.0)))
 }
 
 #[test]
@@ -844,7 +869,7 @@ fn view_sees_the_maximized_state() {
         fn update(&mut self, _: ()) {}
         fn view(&self, cx: &ViewCx) -> Element<()> {
             self.0.set(Some(cx.maximized));
-            div().size_full()
+            div().size(full())
         }
     }
     let mut ui = Ui::new(M(Cell::new(None)));
@@ -875,8 +900,8 @@ fn rect_of(h: &H, i: usize) -> (f32, f32, f32, f32) {
 fn native_view_follows_its_placeholder() {
     fn v(_: &Probe) -> Element<String> {
         root()
-            .child(div().w_px(100.0).h_px(30.0))
-            .child(div().w_px(120.0).h_px(80.0).native_view(web("a")))
+            .child(div().w(px(100.0)).h(px(30.0)))
+            .child(div().w(px(120.0)).h(px(80.0)).native_view(web("a")))
     }
     let h = H::new(v);
     let views = h.ui.native_views();
@@ -890,12 +915,12 @@ fn native_view_is_clipped_and_moves_with_scrolling() {
     fn v(_: &Probe) -> Element<String> {
         root().child(
             div()
-                .w_px(100.0)
-                .h_px(50.0)
+                .w(px(100.0))
+                .h(px(50.0))
                 .flex_col()
                 .overflow_y_scroll()
-                .child(div().w_px(100.0).h_px(40.0))
-                .child(div().w_px(100.0).h_px(60.0).native_view(web("a"))),
+                .child(div().w(px(100.0)).h(px(40.0)))
+                .child(div().w(px(100.0)).h(px(60.0)).native_view(web("a"))),
         )
     }
     let mut h = H::new(v);
@@ -915,7 +940,7 @@ fn native_view_is_clipped_and_moves_with_scrolling() {
 fn native_view_is_hidden_while_a_modal_is_open() {
     fn v(p: &Probe) -> Element<String> {
         let el = modal_view(p);
-        el.child(div().w_px(50.0).h_px(50.0).native_view(web("a")))
+        el.child(div().w(px(50.0)).h(px(50.0)).native_view(web("a")))
     }
     let mut h = H::new(v);
     assert_eq!(rect_of(&h, 0).2, 50.0);
@@ -929,8 +954,8 @@ fn native_view_is_hidden_while_a_modal_is_open() {
 fn views_keep_their_identity_across_rebuilds() {
     fn v(_: &Probe) -> Element<String> {
         root()
-            .child(div().w_px(10.0).h_px(10.0).native_view(web("a")))
-            .child(div().w_px(10.0).h_px(10.0).native_view(web("b")))
+            .child(div().w(px(10.0)).h(px(10.0)).native_view(web("a")))
+            .child(div().w(px(10.0)).h(px(10.0)).native_view(web("b")))
     }
     let mut h = H::new(v);
     let before: Vec<u64> = h.ui.native_views().iter().map(|n| n.key).collect();
@@ -955,15 +980,15 @@ fn red() -> Color {
 fn overlap_view(_: &Probe) -> Element<String> {
     // A comes first in the tree but has the higher z-index; both cover (0,0)-(100,100)
     div()
-        .w_px(200.0)
-        .h_px(200.0)
+        .w(px(200.0))
+        .h(px(200.0))
         .child(
             div()
                 .absolute()
                 .top(0.0)
                 .left(0.0)
-                .w_px(100.0)
-                .h_px(100.0)
+                .w(px(100.0))
+                .h(px(100.0))
                 .bg(red())
                 .z_index(1)
                 .on_click("A".to_string()),
@@ -973,8 +998,8 @@ fn overlap_view(_: &Probe) -> Element<String> {
                 .absolute()
                 .top(0.0)
                 .left(0.0)
-                .w_px(100.0)
-                .h_px(100.0)
+                .w(px(100.0))
+                .h(px(100.0))
                 .bg(Color::hex(0x00ff00))
                 .on_click("B".to_string()),
         )
@@ -1000,10 +1025,10 @@ fn z_index_orders_painting_and_hit_testing() {
 }
 
 fn opacity_view(_: &Probe) -> Element<String> {
-    div().w_px(200.0).h_px(200.0).opacity(0.5).bg(red()).child(
+    div().w(px(200.0)).h(px(200.0)).opacity(0.5).bg(red()).child(
         div()
-            .w_px(50.0)
-            .h_px(50.0)
+            .w(px(50.0))
+            .h(px(50.0))
             .bg(Color::hex(0x0000ff))
             .opacity(0.5),
     )
@@ -1024,20 +1049,20 @@ fn opacity_multiplies_down_the_tree() {
 
 fn hidden_view(_: &Probe) -> Element<String> {
     div()
-        .w_px(200.0)
-        .h_px(200.0)
+        .w(px(200.0))
+        .h(px(200.0))
         .child(
             div()
-                .w_px(50.0)
-                .h_px(50.0)
+                .w(px(50.0))
+                .h(px(50.0))
                 .bg(red())
                 .opacity(0.0)
                 .child(text("gone")),
         )
         .child(
             div()
-                .w_px(50.0)
-                .h_px(50.0)
+                .w(px(50.0))
+                .h(px(50.0))
                 .bg(red())
                 .on_click("hit".to_string()),
         )
@@ -1058,8 +1083,8 @@ fn fully_transparent_subtrees_are_not_painted() {
 
 fn fancy_view(_: &Probe) -> Element<String> {
     div()
-        .w_px(100.0)
-        .h_px(60.0)
+        .w(px(100.0))
+        .h(px(60.0))
         .rounded(2.0)
         .shadow(0.0, 4.0, 12.0, Color::BLACK.with_alpha(0.5))
         .shadow_spread(2.0)
@@ -1100,8 +1125,8 @@ fn image_view(p: &Probe) -> Element<String> {
     if p.log.is_empty() {
         e
     } else {
-        e.w_px(100.0)
-            .h_px(100.0)
+        e.w(px(100.0))
+            .h(px(100.0))
             .image_fit(gui_core::ImageFit::Cover)
     }
 }
@@ -1143,8 +1168,8 @@ const BAR_SVG: &str = r#"<svg viewBox="0 0 10 10"><rect x="0" y="4" width="10" h
 
 fn icon_view(_: &Probe) -> Element<String> {
     div()
-        .w_px(100.0)
-        .h_px(100.0)
+        .w(px(100.0))
+        .h(px(100.0))
         .text_color(Color {
             r: 1.0,
             g: 0.0,
@@ -1209,8 +1234,8 @@ fn an_animation_runs_frame_by_frame_and_keeps_the_frame_loop_going() {
 
 fn fade_view(_: &Probe) -> Element<String> {
     div()
-        .w_px(50.0)
-        .h_px(50.0)
+        .w(px(50.0))
+        .h(px(50.0))
         .bg(red())
         .animate(gui_style::Animation::fade_out(100.0))
 }
@@ -1232,8 +1257,8 @@ fn a_one_shot_animation_ends_and_holds_its_last_frame() {
 
 fn presence_view(p: &Probe) -> Element<String> {
     let shown = p.log.is_empty();
-    div().w_px(200.0).h_px(200.0).children(shown.then(|| {
-        div().id(7).w_px(50.0).h_px(50.0).bg(red()).exit(
+    div().w(px(200.0)).h(px(200.0)).children(shown.then(|| {
+        div().id(7).w(px(50.0)).h(px(50.0)).bg(red()).exit(
             gui_style::Animation::slide_out(0.0, 20.0, 100.0).easing(gui_style::Easing::Linear),
         )
     }))
@@ -1303,19 +1328,19 @@ fn an_element_that_comes_back_cancels_its_ghost() {
 fn an_exit_node_inside_a_removed_parent_is_not_drawn_twice() {
     fn view(p: &Probe) -> Element<String> {
         div()
-            .w_px(200.0)
-            .h_px(200.0)
+            .w(px(200.0))
+            .h(px(200.0))
             .children(p.log.is_empty().then(|| {
                 div()
                     .id(1)
-                    .w_px(60.0)
-                    .h_px(60.0)
+                    .w(px(60.0))
+                    .h(px(60.0))
                     .exit(gui_style::Animation::fade_out(100.0))
                     .child(
                         div()
                             .id(2)
-                            .w_px(30.0)
-                            .h_px(30.0)
+                            .w(px(30.0))
+                            .h(px(30.0))
                             .bg(red())
                             .exit(gui_style::Animation::fade_out(100.0)),
                     )
@@ -1334,23 +1359,23 @@ fn an_exit_node_inside_a_removed_parent_is_not_drawn_twice() {
 fn focus_view(p: &Probe) -> Element<String> {
     let show = !p.log.iter().any(|l| l == "hide");
     div()
-        .w_px(200.0)
-        .h_px(200.0)
+        .w(px(200.0))
+        .h(px(200.0))
         .child(
             div()
                 .id(1)
-                .w_px(50.0)
-                .h_px(20.0)
-                .focus_name("first")
+                .w(px(50.0))
+                .h(px(20.0))
+                .name("first")
                 .on_key_down(|_| Some("first".to_string())),
         )
         .children(show.then(|| {
             div()
                 .id(2)
-                .w_px(50.0)
-                .h_px(20.0)
+                .w(px(50.0))
+                .h(px(20.0))
                 .autofocus(true)
-                .focus_name("second")
+                .name("second")
                 .on_key_down(|_| Some("second".to_string()))
         }))
 }
@@ -1441,8 +1466,8 @@ fn plain_text_uses_the_default_font() {
 // ---------------------------------------------------------------- scale + exit space
 
 fn scaled_view(_: &Probe) -> Element<String> {
-    div().w_px(200.0).h_px(200.0).child(
-        div().w_px(100.0).h_px(40.0).bg(red()).rounded(2.0).animate(
+    div().w(px(200.0)).h(px(200.0)).child(
+        div().w(px(100.0)).h(px(40.0)).bg(red()).rounded(2.0).animate(
             gui_style::Animation::new(100.0)
                 .easing(gui_style::Easing::Linear)
                 .from(|k| k.scale(0.5))
@@ -1490,10 +1515,10 @@ fn list_view(p: &Probe) -> Element<String> {
         gui_style::ExitSpace::Release
     };
     let removed = p.log.iter().any(|l| l == "remove");
-    let item = |id: u32, c: gui_core::Color| div().id(id).w_px(100.0).h_px(20.0).bg(c);
+    let item = |id: u32, c: gui_core::Color| div().id(id).w(px(100.0)).h(px(20.0)).bg(c);
     div()
-        .w_px(200.0)
-        .h_px(200.0)
+        .w(px(200.0))
+        .h(px(200.0))
         .flex_col()
         .child(item(1, red()))
         .children((!removed).then(|| {
@@ -1561,15 +1586,15 @@ fn collapsing_space_shrinks_while_the_exit_plays() {
 fn glide_view(p: &Probe) -> Element<String> {
     let pushed = p.log.is_empty();
     div()
-        .w_px(200.0)
-        .h_px(200.0)
+        .w(px(200.0))
+        .h(px(200.0))
         .flex_col()
-        .children(pushed.then(|| div().id(1).w_px(100.0).h_px(20.0)))
+        .children(pushed.then(|| div().id(1).w(px(100.0)).h(px(20.0))))
         .child(
             div()
                 .id(2)
-                .w_px(100.0)
-                .h_px(20.0)
+                .w(px(100.0))
+                .h(px(20.0))
                 .bg(red())
                 .layout_transition(100.0),
         )
@@ -1609,16 +1634,16 @@ fn a_box_that_never_moves_does_not_animate() {
 fn auto_view(p: &Probe) -> Element<String> {
     let pushed = p.log.is_empty();
     div()
-        .w_px(200.0)
-        .h_px(200.0)
+        .w(px(200.0))
+        .h(px(200.0))
         .flex_col()
-        .animate_layout(100.0)
-        .children(pushed.then(|| div().id(1).w_px(100.0).h_px(20.0)))
-        .child(div().id(2).w_px(100.0).h_px(20.0).bg(red()))
+        .children_transition(100.0)
+        .children(pushed.then(|| div().id(1).w(px(100.0)).h(px(20.0))))
+        .child(div().id(2).w(px(100.0)).h(px(20.0)).bg(red()))
 }
 
 #[test]
-fn animate_layout_makes_every_child_glide() {
+fn children_transition_makes_every_child_glide() {
     let mut h = H::new(auto_view);
     let y_at = |h: &mut H, ms: u64| {
         h.ms = ms;
@@ -1638,15 +1663,15 @@ fn animate_layout_makes_every_child_glide() {
 fn spring_view(p: &Probe) -> Element<String> {
     let pushed = p.log.is_empty();
     div()
-        .w_px(200.0)
-        .h_px(200.0)
+        .w(px(200.0))
+        .h(px(200.0))
         .flex_col()
-        .children(pushed.then(|| div().id(1).w_px(100.0).h_px(20.0)))
+        .children(pushed.then(|| div().id(1).w(px(100.0)).h(px(20.0))))
         .child(
             div()
                 .id(2)
-                .w_px(100.0)
-                .h_px(20.0)
+                .w(px(100.0))
+                .h(px(20.0))
                 .bg(red())
                 .layout_transition(200.0)
                 .ease(gui_style::Easing::spring(0.6)),
@@ -1676,8 +1701,8 @@ fn a_spring_overshoots_then_settles() {
 }
 
 fn manual_view(_: &Probe) -> Element<String> {
-    div().w_px(200.0).h_px(200.0).child(
-        div().w_px(50.0).h_px(50.0).bg(Color::WHITE).animate_manual(
+    div().w(px(200.0)).h(px(200.0)).child(
+        div().w(px(50.0)).h(px(50.0)).bg(Color::WHITE).animate_manual(
             "fade",
             gui_style::Animation::new(100.0)
                 .easing(gui_style::Easing::Linear)
@@ -1759,10 +1784,10 @@ fn a_named_animation_seeks_changes_speed_and_reverses() {
 }
 
 fn rect_view(_: &Probe) -> Element<String> {
-    div().w_px(300.0).h_px(300.0).p(2.5).child(
+    div().w(px(300.0)).h(px(300.0)).p(2.5).child(
         div()
-            .w_px(100.0)
-            .h_px(40.0)
+            .w(px(100.0))
+            .h(px(40.0))
             .mt(5.0)
             .bg(Color::WHITE)
             .name("box"),
@@ -1781,14 +1806,14 @@ fn rect_of_reports_a_named_elements_window_rect() {
 }
 
 fn glass_view(_: &Probe) -> Element<String> {
-    div().w_px(300.0).h_px(200.0).bg(Color::WHITE).child(
+    div().w(px(300.0)).h(px(200.0)).bg(Color::WHITE).child(
         div()
-            .w_px(120.0)
-            .h_px(60.0)
+            .w(px(120.0))
+            .h(px(60.0))
             .rounded(4.0)
             .glass()
             .name("pane")
-            .child(div().w_px(40.0).h_px(20.0).lens()),
+            .child(div().w(px(40.0)).h(px(20.0)).lens()),
     )
 }
 
@@ -1831,10 +1856,10 @@ fn glass_and_lens_make_glass_draw_commands_in_paint_order() {
 }
 
 fn auto_text_view(_: &Probe) -> Element<String> {
-    div().w_px(300.0).h_px(200.0).child(
+    div().w(px(300.0)).h(px(200.0)).child(
         div()
-            .w_px(120.0)
-            .h_px(60.0)
+            .w(px(120.0))
+            .h(px(60.0))
             .glass()
             .name("auto")
             .text_on_glass(Color::hex(0xff0000), Color::hex(0x0000ff))
@@ -1882,10 +1907,10 @@ fn text_on_glass_follows_the_measured_backdrop_with_hysteresis() {
 
 fn themed_text_view(_: &Probe) -> Element<String> {
     let theme = Color::hex(0x00ff00);
-    div().w_px(300.0).h_px(200.0).child(
+    div().w(px(300.0)).h(px(200.0)).child(
         div()
-            .w_px(160.0)
-            .h_px(80.0)
+            .w(px(160.0))
+            .h(px(80.0))
             .glass()
             .name("themed")
             .text_on_glass(Color::hex(0xff0000), Color::hex(0x0000ff))
@@ -1921,24 +1946,24 @@ fn themed_text_follows_the_glass_but_explicit_color_wins() {
 }
 
 fn grid_panel_view(_: &Probe) -> Element<String> {
-    div().w_px(400.0).h_px(600.0).child(
+    div().w(px(400.0)).h(px(600.0)).child(
         div()
             .flex_col()
             .gap(3.0)
-            .w_full()
-            .h_full()
+            .w(full())
+            .h(full())
             .items_center()
             .justify_between()
-            .child(div().w_full().h_px(30.0))
+            .child(div().w(full()).h(px(30.0)))
             .child(
-                crate::virtual_grid(600, 112.0, 132.0, |_| div().w_px(50.0).h_px(50.0))
+                crate::virtual_grid(600, 112.0, 132.0, |_| div().w(px(50.0)).h(px(50.0)))
                     .name("g1")
-                    .w_full()
+                    .w(full())
                     .flex_1()
                     .cell_gap(8.0, 8.0)
                     .cell_stretch(true),
             )
-            .child(div().w_full().h_px(20.0)),
+            .child(div().w(full()).h(px(20.0))),
     )
 }
 
@@ -1956,13 +1981,13 @@ fn a_flex_1_grid_in_a_column_fills_the_free_height() {
 fn group_hover_view(_: &Probe) -> Element<String> {
     root().child(
         div()
-            .w_px(100.0)
-            .h_px(100.0)
+            .w(px(100.0))
+            .h(px(100.0))
             .on_click("card".to_string())
             .child(
                 div()
-                    .w_px(20.0)
-                    .h_px(20.0)
+                    .w(px(20.0))
+                    .h(px(20.0))
                     .bg(red())
                     .opacity(0.0)
                     .group_hover(|s| s.opacity(1.0)),
@@ -1985,10 +2010,10 @@ fn group_hover_shows_a_child_while_the_parent_is_hovered() {
 
 fn remote_style_view(_: &Probe) -> Element<String> {
     root().child(
-        div().name("card").w_px(100.0).h_px(100.0).child(
+        div().name("card").w(px(100.0)).h(px(100.0)).child(
             div()
-                .w_px(20.0)
-                .h_px(20.0)
+                .w(px(20.0))
+                .h(px(20.0))
                 .hover_of("card", |s| s.bg(red())),
         ),
     )
@@ -2013,10 +2038,10 @@ fn a_chain_runs_its_actions_in_order() {
     fn keys() -> Keymap<String> {
         Keymap::new()
             .bind("/", Action::focus("search"))
-            .bind_typing(
+            .bind(
                 "down",
                 Action::chain([Action::Blur, Action::msg("after-blur".to_string())]),
-            )
+            ).typing()
     }
     let mut h = H::with_keys(typing_view, keys);
     h.key(Key::Char('/'));
@@ -2036,8 +2061,8 @@ fn an_invalid_hotkey_is_skipped_not_a_panic() {
     fn view(_: &Probe) -> Element<String> {
         root().child(
             div()
-                .w_px(50.0)
-                .h_px(20.0)
+                .w(px(50.0))
+                .h(px(20.0))
                 .hotkey("bogus+key+")
                 .on_click("x".to_string()),
         )
@@ -2053,8 +2078,8 @@ fn probe_w(name: &'static str) -> Element<String> {
     // a widget whose width reports what it inherited: density*100 + text size
     crate::component(move |cx| {
         div()
-            .w_px(cx.density() as f32 * 100.0 + cx.text_size().unwrap_or(0.0) + 300.0)
-            .h_px(10.0)
+            .w(px(cx.density() as f32 * 100.0 + cx.text_size().unwrap_or(0.0) + 300.0))
+            .h(px(10.0))
             .name(name)
     })
 }
@@ -2097,9 +2122,9 @@ fn what_the_caller_sets_on_a_component_wins_and_provided_values_reach_it() {
             div().provide(9u32).child(
                 crate::component(|cx| {
                     let n = *cx.get::<u32>().expect("provided");
-                    div().w_px(n as f32).h_px(10.0).bg(red())
+                    div().w(px(n as f32)).h(px(10.0)).bg(red())
                 })
-                .h_px(33.0) // the caller's size wins over the widget's
+                .h(px(33.0)) // the caller's size wins over the widget's
                 .name("p"),
             ),
         )
@@ -2112,7 +2137,7 @@ fn what_the_caller_sets_on_a_component_wins_and_provided_values_reach_it() {
 #[test]
 fn a_component_keeps_its_clickability_and_identity_across_rebuilds() {
     fn view(_: &Probe) -> Element<String> {
-        root().child(crate::component(|_| div().w_px(40.0).h_px(20.0)).on_click("hit".to_string()))
+        root().child(crate::component(|_| div().w(px(40.0)).h(px(20.0))).on_click("hit".to_string()))
     }
     let mut h = H::new(view);
     h.click(10.0, 10.0);
@@ -2125,7 +2150,7 @@ fn a_component_keeps_its_clickability_and_identity_across_rebuilds() {
 // ---------------------------------------------------------------- toasts
 
 fn toast_page(_: &Probe) -> Element<String> {
-    root().child(div().w_px(50.0).h_px(20.0))
+    root().child(div().w(px(50.0)).h(px(20.0)))
 }
 
 fn paint_at(h: &mut H, ms: u64) -> Frame {
@@ -2275,12 +2300,12 @@ fn enter_once_plays_the_first_time_only() {
         root().child(if shown {
             div()
                 .id("cell")
-                .w_px(40.0)
-                .h_px(40.0)
+                .w(px(40.0))
+                .h(px(40.0))
                 .bg(red())
                 .enter_once(Animation::fade_in(100.0).easing(gui_style::Easing::Linear))
         } else {
-            div().w_px(1.0).h_px(1.0)
+            div().w(px(1.0)).h(px(1.0))
         })
     }
     let mut h = H::new(view);
@@ -2318,8 +2343,8 @@ fn vlist_view(_: &Probe) -> Element<String> {
                 .bg(red())
                 .on_pointer_down(move |_| Some(format!("row {i}")))
         })
-        .w_px(100.0)
-        .h_px(100.0),
+        .w(px(100.0))
+        .h(px(100.0)),
     )
 }
 
@@ -2396,8 +2421,8 @@ fn vgrid_view(_: &Probe) -> Element<String> {
             div().bg(red())
         })
         .cell_gap(5.0, 5.0)
-        .w_px(100.0)
-        .h_px(60.0),
+        .w(px(100.0))
+        .h(px(60.0)),
     )
 }
 
@@ -2426,8 +2451,8 @@ fn vcount_view(p: &Probe) -> Element<String> {
     let n = if p.log.is_empty() { 1000 } else { 3 };
     root().child(
         crate::virtual_list(n, 20.0, |_| div().bg(red()))
-            .w_px(100.0)
-            .h_px(100.0),
+            .w(px(100.0))
+            .h(px(100.0)),
     )
 }
 
@@ -2447,12 +2472,12 @@ fn big_grid_view(_: &Probe) -> Element<String> {
             div()
                 .flex_col()
                 .gap(1.0)
-                .child(div().w_px(120.0).h_px(110.0).bg(red()))
+                .child(div().w(px(120.0)).h(px(110.0)).bg(red()))
                 .child(text(format!("image {i}.png")))
         })
         .cell_gap(8.0, 8.0)
-        .w_px(1000.0)
-        .h_px(700.0),
+        .w(px(1000.0))
+        .h(px(700.0)),
     )
 }
 
@@ -2478,28 +2503,135 @@ fn big_grid_frame_cost() {
     );
 }
 
+// ---------------------------------------------------------------- benchmarks
+//
+// Run with real numbers (release, real taffy): `cargo test -p gui-ui --release bench_ -- --ignored
+// --nocapture`. Each prints the cost of one frame that rebuilds `view()` and lays the tree out, as
+// every event does.
+
+fn bench_frames(name: &str, build: fn(&Probe) -> Element<String>) {
+    let mut h = H::new(build);
+    let n = 100;
+    let t = Instant::now();
+    for _ in 0..n {
+        h.ui.invalidate();
+        h.ms += 16;
+        h.frame();
+    }
+    println!("{name}: {:.3} ms per rebuilt frame", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+}
+
+fn flat_rows_view(rows: usize) -> Element<String> {
+    let mut col = div().flex_col().gap(1.0);
+    for i in 0..rows {
+        col = col.child(
+            div()
+                .id(i)
+                .flex_row()
+                .gap(2.0)
+                .p(2.0)
+                .bg(red())
+                .hover(|s| s.bg(red()))
+                .child(text(format!("row {i}")))
+                .child(div().flex_1())
+                .child(text("detail")),
+        );
+    }
+    root().child(col.overflow_y_scroll().w(px(400.0)).h(px(600.0)))
+}
+
+fn deep_view(depth: usize, fan: usize) -> Element<String> {
+    fn level(d: usize, fan: usize) -> Element<String> {
+        let mut e = div().flex_col().p(0.5).bg(red());
+        if d == 0 {
+            return e.child(text("leaf"));
+        }
+        for _ in 0..fan {
+            e = e.child(level(d - 1, fan));
+        }
+        e
+    }
+    root().child(level(depth, fan))
+}
+
+#[test]
+#[ignore]
+fn bench_flat_1k_rows() {
+    bench_frames("1,000 plain rows", |_| flat_rows_view(1000));
+}
+
+#[test]
+#[ignore]
+fn bench_flat_10k_rows() {
+    bench_frames("10,000 plain rows", |_| flat_rows_view(10_000));
+}
+
+#[test]
+#[ignore]
+fn bench_deep_tree() {
+    bench_frames("tree, depth 8, fan-out 3 (13k nodes)", |_| deep_view(8, 3));
+}
+
+#[test]
+#[ignore]
+fn bench_element_size() {
+    println!(
+        "size_of Element = {} bytes, StyleRefinement = {} bytes",
+        std::mem::size_of::<Element<String>>(),
+        std::mem::size_of::<gui_style::StyleRefinement>()
+    );
+}
+
+/// Splits the cost of a frame: constructing the `Element` tree alone, with no UI or layout.
+#[test]
+#[ignore]
+fn bench_build_only_deep_tree() {
+    let n = 20;
+    let t = Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(deep_view(8, 3));
+    }
+    println!(
+        "tree, depth 8, fan-out 3: {:.3} ms to construct the elements alone",
+        t.elapsed().as_secs_f64() * 1000.0 / n as f64
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_variable_height_list_100k() {
+    bench_frames("virtual list, 100,000 rows of varying height", |_| {
+        root().child(
+            crate::virtual_list(100_000, 28.0, |i| div().id(i).bg(red()).child(text(format!("{i}"))))
+                .row_heights(|i| 20.0 + (i % 5) as f32 * 8.0)
+                .w(px(400.0))
+                .h(px(600.0)),
+        )
+    });
+}
+
 // ---------------------------------------------------------------- shortcuts
 
 fn typing_view(_: &Probe) -> Element<String> {
     root()
         .child(
             div()
-                .w_px(100.0)
-                .h_px(30.0)
+                .w(px(100.0))
+                .h(px(30.0))
                 .name("search")
                 .on_char(|c| Some(format!("char:{c}"))),
         )
         .child(
             div()
-                .w_px(100.0)
-                .h_px(30.0)
+                .w(px(100.0))
+                .h(px(30.0))
                 .name("btn")
                 .on_click("pressed".to_string()),
         )
         .child(
             div()
-                .w_px(100.0)
-                .h_px(30.0)
+                .w(px(100.0))
+                .h(px(30.0))
                 .hotkey("f2")
                 .on_click("f2".to_string()),
         )
@@ -2511,9 +2643,9 @@ fn typing_keys() -> Keymap<String> {
         .bind("alt+right", Action::msg("next".to_string()))
         .bind("ctrl+b", Action::press("btn"))
         .bind("a", Action::msg("plain-a".to_string()))
-        .bind_typing("esc", Action::msg("esc".to_string()))
+        .bind("esc", Action::msg("esc".to_string())).typing()
         .bind("alt+left", Action::msg("prev".to_string()))
-        .bind_repeat("alt+up", Action::msg("up".to_string()))
+        .bind("alt+up", Action::msg("up".to_string())).repeat()
 }
 
 fn alt() -> Modifiers {
@@ -2552,7 +2684,7 @@ fn plain_shortcuts_stay_quiet_while_typing() {
     h.key(Key::Char('/')); // not a shortcut now: typed
     h.send(Event::Char('/'));
     assert_eq!(h.log(), ["char:a", "char:/"]);
-    h.key(Key::Escape); // bind_typing still fires
+    h.key(Key::Escape); // typing() still fires
     assert_eq!(h.log().last(), Some(&"esc"));
 }
 
@@ -2597,7 +2729,7 @@ fn held_keys_repeat_only_for_repeating_binds() {
         })
     };
     h.send(rep(Key::Right, alt())); // bind: not repeated
-    h.send(rep(Key::Up, alt())); // bind_repeat: fires
+    h.send(rep(Key::Up, alt())); // repeat(): fires
     assert_eq!(h.log(), ["up"]);
 }
 
@@ -2622,8 +2754,8 @@ fn grid_view(p: &Probe) -> Element<String> {
     root()
         .child(
             div()
-                .w_px(100.0)
-                .h_px(20.0)
+                .w(px(100.0))
+                .h(px(20.0))
                 .name("search")
                 .on_char(|c| Some(format!("char:{c}"))),
         )
@@ -2643,7 +2775,7 @@ fn grid_view(p: &Probe) -> Element<String> {
 fn grid_keys() -> Keymap<String> {
     Keymap::new()
         .bind("g", Action::focus("grid"))
-        .bind_typing_repeat("down", Action::nav("grid", Nav::Down))
+        .bind("down", Action::nav("grid", Nav::Down)).typing().repeat()
         .bind("enter", Action::press("grid"))
 }
 
@@ -2711,7 +2843,7 @@ fn a_keymap_can_drive_the_grid_from_the_search_box() {
     h.key(Key::Tab); // focus moves on (grid -> search wraps around the two stops)
     h.send(Event::Char('k'));
     assert_eq!(h.log().last(), Some(&"char:k"), "search should have focus");
-    h.key(Key::Down); // bind_typing: moves the grid cursor, focus stays
+    h.key(Key::Down); // typing(): moves the grid cursor, focus stays
     h.send(Event::Char('m'));
     assert_eq!(h.log(), ["char:k", "active:0", "char:m"]);
 }
@@ -2719,7 +2851,7 @@ fn a_keymap_can_drive_the_grid_from_the_search_box() {
 #[test]
 fn enter_through_the_keymap_activates_the_cursor_cell() {
     let mut h = H::with_keys(grid_view, || {
-        Keymap::new().bind_typing("enter", Action::press("grid"))
+        Keymap::new().bind("enter", Action::press("grid")).typing()
     });
     h.key(Key::Tab); // search box
     h.key(Key::Tab); // grid
@@ -2736,8 +2868,8 @@ fn enter_through_the_keymap_activates_the_cursor_cell() {
 fn text_takes_the_color_of_the_nearest_ancestor_that_set_one() {
     fn v(_: &Probe) -> Element<String> {
         div()
-            .w_px(100.0)
-            .h_px(50.0)
+            .w(px(100.0))
+            .h(px(50.0))
             .text_color(Color::hex(0xff0000))
             .child(text("x"))
     }
@@ -2755,8 +2887,8 @@ fn text_takes_the_color_of_the_nearest_ancestor_that_set_one() {
 fn a_text_color_of_its_own_beats_the_inherited_one() {
     fn v(_: &Probe) -> Element<String> {
         div()
-            .w_px(100.0)
-            .h_px(50.0)
+            .w(px(100.0))
+            .h(px(50.0))
             .text_color(Color::hex(0xff0000))
             .child(div().text_color(Color::hex(0x00ff00)).child(text("a")))
             .child(text("b").text_color(Color::hex(0x0000ff)))
@@ -2784,22 +2916,22 @@ fn a_text_color_of_its_own_beats_the_inherited_one() {
 fn hover_view(_: &Probe) -> Element<String> {
     root().child(
         div()
-            .w_px(100.0)
-            .h_px(40.0)
+            .w(px(100.0))
+            .h(px(40.0))
             .on_mouse_enter("enter parent".to_string())
             .on_mouse_leave("leave parent".to_string())
             .child(
                 div()
-                    .w_px(50.0)
-                    .h_px(40.0)
+                    .w(px(50.0))
+                    .h(px(40.0))
                     .on_mouse_enter("enter a".to_string())
                     .on_mouse_leave("leave a".to_string())
                     .on_mouse_move(|e| Some(format!("move a {:.0}", e.local.x))),
             )
             .child(
                 div()
-                    .w_px(50.0)
-                    .h_px(40.0)
+                    .w(px(50.0))
+                    .h(px(40.0))
                     .on_mouse_enter("enter b".to_string()),
             ),
     )
@@ -2831,19 +2963,19 @@ fn vis_view(_: &Probe) -> Element<String> {
     root()
         .child(
             div()
-                .w_px(50.0)
-                .h_px(20.0)
+                .w(px(50.0))
+                .h(px(20.0))
                 .visibility(Invisible)
                 .on_click("a".to_string()),
         )
         .child(
             div()
-                .w_px(50.0)
-                .h_px(20.0)
+                .w(px(50.0))
+                .h(px(20.0))
                 .visibility(Hidden)
                 .on_click("b".to_string()),
         )
-        .child(div().w_px(50.0).h_px(20.0).on_click("c".to_string()))
+        .child(div().w(px(50.0)).h(px(20.0)).on_click("c".to_string()))
 }
 
 #[test]
@@ -2857,7 +2989,7 @@ fn hidden_and_invisible_get_no_events_and_hidden_takes_no_space() {
 }
 
 fn tip_view(_: &Probe) -> Element<String> {
-    root().child(div().w_px(50.0).h_px(20.0).tooltip("hello tip"))
+    root().child(div().w(px(50.0)).h(px(20.0)).tooltip("hello tip"))
 }
 
 fn has_tip(h: &mut H) -> bool {
@@ -2887,11 +3019,11 @@ fn tall(_: &Probe) -> Element<String> {
     root().child(
         div()
             .id("sc")
-            .w_px(100.0)
-            .h_px(100.0)
+            .w(px(100.0))
+            .h(px(100.0))
             .overflow_y_scroll()
             .scrollbar_track_click(true)
-            .child(div().w_px(80.0).h_px(1000.0).on_click("inner".to_string())),
+            .child(div().w(px(80.0)).h(px(1000.0)).on_click("inner".to_string())),
     )
 }
 
@@ -2918,11 +3050,11 @@ fn clicking_the_scrollbar_track_pages_toward_the_pointer() {
 fn edge_view(_: &Probe) -> Element<String> {
     root().child(
         div()
-            .w_px(100.0)
-            .h_px(100.0)
+            .w(px(100.0))
+            .h(px(100.0))
             .overflow_y_scroll()
             .scroll_edge(Color::WHITE, 20.0)
-            .child(div().w_px(80.0).h_px(1000.0)),
+            .child(div().w(px(80.0)).h(px(1000.0))),
     )
 }
 
@@ -2977,10 +3109,10 @@ fn widget_ids_differ_in_a_loop_and_survive_rebuilds() {
 
 fn effect_view(_: &Probe) -> Element<String> {
     div()
-        .w_px(100.0)
-        .h_px(50.0)
-        .child(div().w_px(100.0).h_px(50.0).effect("fx-test"))
-        .child(div().w_px(10.0).h_px(10.0).effect(gui_core::fx::Effect::new("fx-still").still()))
+        .w(px(100.0))
+        .h(px(50.0))
+        .child(div().w(px(100.0)).h(px(50.0)).effect("fx-test"))
+        .child(div().w(px(10.0)).h(px(10.0)).effect(gui_core::fx::Effect::new("fx-still").still()))
 }
 
 fn effects(h: &mut H) -> Vec<(String, f32)> {
@@ -3031,15 +3163,15 @@ fn the_window_wide_effect_is_last() {
 
 fn click_fx_view(_: &Probe) -> Element<String> {
     div()
-        .w_px(100.0)
-        .h_px(50.0)
+        .w(px(100.0))
+        .h(px(50.0))
         .effect_on_click(gui_core::fx::Effect::new("fx-click"))
 }
 
 fn once_fx_view(_: &Probe) -> Element<String> {
     div()
-        .w_px(100.0)
-        .h_px(50.0)
+        .w(px(100.0))
+        .h(px(50.0))
         .effect(gui_core::fx::Effect::new("fx-once").duration_ms(100.0))
 }
 
@@ -3096,18 +3228,18 @@ fn prio_view(p: &Probe) -> Element<String> {
         .overlay_if(is_dialog_open(p), || {
             Overlay::new(
                 div()
-                    .w_px(80.0)
-                    .h_px(60.0)
-                    .child(div().w_px(80.0).h_px(20.0).hotkey("f3").on_click("dialog-f3".to_string())),
+                    .w(px(80.0))
+                    .h(px(60.0))
+                    .child(div().w(px(80.0)).h(px(20.0)).hotkey("f3").on_click("dialog-f3".to_string())),
                 Placement::Center,
             )
             .modal()
         })
-        .child(div().w_px(100.0).h_px(30.0).on_click("open".to_string()))
-        .child(div().w_px(100.0).h_px(20.0).hotkey("f3").on_click("page-f3".to_string()))
-        .child(div().w_px(100.0).h_px(20.0).hotkey("f4").on_click("page-f4".to_string()))
-        .child(div().w_px(100.0).h_px(20.0).hotkey("f7").on_click("first-f7".to_string()))
-        .child(div().w_px(100.0).h_px(20.0).hotkey("f7").on_click("second-f7".to_string()))
+        .child(div().w(px(100.0)).h(px(30.0)).on_click("open".to_string()))
+        .child(div().w(px(100.0)).h(px(20.0)).hotkey("f3").on_click("page-f3".to_string()))
+        .child(div().w(px(100.0)).h(px(20.0)).hotkey("f4").on_click("page-f4".to_string()))
+        .child(div().w(px(100.0)).h(px(20.0)).hotkey("f7").on_click("first-f7".to_string()))
+        .child(div().w(px(100.0)).h(px(20.0)).hotkey("f7").on_click("second-f7".to_string()))
 }
 
 fn prio_keys() -> Keymap<String> {
@@ -3165,8 +3297,8 @@ fn view_cx_reports_focus_by_name() {
 fn shift_drag_view(_: &Probe) -> Element<String> {
     root().child(
         div()
-            .w_px(100.0)
-            .h_px(30.0)
+            .w(px(100.0))
+            .h(px(30.0))
             .on_pointer_down(|e| Some(format!("down shift={}", e.mods.shift)))
             .on_pointer_drag(|e| Some(format!("drag shift={}", e.mods.shift))),
     )
@@ -3195,7 +3327,7 @@ fn shift_pressed_or_released_mid_drag_reaches_the_drag_handler_at_once() {
 // ---- line_clamp / truncate
 
 fn clamp_in(el: Element<String>) -> Element<String> {
-    root().child(div().w_px(100.0).flex_col().child(el).child(text("next")))
+    root().child(div().w(px(100.0)).flex_col().child(el).child(text("next")))
 }
 
 fn run(v: fn(&Probe) -> Element<String>) -> Vec<(String, f32)> {
@@ -3253,11 +3385,11 @@ fn style_closure_and_when_set_styles_in_one_go() {
 
 fn change_view(p: &Probe) -> Element<String> {
     root()
-        .child(div().w_px(50.0).h_px(20.0).on_click("tab".to_string()))
+        .child(div().w(px(50.0)).h(px(20.0)).on_click("tab".to_string()))
         .child(
             div()
-                .w_px(100.0)
-                .h_px(40.0)
+                .w(px(100.0))
+                .h(px(40.0))
                 .effect_on_change(p.log.len(), gui_core::fx::Effect::new("x").duration_ms(500.0)),
         )
 }
@@ -3290,9 +3422,9 @@ fn effect_on_change_plays_when_the_value_changes_and_not_at_first() {
 fn mods_view(_: &Probe) -> Element<String> {
     root().child(
         div()
-            .w_px(50.0)
-            .h_px(20.0)
-            .on_click_mods(|m| format!("ctrl={} shift={}", m.ctrl, m.shift)),
+            .w(px(50.0))
+            .h(px(20.0))
+            .on_click_with(|| { let m = gui_core::modifiers(); format!("ctrl={} shift={}", m.ctrl, m.shift) }),
     )
 }
 
@@ -3318,12 +3450,13 @@ fn row_height(i: usize) -> f32 {
 
 fn vheights_view(_: &Probe) -> Element<String> {
     root().child(
-        crate::virtual_list_heights(1000, row_height, |i| {
+        crate::virtual_list(1000, 28.0, |i| {
             BUILT.with(|b| b.borrow_mut().push(i));
             div().bg(red()).on_pointer_down(move |_| Some(format!("row {i}")))
         })
-        .w_px(100.0)
-        .h_px(100.0),
+        .row_heights(row_height)
+        .w(px(100.0))
+        .h(px(100.0)),
     )
 }
 
@@ -3359,8 +3492,8 @@ fn focus_cells_view(p: &Probe) -> Element<String> {
     root().child(
         crate::virtual_list(50, 20.0, |i| div().bg(red()).focusable().name(format!("c{i}")))
             .on_cell_active(|i| format!("active:{i}"))
-            .w_px(100.0)
-            .h_px(100.0),
+            .w(px(100.0))
+            .h(px(100.0)),
     )
 }
 
@@ -3381,15 +3514,15 @@ fn cell_overlay_view(p: &Probe) -> Element<String> {
             let c = div().bg(red()).on_click(if i == 1 { "open".to_string() } else { "x".to_string() });
             if i == 1 && open {
                 c.overlay(Overlay::new(
-                    div().w_px(30.0).h_px(30.0).on_click("inner".to_string()),
+                    div().w(px(30.0)).h(px(30.0)).on_click("inner".to_string()),
                     Placement::Center,
                 ))
             } else {
                 c
             }
         })
-        .w_px(100.0)
-        .h_px(100.0),
+        .w(px(100.0))
+        .h(px(100.0)),
     )
 }
 
@@ -3417,8 +3550,8 @@ fn cell_builders_see_which_way_the_list_scrolls() {
                 DIRS.with(|d| d.borrow_mut().push(crate::scroll_direction()));
                 div().bg(red())
             })
-            .w_px(100.0)
-            .h_px(100.0),
+            .w(px(100.0))
+            .h(px(100.0)),
         )
     });
     let wheel = |h: &mut H, dy: f32| {
@@ -3438,15 +3571,15 @@ fn cell_builders_see_which_way_the_list_scrolls() {
 fn typing_dialog_view(p: &Probe) -> Element<String> {
     root().overlay_if(is_dialog_open(p), || {
         Overlay::new(
-            div().w_px(80.0).h_px(60.0).child(
-                div().w_px(80.0).h_px(20.0).focusable().on_char(|_| None).name("field"),
+            div().w(px(80.0)).h(px(60.0)).child(
+                div().w(px(80.0)).h(px(20.0)).focusable().on_char(|_| None).name("field"),
             ),
             Placement::Center,
         )
         .modal()
         .on_dismiss("close".to_string())
     })
-    .child(div().w_px(100.0).h_px(30.0).on_click("open".to_string()))
+    .child(div().w(px(100.0)).h(px(30.0)).on_click("open".to_string()))
 }
 
 #[test]
@@ -3461,7 +3594,7 @@ fn esc_closes_a_dialog_while_a_field_in_it_has_the_focus() {
 #[test]
 fn a_global_typing_bind_fires_in_a_dialog_with_a_field() {
     let mut h = H::with_keys(typing_dialog_view, || {
-        Keymap::new().bind_typing("esc", Action::msg("esc".to_string())).global()
+        Keymap::new().bind("esc", Action::msg("esc".to_string())).typing().global()
     });
     h.click(10.0, 10.0);
     h.ui.focus_named("field");
@@ -3472,7 +3605,7 @@ fn a_global_typing_bind_fires_in_a_dialog_with_a_field() {
 #[test]
 fn a_plain_typing_bind_is_silent_behind_a_modal_dialog() {
     let mut h = H::with_keys(typing_dialog_view, || {
-        Keymap::new().bind_typing("esc", Action::msg("esc".to_string()))
+        Keymap::new().bind("esc", Action::msg("esc".to_string())).typing()
     });
     h.click(10.0, 10.0);
     h.ui.focus_named("field");
@@ -3494,12 +3627,12 @@ fn the_last_effect_call_wins_with_its_own_trigger() {
 }
 
 #[test]
-fn a_focused_field_gets_its_keys_before_bind_typing_shortcuts() {
+fn a_focused_field_gets_its_keys_before_typing_shortcuts() {
     fn view(_: &Probe) -> Element<String> {
         root().child(
             div()
-                .w_px(100.0)
-                .h_px(30.0)
+                .w(px(100.0))
+                .h(px(30.0))
                 .name("f")
                 .on_char(|c| Some(format!("char:{c}")))
                 .on_key_down(|k| match k.key {
@@ -3512,9 +3645,9 @@ fn a_focused_field_gets_its_keys_before_bind_typing_shortcuts() {
     fn keys() -> Keymap<String> {
         Keymap::new()
             .bind("/", Action::focus("f"))
-            .bind_typing("left", Action::msg("map-left".to_string()))
-            .bind_typing("enter", Action::msg("map-enter".to_string()))
-            .bind_typing("esc", Action::msg("map-esc".to_string()))
+            .bind("left", Action::msg("map-left".to_string())).typing()
+            .bind("enter", Action::msg("map-enter".to_string())).typing()
+            .bind("esc", Action::msg("map-esc".to_string())).typing()
     }
     let mut h = H::with_keys(view, keys);
     h.key(Key::Char('/'));
@@ -3529,11 +3662,121 @@ fn enter_in_a_field_without_a_handler_does_not_reach_a_typing_shortcut() {
     let mut h = H::with_keys(typing_view, || {
         Keymap::new()
             .bind("/", Action::focus("search"))
-            .bind_typing("enter", Action::msg("map-enter".to_string()))
+            .bind("enter", Action::msg("map-enter".to_string())).typing()
     });
     h.key(Key::Enter); // nothing focused: the shortcut runs
     assert_eq!(h.log(), ["map-enter"]);
     h.key(Key::Char('/'));
     h.key(Key::Enter);
     assert_eq!(h.log(), ["map-enter"]);
+}
+
+#[test]
+fn virtual_list_with_hands_the_snapshot_to_every_row() {
+    fn view(_: &Probe) -> Element<String> {
+        let snap = std::rc::Rc::new(vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+        root().child(
+            crate::virtual_list_with(snap, 3, 20.0, |s, i| {
+                let label = s[i].clone();
+                div().bg(red()).on_pointer_down(move |_| Some(format!("row {label}")))
+            })
+            .w(px(100.0))
+            .h(px(100.0)),
+        )
+    }
+    let mut h = H::new(view);
+    h.down(10.0, 30.0);
+    assert_eq!(h.log(), ["row b"]);
+}
+
+#[test]
+fn on_hover_reports_enter_and_leave_in_one_handler() {
+    fn view(_: &Probe) -> Element<String> {
+        root().child(
+            div().w(px(50.0)).h(px(50.0)).bg(red()).on_hover(|on| format!("hover {on}")),
+        )
+    }
+    let mut h = H::new(view);
+    h.mv(10.0, 10.0);
+    h.mv(200.0, 200.0);
+    assert_eq!(h.log(), ["hover true", "hover false"]);
+}
+
+fn covered_button(through: bool) -> Element<String> {
+    root()
+        .child(
+            div()
+                .w(px(50.0))
+                .h(px(50.0))
+                .bg(red())
+                .on_click("below".to_string())
+                .on_hover(|on| format!("hover {on}")),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(0.0)
+                .top(0.0)
+                .w(px(50.0))
+                .h(px(50.0))
+                .bg(red())
+                .click_through(through),
+        )
+}
+
+#[test]
+fn a_click_through_overlay_lets_the_pointer_reach_what_is_below() {
+    // a plain overlay covers the button: it neither clicks nor hovers
+    let mut h = H::new(|_: &Probe| covered_button(false));
+    h.mv(10.0, 10.0);
+    h.click(10.0, 10.0);
+    assert!(h.log().is_empty(), "{:?}", h.log());
+    // click-through: the button underneath gets both
+    let mut h = H::new(|_: &Probe| covered_button(true));
+    h.mv(10.0, 10.0);
+    h.click(10.0, 10.0);
+    assert_eq!(h.log(), ["hover true", "below"]);
+}
+
+fn scaled_box(k: f32, origin: Option<(f32, f32)>) -> Element<String> {
+    let b = div()
+        .absolute()
+        .right(0.0)
+        .bottom(0.0)
+        .w(px(100.0))
+        .h(px(50.0))
+        .bg(red())
+        .scale(k);
+    root().w(px(200.0)).h(px(200.0)).child(match origin {
+        Some((x, y)) => b.scale_origin(x, y),
+        None => b,
+    })
+}
+
+#[test]
+fn scale_holds_the_center_still_unless_given_an_origin() {
+    let boxed = |k: f32, origin: Option<(f32, f32)>| {
+        let mut h = H::new(match (k, origin) {
+            (k, None) if k == 1.0 => |_: &Probe| scaled_box(1.0, None),
+            (_, None) => |_: &Probe| scaled_box(0.5, None),
+            _ => |_: &Probe| scaled_box(0.5, Some((1.0, 1.0))),
+        });
+        cmds_of(&mut h)
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::Rect { rect, color, .. } if *color == red() => Some(*rect),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let full = boxed(1.0, None);
+    let mid = boxed(0.5, None);
+    let corner = boxed(0.5, Some((1.0, 1.0)));
+    for r in [mid, corner] {
+        assert_eq!((r.w, r.h), (full.w / 2.0, full.h / 2.0));
+    }
+    // default: the center stays where it was
+    assert_eq!((mid.x + mid.w / 2.0, mid.y + mid.h / 2.0), (full.x + full.w / 2.0, full.y + full.h / 2.0));
+    // origin (1, 1): the bottom-right corner stays
+    assert_eq!((corner.x + corner.w, corner.y + corner.h), (full.x + full.w, full.y + full.h));
 }

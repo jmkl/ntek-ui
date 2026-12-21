@@ -7,6 +7,7 @@ use gui_ui::{Element, Widget, WidgetCx, div, icon, text};
 use crate::built::{Built, WidgetExt};
 use crate::theme as t;
 use crate::tone::{Tone, Variant, paint};
+use gui_style::{frac};
 
 /// A button: a label, an icon, or both. Tone and variant choose the colors (the default is
 /// the solid primary button); `.disabled(true)` greys it and stops clicks.
@@ -101,7 +102,7 @@ impl<M: Clone + 'static> Widget<M> for Button<M> {
                         .left(inset)
                         .right(inset)
                         .top(0.4)
-                        .h_frac(0.36)
+                        .h(frac(0.36))
                         .rounded_full()
                         .gradient_y(
                             gui_core::Color::WHITE.with_alpha(0.30),
