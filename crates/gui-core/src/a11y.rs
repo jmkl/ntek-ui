@@ -3,7 +3,7 @@
 //! * **Reduce motion** (Settings → Accessibility → Visual effects → Animation effects off):
 //!   transitions and one-shot animations jump to their end state at once. Looping animations
 //!   (spinners) keep running, they are feedback, not decoration.
-//! * **Reduce transparency** (Transparency effects off): HyperGlass switches itself off, so
+//! * **Reduce transparency** (Transparency effects off): translucent surfaces (`surface_alpha`) draw opaque, so
 //!   widgets draw their ordinary opaque look.
 //! * **High contrast** (a contrast theme on): borders and separators use the text color.
 //!

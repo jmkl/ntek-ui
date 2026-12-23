@@ -542,9 +542,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
         let handle_c = handle_color.unwrap_or(accent);
         let rail_c = t::surface_hi();
         let thumb = sp.thumb;
-        // HyperGlass: flat white pill knobs (1.6:1), like the slider and toggle
-        let kw = if crate::hyper::active() { 1.6 } else { 1.0 };
-        let tw = thumb * kw;
+        let tw = thumb;
         let half = tw * SCALE / 2.0;
         // stops alone replace the grid; stops with an explicit step add to it
         let grid = Rc::new(Grid {
@@ -637,23 +635,19 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .h(thumb)
                 .rounded_full()
                 .bg(Color::WHITE)
-                .border(if kw > 1.0 { 0.0 } else { 2.0 })
+                .border(2.0)
                 .border_color(handle_c)
                 .shadow(
                     0.0,
                     if act { 3.0 } else { 1.0 },
-                    if act { 12.0 } else if kw > 1.0 { 6.0 } else { 3.0 },
-                    t::shadow().with_alpha(if kw > 1.0 && !act { 0.30 } else { 1.0 }),
+                    if act { 12.0 } else { 3.0 },
+                    t::shadow(),
                 )
                 // the handle grows while it is held: a paint-only scale, so dragging never re-runs layout
                 .scale(if act { 1.25 } else { 1.0 })
                 .focus(|s| s.border_color(t::focus()))
                 .transition(120.0)
                 .disabled(disabled);
-            if act && kw > 1.0 {
-                // HyperGlass: the held knob turns to clear glass
-                h = h.bg(Color::TRANSPARENT).glass_with(crate::hyper::lens());
-            }
             if !disabled {
                 h = h.focusable().on_key_down(move |k| {
                     let to = match k.key {
@@ -856,9 +850,8 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                         .tooltip(fmt(v))
                         .child(gui_ui::icon(arrow.clone()).tint(c).w(px(8.0)).h(px(6.0)).mt(0.5));
                     if labeled {
-                        col = col.child(text(fmt(v)).nowrap().text_size(small).text_color_themed(
+                        col = col.child(text(fmt(v)).nowrap().text_size(small).text_color(
                             if on { t::text() } else { t::muted() },
-                            if on { 1.0 } else { 0.65 },
                         ));
                     }
                     if !disabled && n > 0 {

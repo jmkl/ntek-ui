@@ -191,7 +191,7 @@ Important behaviors:
 **Output**
 
 15. Return `vec4<f32>`; keep the alpha you read from `scene` (`return vec4<f32>(rgb, base.a)`) unless you
-    deliberately fade the content. On a transparent (glass) window the alpha matters.
+    deliberately fade the content. On a transparent window the alpha matters.
 16. The result **replaces** the pixel. To "add" an effect on top, read `scene(uv)` first and blend with
     `mix`.
 17. Avoid `NaN`: `normalize(vec2<f32>(0.0))`, `pow(negative, y)`, `0.0 / 0.0` give garbage. Add a tiny offset:

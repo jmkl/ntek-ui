@@ -756,7 +756,7 @@ impl<M> Element<M> {
     /// Style another element by its `name`, driven by this element's state: while `on` holds
     /// here, `f`'s style is laid over the element called `target` (anywhere in the view, a
     /// parent, a sibling, a distant panel). Visual properties only (colors, border, opacity,
-    /// shadow, glass, ...): layout does not change. `.transition(..)` on the target eases it.
+    /// shadow, ...): layout does not change. `.transition(..)` on the target eases it.
     ///
     /// ```ignore
     /// div().name("card").transition(140.0)
@@ -826,7 +826,7 @@ impl<M> Element<M> {
         self
     }
 
-    /// The scroll edge effect of Liquid Glass for a scroll container: where content has scrolled
+    /// The scroll edge effect for a scroll container: where content has scrolled
     /// under an edge, that edge fades into `color` (use the container's or the bar's background)
     /// over `size` logical px, so content slides softly under bars and headers instead of being
     /// cut off. The fade grows in with the first `size` px of scrolling and is absent when

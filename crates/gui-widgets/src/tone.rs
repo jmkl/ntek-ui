@@ -74,9 +74,6 @@ pub(crate) struct Paint {
 }
 
 pub(crate) fn paint(tone: Tone, variant: Variant) -> Paint {
-    if crate::hyper::active() {
-        return crate::hyper::paint(tone, variant);
-    }
     let c = tone.color();
     match variant {
         Variant::Solid => Paint {

@@ -2,11 +2,14 @@
 
 use gui_core::{Color, WindowRole};
 use gui_style::Styled;
-use gui_ui::{Element, Widget, WidgetCx, div, text};
+use gui_ui::{Element, Widget, WidgetCx, div, icon, text};
 
 use crate::built::{Built, WidgetExt};
 use crate::theme as t;
 use gui_style::{full};
+
+const CLOSE_SVG: &str = r#"<svg viewBox="0 0 10 10" fill="none" stroke="currentColor"
+  stroke-width="1"><path d="M0 0L10 10M10 0L0 10"/></svg>"#;
 
 /// One of the three caption buttons. It sends no message: its `window_role` makes the OS
 /// treat it as the real thing (and the platform layer performs the action).
@@ -54,10 +57,11 @@ impl<M: 'static> Widget<M> for Titlebar<M> {
             )
             .child(line().absolute().left(0.5).top(0.0).w(2.0).h(0.25))
             .child(line().absolute().left(2.25).top(0.0).w(0.25).h(2.0));
-        let close = text("\u{d7}")
-            .text_size(20.0)
-            .text_color(t::text())
-            .nowrap();
+        // drawn, not a font glyph: a "×" sits on the font's baseline and never lines up with
+        // the other two icons. Same 10 px box and 1 px stroke as they have.
+        let close = icon(gui_core::icon_svg(CLOSE_SVG))
+            .size(2.5)
+            .text_color(t::text());
 
         div()
             .w(full())

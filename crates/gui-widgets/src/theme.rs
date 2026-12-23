@@ -21,8 +21,7 @@
 //! t::apply("brand");
 //! ```
 //!
-//! Built in: `dark`, `light`, `ocean` (dark), `sand` (light), `glass` / `glass-light` (popups,
-//! toasts and selected tabs are frosted glass). The flat accessors
+//! Built in: `dark`, `light`, `ocean` (dark), `sand` (light). The flat accessors
 //! (`theme::surface()`, `theme::muted()`, `theme::accent()` = primary, `theme::danger()` =
 //! error, ...) are derived from the tokens for the widgets' own use and still work.
 
@@ -166,7 +165,7 @@ impl Default for Metrics {
     }
 }
 
-/// A complete theme: name, light/dark flag, colors, metrics, shadow and optional glass. Register with `define`, activate with `apply`.
+/// A complete theme: name, light/dark flag, colors, metrics, shadow and optional translucent surfaces. Register with `define`, activate with `apply`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeDef {
     /// the name `apply` takes
@@ -179,32 +178,25 @@ pub struct ThemeDef {
     pub metrics: Metrics,
     /// shadow color of elevated surfaces
     pub shadow: Color,
-    /// `Some`: popups (menus, dropdowns, dialogs), toasts and selected tabs are frosted glass
-    /// with these settings instead of solid surfaces (`glass()`, `glass_surface`). Pick
-    /// readable tokens for what shows through; the theme's `dark` picks the glass tint.
-    pub glass: Option<gui_core::GlassParams>,
     /// `Some(a)`: the surfaces (cards, panels, inputs, wells, borders, hover shades) are drawn
-    /// translucent, `a` (0..=1) being how much of the base color shows, so a window that is
-    /// glass over the desktop shows through its own widgets. Use with `Glass::..desktop()` /
-    /// `fill_window()` on the root; see `ThemeDef::translucent`.
+    /// translucent, `a` (0..=1) being how much of the base color shows, so a window with a
+    /// system backdrop (`Backdrop::Mica`, `Backdrop::Acrylic`) shows through its own widgets.
+    /// See `ThemeDef::translucent`.
     pub surface_alpha: Option<f32>,
 }
 
 impl ThemeDef {
-    /// This theme with translucent surfaces (`surface_alpha`) and glass popups, for a window
-    /// that is itself glass. `alpha` about 0.35 .. 0.6 reads well; give it a new `name` before
+    /// This theme with translucent surfaces (`surface_alpha`), for a window with a system
+    /// backdrop. `alpha` about 0.35 .. 0.6 reads well; give it a new `name` before
     /// `define` if the original should stay registered.
     pub fn translucent(mut self, alpha: f32) -> ThemeDef {
         self.surface_alpha = Some(alpha.clamp(0.0, 1.0));
-        self.glass
-            .get_or_insert_with(gui_core::GlassParams::default);
         self
     }
     /// The built-in `dark` theme.
     pub fn dark() -> ThemeDef {
         ThemeDef {
             name: "dark".into(),
-            glass: None,
             surface_alpha: None,
             dark: true,
             colors: Tokens::dark(),
@@ -221,7 +213,6 @@ impl ThemeDef {
     pub fn light() -> ThemeDef {
         ThemeDef {
             name: "light".into(),
-            glass: None,
             surface_alpha: None,
             dark: false,
             colors: Tokens::light(),
@@ -234,28 +225,9 @@ impl ThemeDef {
             },
         }
     }
-    /// Dark frosted glass popups over the dark palette.
-    fn glass_dark() -> ThemeDef {
-        ThemeDef {
-            name: "glass".into(),
-            glass: Some(gui_core::GlassParams::default()),
-            surface_alpha: None,
-            ..ThemeDef::dark()
-        }
-    }
-    /// Light frosted glass popups over the light palette.
-    fn glass_light() -> ThemeDef {
-        ThemeDef {
-            name: "glass-light".into(),
-            glass: Some(gui_core::GlassParams::default()),
-            surface_alpha: None,
-            ..ThemeDef::light()
-        }
-    }
     fn ocean() -> ThemeDef {
         ThemeDef {
             name: "ocean".into(),
-            glass: None,
             surface_alpha: None,
             dark: true,
             colors: Tokens {
@@ -288,7 +260,6 @@ impl ThemeDef {
     fn sand() -> ThemeDef {
         ThemeDef {
             name: "sand".into(),
-            glass: None,
             surface_alpha: None,
             dark: false,
             colors: Tokens {
@@ -346,8 +317,6 @@ thread_local! {
                 ThemeDef::light(),
                 ThemeDef::ocean(),
                 ThemeDef::sand(),
-                ThemeDef::glass_dark(),
-                ThemeDef::glass_light(),
             ],
             palette: Palette::derive(&cur),
             current: cur,
@@ -394,7 +363,7 @@ pub fn apply(name: &str) -> bool {
     found.is_some()
 }
 
-/// Re-derive the palette and tell the window (the theme or the HyperGlass switch changed).
+/// Re-derive the palette and tell the window (the theme or an accessibility setting changed).
 pub(crate) fn refresh() {
     apply_current();
 }
@@ -421,11 +390,6 @@ fn apply_current() {
             error: c.error,
             radius: m.radius_box,
             shadow: gui_core::Color::hex(0x000000),
-            glass: s
-                .current
-                .glass
-                .filter(|_| !gui_core::accessibility().reduce_transparency)
-                .map(|p| gui_style::Glass::pane().params(p).dark(s.current.dark)),
         };
         (s.palette.bg, s.current.dark, toast)
     });
@@ -434,33 +398,6 @@ fn apply_current() {
     gui_core::set_clear_color(bg);
     // title bar and system backdrop follow
     gui_core::window().set_dark_mode(dark);
-}
-
-/// The glass the current theme asks for (`ThemeDef::glass`), `None` for solid themes.
-pub fn glass() -> Option<gui_style::Glass> {
-    if crate::hyper::active() {
-        return Some(crate::hyper::pane());
-    }
-    if gui_core::accessibility().reduce_transparency {
-        return None;
-    }
-    STATE.with(|s| {
-        let s = s.borrow();
-        s.current
-            .glass
-            .map(|p| gui_style::Glass::pane().params(p).dark(s.current.dark))
-    })
-}
-
-/// A popup / panel surface: frosted glass when the theme is a glass theme (no solid fill),
-/// otherwise `el` as it is (keep its `bg`). Each glass surface under another costs the
-/// renderer a backdrop copy, so use it for the few things that float, not for every box.
-pub fn glass_surface<M>(el: gui_ui::Element<M>) -> gui_ui::Element<M> {
-    use gui_style::Styled;
-    match glass() {
-        Some(g) => el.glass_with(g).bg(Color::TRANSPARENT),
-        None => el,
-    }
 }
 
 /// The current theme's definition.
@@ -745,30 +682,21 @@ macro_rules! metrics {
 }
 metrics!(border_width, field_h, text_base);
 
-/// Corner radius of cards, panels and dialogs (HyperGlass: rounder).
+/// Corner radius of cards, panels and dialogs.
 #[inline]
 pub fn radius_box() -> f32 {
-    if crate::hyper::active() {
-        return crate::hyper::set().radius_box;
-    }
     STATE.with(|s| s.borrow().current.metrics.radius_box)
 }
 
-/// Corner radius of fields and controls (HyperGlass: rounder).
+/// Corner radius of fields and controls.
 #[inline]
 pub fn radius_field() -> f32 {
-    if crate::hyper::active() {
-        return crate::hyper::set().radius_field;
-    }
     STATE.with(|s| s.borrow().current.metrics.radius_field)
 }
 
-/// Corner radius of selectors: checkboxes, toggles, radios, badges (HyperGlass: capsule).
+/// Corner radius of selectors: checkboxes, toggles, radios, badges.
 #[inline]
 pub fn radius_selector() -> f32 {
-    if crate::hyper::active() {
-        return crate::hyper::set().radius_field;
-    }
     STATE.with(|s| s.borrow().current.metrics.radius_selector)
 }
 
@@ -957,9 +885,6 @@ pub struct Palette {
 impl Palette {
     /// The shades for theme `t`: surfaces from the base colors, accent and danger with hover and pressed variants.
     pub fn derive(t: &ThemeDef) -> Palette {
-        if crate::hyper::active() {
-            return crate::hyper::derive(t);
-        }
         let c = &t.colors;
         let black = rgb(0x000000);
         // translucent surfaces: each shade keeps `k` of its alpha (k = 1 when opaque)
@@ -1051,69 +976,16 @@ mod tests {
     #[test]
     fn translucent_themes_fade_the_surfaces_but_not_the_text() {
         let solid = Palette::derive(&ThemeDef::dark());
-        let glassy = Palette::derive(&ThemeDef::dark().translucent(0.4));
+        let seethrough = Palette::derive(&ThemeDef::dark().translucent(0.4));
         assert_eq!(solid.surface.a, 1.0);
-        assert!((glassy.surface.a - 0.4).abs() < 1e-5);
+        assert!((seethrough.surface.a - 0.4).abs() < 1e-5);
         assert!(
-            glassy.surface_hi.a > glassy.surface.a,
+            seethrough.surface_hi.a > seethrough.surface.a,
             "raised shades stay stronger"
         );
-        assert!(glassy.bg.a < glassy.surface.a);
-        assert_eq!(glassy.text, solid.text, "text keeps its color");
-        assert_eq!(glassy.accent, solid.accent);
-        assert!(
-            ThemeDef::dark().translucent(0.4).glass.is_some(),
-            "popups become glass too"
-        );
-    }
-
-    #[test]
-    fn glass_themes_turn_popups_and_tabs_into_glass() {
-        use gui_ui::Element;
-        let glass_cmds = |el: Element<()>| -> usize {
-            let mut ui = gui_ui::Ui::new(One(std::cell::RefCell::new(Some(el))));
-            let t0 = std::time::Instant::now();
-            ui.paint(400.0, 300.0, &mut M, t0);
-            // past the pop-in: a node at zero opacity is skipped
-            let f = ui.paint(
-                400.0,
-                300.0,
-                &mut M,
-                t0 + std::time::Duration::from_millis(200),
-            );
-            f.cmds
-                .iter()
-                .filter(|c| matches!(c, gui_core::DrawCmd::Glass { .. }))
-                .count()
-        };
-        assert!(apply("dark"));
-        assert!(glass().is_none());
-        assert_eq!(glass_cmds(crate::menu(Vec::<Element<()>>::new()).into()), 0);
-        assert!(apply("glass"));
-        assert!(glass().is_some());
-        assert_eq!(
-            glass_cmds(crate::menu(Vec::<Element<()>>::new()).into()),
-            1,
-            "menu is a pane"
-        );
-        // a tab bar: the pane, plus a lens under the selected tab
-        assert_eq!(glass_cmds(crate::tabs(["a", "b"], 1, |_| ()).into()), 2);
-        assert!(apply("dark"));
-    }
-
-    struct M;
-    impl gui_core::TextMeasure for M {
-        fn measure(&mut self, _: &str, _: f32) -> (f32, f32) {
-            (10.0, 10.0)
-        }
-    }
-    struct One(std::cell::RefCell<Option<gui_ui::Element<()>>>);
-    impl gui_ui::App for One {
-        type Msg = ();
-        fn update(&mut self, _: ()) {}
-        fn view(&self, _: &gui_ui::ViewCx) -> gui_ui::Element<()> {
-            self.0.borrow_mut().take().unwrap_or_else(gui_ui::div)
-        }
+        assert!(seethrough.bg.a < seethrough.surface.a);
+        assert_eq!(seethrough.text, solid.text, "text keeps its color");
+        assert_eq!(seethrough.accent, solid.accent);
     }
 
     #[test]

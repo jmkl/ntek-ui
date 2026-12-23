@@ -345,30 +345,19 @@ impl<M: 'static> Built<Separator, M> {
 
 // ------------------------------------------------------------------- panel, card
 
-/// HyperGlass: the surface is frosted glass instead of a fill with a border.
-fn glassy<M: 'static>(el: Element<M>) -> Element<M> {
-    el.bg(Color::TRANSPARENT)
-        .border(0.0)
-        .glass_with(crate::hyper::card())
-}
-
 /// An empty bordered surface to put things in: `panel().child(..)`.
 pub struct Panel;
 
 impl<M: 'static> Widget<M> for Panel {
     fn view(self, _: &WidgetCx) -> Element<M> {
-        let panel = div()
+        div()
             .flex_col()
             .gap(3.0)
             .p(4.0)
             .rounded(t::radius_box())
             .bg(t::surface())
             .border(1.0)
-            .border_color(t::border());
-        if crate::hyper::active() && crate::hyper::set().glass_cards {
-            return glassy(panel);
-        }
-        panel
+            .border_color(t::border())
     }
 }
 
@@ -386,7 +375,7 @@ pub struct Card<M> {
 
 impl<M: 'static> Widget<M> for Card<M> {
     fn view(self, _: &WidgetCx) -> Element<M> {
-        let card = div()
+        div()
             .flex_col()
             .gap(3.0)
             .p(4.0)
@@ -395,11 +384,7 @@ impl<M: 'static> Widget<M> for Card<M> {
             .border(1.0)
             .border_color(t::border())
             .child(subheading(self.title))
-            .child(self.body);
-        if crate::hyper::active() && crate::hyper::set().glass_cards {
-            return glassy(card);
-        }
-        card
+            .child(self.body)
     }
 }
 

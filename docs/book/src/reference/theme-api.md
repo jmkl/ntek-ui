@@ -28,22 +28,6 @@ fn apply(name: &str) -> bool
 
 Switch to the registered theme `name` (also the window's clear color and title bar mode). Returns false, changing nothing, if there is none. Takes effect on the next `view()`.
 
-### `glass`
-
-```rust
-fn glass() -> Option<gui_style::Glass>
-```
-
-The glass the current theme asks for (`ThemeDef::glass`), `None` for solid themes.
-
-### `glass_surface`
-
-```rust
-fn glass_surface<M>(el: gui_ui::Element<M>) -> gui_ui::Element<M>
-```
-
-A popup / panel surface: frosted glass when the theme is a glass theme (no solid fill), otherwise `el` as it is (keep its `bg`). Each glass surface under another costs the renderer a backdrop copy, so use it for the few things that float, not for every box.
-
 ### `current_def`
 
 ```rust
@@ -146,7 +130,7 @@ The style registered under `name` (empty if there is none), evaluated now.
 fn radius_box() -> f32
 ```
 
-Corner radius of cards, panels and dialogs (HyperGlass: rounder).
+Corner radius of cards, panels and dialogs.
 
 ### `radius_field`
 
@@ -154,7 +138,7 @@ Corner radius of cards, panels and dialogs (HyperGlass: rounder).
 fn radius_field() -> f32
 ```
 
-Corner radius of fields and controls (HyperGlass: rounder).
+Corner radius of fields and controls.
 
 ### `radius_selector`
 
@@ -162,7 +146,7 @@ Corner radius of fields and controls (HyperGlass: rounder).
 fn radius_selector() -> f32
 ```
 
-Corner radius of selectors: checkboxes, toggles, radios, badges (HyperGlass: capsule).
+Corner radius of selectors: checkboxes, toggles, radios, badges.
 
 ### `spec`
 

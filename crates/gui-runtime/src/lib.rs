@@ -163,17 +163,6 @@ impl<A: App, H: Host> Runtime<A, H> {
         self.host.request_redraw();
     }
 
-    /// A fresh picture of the desktop behind the window (BGRA, `w` x `h` device px) for desktop glass.
-    pub fn set_desktop(&mut self, bgra: Vec<u8>, w: u32, h: u32) {
-        self.gpu.set_desktop(bgra, w, h);
-        self.host.request_redraw();
-    }
-
-    /// Where the window's top left is in the desktop snapshot (device px).
-    pub fn set_desktop_origin(&mut self, x: f32, y: f32) {
-        self.gpu.set_desktop_origin(x, y);
-    }
-
     /// Device pixels per logical pixel (DPI scale); text and layout are rebuilt for it.
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;

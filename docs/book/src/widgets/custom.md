@@ -44,12 +44,6 @@ An extension trait is the way around it: define it next to the widget and `use` 
 itself, plain `impl Built<..>` blocks are fine. The example above is compiled from outside the
 library in `crates/gui/tests/custom_widget.rs`.
 
-To make your own widget follow `text_on_glass` like the built-in ones, color its text with
-`.text_color_themed(color, strength)` instead of `.text_color(color)`: the color is used as
-written, except inside a `text_on_glass` ancestor, where the glass's color replaces it
-(`strength` 1.0 for body text, about 0.65 for muted). A color from `cx.text_color()` (set by
-the app) stays plain `.text_color(..)`.
-
 Using it:
 
 ```rust

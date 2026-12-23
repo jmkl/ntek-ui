@@ -568,14 +568,6 @@ fn text_color(self, c: Color) -> Self
 
 Text color for this element and below (inherited).
 
-### `text_color_themed`
-
-```rust
-fn text_color_themed(self, c: Color, strength: f32) -> Self
-```
-
-The theme's own text color, for widgets: like `text_color(c)`, but inside a `text_on_glass` ancestor the color chosen for the glass is used instead (multiplied by `strength`: 1.0 for body text, about 0.65 for muted, 0.4 for disabled). Anything you set with plain `text_color` is never replaced.
-
 ### `text_size`
 
 ```rust
@@ -680,7 +672,7 @@ fn hover(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 fn group_active(self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self
 ```
 
-While this element, or an ancestor, is the one being pressed (or dragged): a slider's knob turns to glass while the slider is held: `.group_active(|s| s.scale(1.1))`.
+While this element, or an ancestor, is the one being pressed (or dragged): a slider's knob grows while the slider is held: `.group_active(|s| s.scale(1.1))`.
 
 ### `group_hover`
 
@@ -769,38 +761,6 @@ fn layout_transition(self, ms: f32) -> Self
 ```
 
 Glide to a new position / size after layout changes (see `layout_transition_ms`).
-
-### `glass`
-
-```rust
-fn glass(self) -> Self
-```
-
-The curve of `.transition(..)` and `.layout_transition(..)`: `Easing::spring(0.3)` for a springy settle, `Easing::Linear`, ... Make this box a glass panel (frosts and bends what is drawn behind it).
-
-### `glass_with`
-
-```rust
-fn glass_with(self, g: Glass) -> Self
-```
-
-A glass panel with your own settings.
-
-### `text_on_glass`
-
-```rust
-fn text_on_glass(self, on_dark: Color, on_light: Color) -> Self
-```
-
-Text color for everything inside this glass element that picks one up from its ancestors (text and icons without a color of their own), chosen by how bright the picture behind the glass is: `on_dark` over a dark backdrop, `on_light` over a light one. The glass must be named (`.name("dock")`) so the renderer measures it; unnamed glass counts as dark. The choice has a small hysteresis so text doesn't flicker around the middle. Built-in widgets (labels, buttons without a solid fill, icons, nav text) follow it too.  ```ignore div().glass().name("dock").text_on_glass(rgb(0xffffff), rgb(0x0f172a)).child(text("Dock")) ```
-
-### `lens`
-
-```rust
-fn lens(self) -> Self
-```
-
-A clear, sharp piece of glass (a selection pill); put it inside a `.glass()` panel.
 
 ### `ease`
 

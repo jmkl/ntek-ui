@@ -170,7 +170,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror",
- "windows 0.62.2",
+ "windows",
 ]
 
 [[package]]
@@ -196,7 +196,6 @@ dependencies = [
  "gui-render",
  "gui-runtime",
  "gui-ui",
- "windows 0.101.0",
  "windows-core 0.101.0",
  "windows-webview",
  "windows-window",
@@ -285,13 +284,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash",
-]
-
-[[package]]
-name = "hyperglass"
-version = "0.1.0"
-dependencies = [
- "gui",
 ]
 
 [[package]]
@@ -868,7 +860,7 @@ dependencies = [
  "thiserror",
  "wgpu-naga-bridge",
  "wgpu-types",
- "windows 0.62.2",
+ "windows",
  "windows-core 0.62.2",
 ]
 
@@ -904,22 +896,10 @@ version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "527fadee13e0c05939a6a05d5bd6eec6cd2e3dbd648b9f8e447c6518133d8580"
 dependencies = [
- "windows-collections 0.3.2",
+ "windows-collections",
  "windows-core 0.62.2",
- "windows-future 0.3.2",
- "windows-numerics 0.3.1",
-]
-
-[[package]]
-name = "windows"
-version = "0.101.0"
-dependencies = [
- "windows-collections 0.101.0",
- "windows-core 0.101.0",
- "windows-future 0.101.0",
- "windows-numerics 0.101.0",
- "windows-reference",
- "windows-time",
+ "windows-future",
+ "windows-numerics",
 ]
 
 [[package]]
@@ -929,13 +909,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b2d95af1a8a14a3c7367e1ed4fc9c20e0a26e79551b1454d72583c97cc6610"
 dependencies = [
  "windows-core 0.62.2",
-]
-
-[[package]]
-name = "windows-collections"
-version = "0.101.0"
-dependencies = [
- "windows-core 0.101.0",
 ]
 
 [[package]]
@@ -970,16 +943,7 @@ checksum = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb"
 dependencies = [
  "windows-core 0.62.2",
  "windows-link 0.2.1",
- "windows-threading 0.2.1",
-]
-
-[[package]]
-name = "windows-future"
-version = "0.101.0"
-dependencies = [
- "windows-core 0.101.0",
- "windows-link 0.101.0",
- "windows-threading 0.101.0",
+ "windows-threading",
 ]
 
 [[package]]
@@ -1043,21 +1007,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "windows-numerics"
-version = "0.101.0"
-dependencies = [
- "windows-core 0.101.0",
-]
-
-[[package]]
-name = "windows-reference"
-version = "0.101.0"
-dependencies = [
- "windows-core 0.101.0",
- "windows-time",
-]
-
-[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1096,20 +1045,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "windows-threading"
-version = "0.101.0"
-dependencies = [
- "windows-link 0.101.0",
-]
-
-[[package]]
-name = "windows-time"
-version = "0.101.0"
-dependencies = [
- "windows-core 0.101.0",
 ]
 
 [[package]]

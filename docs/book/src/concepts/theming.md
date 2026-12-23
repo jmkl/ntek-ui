@@ -21,23 +21,20 @@ Widgets read tokens through accessors (`theme::color::primary()`), so a theme ch
 the whole UI. `Tone` (`Primary`, `Secondary`, `Accent`, `Neutral`, `Info`, `Success`,
 `Warning`, `Error`) is how a widget picks which token family to use.
 
-## Translucent surfaces (glass windows)
+## Translucent surfaces (system backdrops)
 
-When the window itself is glass (`Glass::pane().desktop().fill_window()` on the root, the
-gallery's HyperGlass mode), solid cards, panels and inputs would hide the effect. Make the
-theme translucent instead:
+When the window has a system backdrop (`Backdrop::Mica` or `Backdrop::Acrylic`, see
+[The window](window.md)), solid cards, panels and inputs would hide it. Make the theme
+translucent instead:
 
 ```rust
 let mut d = theme::current_def().translucent(0.4);   // 0.35 .. 0.6 reads well
-d.name = "my-glass".into();
+d.name = "my-mica".into();
 theme::define(d);
-theme::apply("my-glass");
+theme::apply("my-mica");
 ```
 
 `ThemeDef::surface_alpha` fades `bg`, `surface`, `surface_hi`, `surface_lo`, `surface_deep`, the
 hover shade and the borders (each keeps its own proportion of `alpha`: raised shades stay
-stronger, the page background weaker); text and accent colors are untouched. `translucent`
-also turns popups (menus, dialogs, toasts) into glass. Only the one glass behind the window
-blurs and bends the desktop; the widgets on it are plain tinted fills, so a screen of cards
-costs nothing extra. Pair it with `.text_on_glass(..)` on the root so labels, ghost buttons
-and nav text pick light or dark ink from the brightness behind the window.
+stronger, the page background weaker); text and accent colors are untouched. The widgets are
+plain tinted fills, so a screen of cards costs nothing extra.

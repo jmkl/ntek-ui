@@ -1,6 +1,5 @@
-//! More of the Liquid Glass reference set: search field, progress ring, color well, navigation
-//! bar, action sheet, sheet and date picker. They work in every theme and take the glass look
-//! under [`hyper`](crate::hyper).
+//! More of the Apple-style reference set: search field, progress ring, color well, navigation
+//! bar, action sheet, sheet and date picker. They work in every theme.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,7 +11,6 @@ use gui_ui::{Element, Overlay, Placement, Widget, WidgetCx, div, icon, text};
 
 use crate::built::{Built, WidgetExt};
 use crate::color_picker::color_picker_list;
-use crate::hyper;
 use crate::text_field::{TextField, text_input};
 use crate::theme as t;
 use crate::tone::Tone;
@@ -24,16 +22,12 @@ const CLEAR_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor" stroke="
 const BACK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
   stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"#;
 
-fn glass_or<M: 'static>(el: Element<M>, radius: f32) -> Element<M> {
-    if hyper::active() {
-        el.rounded(radius)
-            .glass_with(hyper::pane().thin_rim(14.0).shadow(hyper::soft(0.16), 4.0, 16.0))
-    } else {
-        el.rounded(radius)
-            .bg(t::surface_hi())
-            .border(1.0)
-            .border_color(t::border())
-    }
+/// A raised, outlined surface with corner radius `radius`.
+fn raised<M: 'static>(el: Element<M>, radius: f32) -> Element<M> {
+    el.rounded(radius)
+        .bg(t::surface_hi())
+        .border(1.0)
+        .border_color(t::border())
 }
 
 // ------------------------------------------------------------------------ search field
@@ -58,7 +52,7 @@ impl<M: 'static> Widget<M> for SearchField<M> {
             let f = on_change.clone();
             icon(gui_core::icon_svg(CLEAR_SVG))
                 .size(4.5)
-                .text_color_themed(t::muted(), 0.7)
+                .text_color(t::muted())
                 .cursor(gui_core::CursorIcon::Pointer)
                 .hover(|s| s.text_color(t::text()))
                 .on_click_with(move || f(TextField::default()))
@@ -75,15 +69,11 @@ impl<M: 'static> Widget<M> for SearchField<M> {
             .gap(1.5)
             .items_center()
             .rounded_full()
-            .bg(if hyper::active() {
-                hyper::control_fill()
-            } else {
-                t::surface_hi()
-            })
+            .bg(t::surface_hi())
             .child(
                 icon(gui_core::icon_svg(SEARCH_SVG))
                     .size(4.5)
-                    .text_color_themed(t::muted(), 0.7),
+                    .text_color(t::muted()),
             )
             .child(input);
         if let Some(c) = clear {
@@ -284,7 +274,7 @@ impl<M: Clone + 'static> Widget<M> for NavBar<M> {
                 text(self.title)
                     .font_semibold()
                     .nowrap()
-                    .text_color_themed(t::text(), 1.0),
+                    .text_color(t::text()),
             )
             .child(
                 div()
@@ -294,16 +284,12 @@ impl<M: Clone + 'static> Widget<M> for NavBar<M> {
                     .gap(1.0)
                     .children(self.actions),
             );
-        if hyper::active() {
-            bar
-        } else {
-            div()
-                .w(full())
-                .flex_col()
-                .bg(t::surface())
-                .child(bar)
-                .child(div().w(full()).h(px(1.0)).bg(t::border()))
-        }
+        div()
+            .w(full())
+            .flex_col()
+            .bg(t::surface())
+            .child(bar)
+            .child(div().w(full()).h(px(1.0)).bg(t::border()))
     }
 }
 
@@ -363,11 +349,12 @@ impl<M: Clone + 'static> Widget<M> for ActionSheet<M> {
         let mut group = div().w(full()).flex_col().overflow_hidden();
         if let Some(title) = self.title {
             group = group.child(
-                div().w(full()).py(3.0).items_center().justify_center().child(
-                    text(title)
-                        .text_size(12.0)
-                        .text_color_themed(t::muted(), 0.8),
-                ),
+                div()
+                    .w(full())
+                    .py(3.0)
+                    .items_center()
+                    .justify_center()
+                    .child(text(title).text_size(12.0).text_color(t::muted())),
             );
         }
         for (i, (label, msg, destructive)) in self.items.into_iter().enumerate() {
@@ -376,14 +363,10 @@ impl<M: Clone + 'static> Widget<M> for ActionSheet<M> {
             }
             group = group.child(row(label, msg, destructive.then(t::color::error), false));
         }
-        let r = if hyper::active() { 5.0 } else { t::radius_box() };
+        let r = t::radius_box();
         let card = |el: Element<M>| {
             let el = el.rounded(r);
-            if hyper::active() {
-                el.glass_with(hyper::pane().thin_rim(14.0).shadow(hyper::soft(0.16), 4.0, 16.0))
-            } else {
-                el.bg(t::surface())
-            }
+            el.bg(t::surface())
         };
         div()
             .w(px(360.0))
@@ -456,7 +439,7 @@ pub struct Sheet<M> {
 
 impl<M: Clone + 'static> Widget<M> for Sheet<M> {
     fn view(self, _: &WidgetCx) -> Element<M> {
-        let r = if hyper::active() { 6.0 } else { t::radius_box() * 1.5 };
+        let r = t::radius_box() * 1.5;
         let mut el = div()
             .w(px(self.width))
             .h(frac(if self.full { 0.94 } else { 0.5 }))
@@ -480,21 +463,14 @@ impl<M: Clone + 'static> Widget<M> for Sheet<M> {
                     .on_click(self.on_close.clone()),
             )
             .child(div().w(full()).flex_1().flex_col().child(self.body));
-        el = if hyper::active() {
-            el.glass_with(hyper::pane().thin_rim(14.0).shadow(hyper::soft(0.2), 6.0, 24.0))
-        } else {
-            el.bg(t::surface()).shadow(0.0, -4.0, 24.0, t::shadow())
-        };
+        el = el.bg(t::surface()).shadow(0.0, -4.0, 24.0, t::shadow());
         el
     }
 }
 
 /// A bottom sheet: attach with `.overlay_if(open, || sheet(content, Msg::Close).into_overlay())`.
 #[track_caller]
-pub fn sheet<M: Clone + 'static>(
-    body: impl Into<Element<M>>,
-    on_close: M,
-) -> Built<Sheet<M>, M> {
+pub fn sheet<M: Clone + 'static>(body: impl Into<Element<M>>, on_close: M) -> Built<Sheet<M>, M> {
     Sheet {
         body: body.into(),
         on_close,
@@ -573,8 +549,18 @@ fn weekday(y: i32, m: u32, d: u32) -> u32 {
 }
 
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 thread_local! {
@@ -651,11 +637,11 @@ impl<M: 'static> Widget<M> for DatePicker<M> {
         for i in 0..7 {
             let n = names[(i + monday_first as usize) % 7];
             weekdays = weekdays.child(
-                div().w(cell_w).items_center().justify_center().child(
-                    text(n)
-                        .text_size(size * 0.9)
-                        .text_color_themed(t::muted(), 0.7),
-                ),
+                div()
+                    .w(cell_w)
+                    .items_center()
+                    .justify_center()
+                    .child(text(n).text_size(size * 0.9).text_color(t::muted())),
             );
         }
 
@@ -672,7 +658,12 @@ impl<M: 'static> Widget<M> for DatePicker<M> {
                     div().w(cell_w).h(cell_w)
                 } else {
                     let d = (idx - offset + 1) as u32;
-                    let picked = date == Date { year: y, month: m, day: d };
+                    let picked = date
+                        == Date {
+                            year: y,
+                            month: m,
+                            day: d,
+                        };
                     let f = on_change.clone();
                     let mut c = div()
                         .id(d)
@@ -699,8 +690,14 @@ impl<M: 'static> Widget<M> for DatePicker<M> {
             grid = grid.child(row);
             n += 7;
         }
-        let root = div().flex_col().gap(2.0).p(3.0).child(head).child(weekdays).child(grid);
-        glass_or(root, t::radius_box().min(5.0))
+        let root = div()
+            .flex_col()
+            .gap(2.0)
+            .p(3.0)
+            .child(head)
+            .child(weekdays)
+            .child(grid);
+        raised(root, t::radius_box().min(5.0))
     }
 }
 
@@ -749,7 +746,9 @@ mod tests {
     #[test]
     fn widgets_build() {
         let cx = WidgetCx::root();
-        let _: Element<()> = date_picker(Date::new(2026, 12, 11), |_| ()).widget.view(&cx);
+        let _: Element<()> = date_picker(Date::new(2026, 12, 11), |_| ())
+            .widget
+            .view(&cx);
         let _: Element<()> = progress_ring::<()>(0.4).widget.view(&cx);
         let _: Element<()> = nav_bar("T").widget.view(&cx);
         let _: Element<()> = search_field(&TextField::default(), |_| ()).widget.view(&cx);

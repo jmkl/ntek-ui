@@ -13,6 +13,8 @@ pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MBUTTONUP: u32 = 0x0208;
+/// The user clicked the balloon / toast shown by `notify` (WM_USER + 5).
+pub const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 
 const NIM_ADD: u32 = 0;
 const NIM_MODIFY: u32 = 1;

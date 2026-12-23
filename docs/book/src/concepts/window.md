@@ -13,8 +13,8 @@ gui::run_with("My app", (900, 600), WindowOptions {
 
 The size is the client area in logical px. Both return `Result<(), gui::Error>`. `WindowOptions` has these
 public fields (all off by default): `frameless`, `transparent` (the window clears to transparent: paint your
-own root background, see [Glass](glass.md)), `backdrop` (initial Mica/Acrylic/Tabbed, implies
-`transparent`), `dark_mode`, `no_shadow`, `desktop_glass` and `desktop_refresh_ms`, plus the overlay and placement options
+own root background), `backdrop` (initial Mica/Acrylic/Tabbed, implies
+`transparent`), `dark_mode` and `no_shadow`, plus the overlay and placement options
 below.
 
 ### Where the window opens, and overlay windows
@@ -45,8 +45,8 @@ Msg::Hide => gui::window().set_visible(false), // keep running behind a tray ico
 Msg::Show => gui::window().bring_to_front(),   // restore, show and raise (a tray click, a hotkey)
 ```
 
-The full list (size, position, title, minimize/maximize/restore/close/quit, visibility, `bring_to_front`, backdrop, dark
-mode, desktop glass) is in [Window control](../reference/window.md). Setters take effect right after the
+The full list (size, position, title, minimize/maximize/restore/close/quit, visibility, `bring_to_front`, backdrop and dark
+mode) is in [Window control](../reference/window.md). Setters take effect right after the
 current `update` returns, so a getter in the same `update` still shows the old value.
 
 `bring_to_front()` restores a minimized window, shows a hidden one, raises it above the others and

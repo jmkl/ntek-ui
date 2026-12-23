@@ -99,14 +99,6 @@ pub trait WindowControl {
     fn backdrop(&self) -> Backdrop {
         Backdrop::Opaque
     }
-    /// Glass over the desktop: capture what is behind the window and hand it to `Glass::desktop()` elements.
-    fn set_desktop_glass(&self, _on: bool) -> bool {
-        false
-    }
-    /// Whether glass over the desktop is on.
-    fn desktop_glass(&self) -> bool {
-        false
-    }
     /// Dark title bar / dark backdrop material.
     fn set_dark_mode(&self, _on: bool) {}
 }
@@ -441,16 +433,6 @@ impl Window {
     /// The active backdrop material.
     pub fn backdrop(&self) -> Backdrop {
         with(Backdrop::Opaque, |w| w.backdrop())
-    }
-    /// Turn glass over the desktop on or off (the window must have been created `transparent`, or with
-    /// `desktop_glass`). The window is then left out of screen captures (screenshots, recordings), as it has to
-    /// be for the glass not to see itself. False if it can't be done.
-    pub fn set_desktop_glass(&self, on: bool) -> bool {
-        with(false, |c| c.set_desktop_glass(on))
-    }
-    /// Whether glass over the desktop is on.
-    pub fn desktop_glass(&self) -> bool {
-        with(false, |w| w.desktop_glass())
     }
     /// A non-opaque backdrop is showing: leave your root background transparent.
     pub fn is_translucent(&self) -> bool {

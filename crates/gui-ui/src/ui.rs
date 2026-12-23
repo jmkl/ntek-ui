@@ -1076,10 +1076,6 @@ struct ScrollState {
 
 /// Logical px per wheel notch.
 const WHEEL_STEP: f32 = 48.0;
-/// Brightness behind glass (0..1) above which `text_on_glass` switches to its light-backdrop
-/// color, and the half width of the band in which it keeps the current choice.
-const AUTO_TEXT_MID: f32 = 0.5;
-const AUTO_TEXT_BAND: f32 = 0.05;
 const SCROLLBAR_W: f32 = 4.0;
 /// A scrollbar thumb while the pointer is on it or drags it.
 const SCROLLBAR_W_HOT: f32 = 8.0;
@@ -1520,22 +1516,6 @@ fn debug_walk<M>(
     true
 }
 
-/// The tag a named element's glass is published under (`backdrop_luma`): FNV-1a of the name.
-pub fn glass_tag(name: &str) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for b in name.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-    }
-    h | 1 // never 0 (0 = unnamed)
-}
-
-/// How bright it is behind the glass named `name` (`.name("..")` on the glass element): 0 black
-/// to 1 white, perceptual luma of the picture the glass sits on, as of the last frame drawn.
-/// Use it to choose light or dark text: `backdrop_luma("dock").map_or(true, |l| l < 0.55)`.
-pub fn backdrop_luma(name: &str) -> Option<f32> {
-    gui_core::backdrop_luma_of(glass_tag(name))
-}
-
 thread_local! {
     static RECTS: std::cell::RefCell<HashMap<String, Rect>> = std::cell::RefCell::new(HashMap::new());
 }
@@ -1806,10 +1786,6 @@ struct PaintCx<'a> {
     /// `effect_on_change`: the value each node showed last paint
     fx_trig: &'a mut HashMap<NodeKey, u64>,
     scroll: &'a HashMap<NodeKey, ScrollState>,
-    /// `text_on_glass`: whether each node last chose its dark-backdrop color
-    auto_dark: &'a mut HashMap<NodeKey, bool>,
-    /// the color a `text_on_glass` ancestor chose, for themed text below it
-    auto_color: Option<Color>,
     /// the scrollbar (node, axis) the pointer is on or drags
     bar_hot: Option<(NodeKey, u8)>,
     /// sum of ancestors' scroll offsets
@@ -1998,38 +1974,8 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
 
     let prev_alpha = cx.alpha;
     let prev_text = cx.text_color;
-    let prev_auto = cx.auto_color;
-    if resolved.text_color.is_some() && resolved.text_themed.is_none() {
-        cx.auto_color = None; // an explicit color of its own ends the glass's say below it
-    }
     if resolved.text_color.is_some() || node.anim.is_some() && v.text_color != target.text_color {
         cx.text_color = Some(v.text_color); // icons below pick it up
-    }
-    // text over measured glass: light or dark by the brightness behind it, with hysteresis
-    if let (Some((on_dark, on_light)), Some(g)) = (resolved.text_auto, &resolved.glass) {
-        let tag = if g.tag != 0 {
-            g.tag
-        } else {
-            node.focus_name.as_deref().map_or(0, glass_tag)
-        };
-        let before = cx.auto_dark.get(&node.key).copied();
-        let dark = match (gui_core::backdrop_luma_of(tag), before) {
-            (None, b) => b.unwrap_or(true),
-            (Some(l), Some(true)) => l < AUTO_TEXT_MID + AUTO_TEXT_BAND,
-            (Some(l), Some(false)) => l < AUTO_TEXT_MID - AUTO_TEXT_BAND,
-            (Some(l), None) => l < AUTO_TEXT_MID,
-        };
-        if cx.auto_dark.len() >= 4096 {
-            cx.auto_dark.clear();
-        }
-        cx.auto_dark.insert(node.key, dark);
-        let c = if dark { on_dark } else { on_light };
-        v.text_color = c;
-        cx.text_color = Some(c);
-        cx.auto_color = Some(c);
-    } else if let (Some(k), Some(a)) = (resolved.text_themed, cx.auto_color) {
-        v.text_color = a.mul_alpha(k);
-        cx.text_color = Some(v.text_color);
     }
     let alpha = prev_alpha * v.opacity;
     if alpha <= 0.0
@@ -2074,30 +2020,6 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
             color: v.shadow.color.mul_alpha(alpha),
             radius: (v.radius.max() + sp).max(0.0),
             blur: v.shadow.blur,
-        });
-    }
-    if let Some(g) = &resolved.glass
-        && rect.w > 0.0
-        && rect.h > 0.0
-    {
-        let mut look = g.look().sized(rect.w.min(rect.h));
-        if let Some(cap) = g.rim_cap.filter(|c| c.is_finite()) {
-            look.max_bezel = look.max_bezel.min(cap.max(4.0));
-        }
-        cx.out.push(DrawCmd::Glass {
-            rect,
-            radius: v.radius.max().min(rect.w.min(rect.h) / 2.0),
-            look,
-            kind: g.kind,
-            shadow: g.shadow,
-            alpha,
-            desktop: g.desktop,
-            fill: g.fill_window,
-            tag: if g.tag != 0 {
-                g.tag
-            } else {
-                node.focus_name.as_deref().map_or(0, glass_tag)
-            },
         });
     }
     let has_fill = v.gradient.is_some() || v.bg.a > 0.0;
@@ -2168,7 +2090,7 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
 
     if let Kind::Text(s) = &node.kind {
         let size = resolved.text_size.unwrap_or(DEFAULT_TEXT_SIZE);
-        // its own color, else the nearest ancestor's (`.text_color(..)`, `text_on_glass`), else default
+        // its own color, else the nearest ancestor's (`.text_color(..)`), else default
         let text_color = if resolved.text_color.is_some() {
             v.text_color
         } else {
@@ -2325,7 +2247,6 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
     cx.offset = entry_offset;
     cx.alpha = prev_alpha;
     cx.text_color = prev_text;
-    cx.auto_color = prev_auto;
 }
 
 /// A keyframe animation's play state, retained per node.
@@ -2630,19 +2551,6 @@ fn scale_cmds(cmds: &mut [DrawCmd], c: Point, k: f32) {
                 pos.y = c.y + (pos.y - c.y) * k;
                 *size *= k;
             }
-            DrawCmd::Glass {
-                rect,
-                radius,
-                shadow,
-                ..
-            } => {
-                sr(rect);
-                *radius *= k;
-                if let Some(s) = shadow {
-                    s.dy *= k;
-                    s.blur *= k;
-                }
-            }
             DrawCmd::Effect { rect, .. } => sr(rect),
             DrawCmd::PushClip(r) => sr(r),
             DrawCmd::PopClip => {}
@@ -2692,10 +2600,6 @@ fn shade(cmds: &mut [DrawCmd], k: f32, dx: f32, dy: f32) {
                 pos.x += dx;
                 pos.y += dy;
                 *color = color.mul_alpha(k);
-            }
-            DrawCmd::Glass { rect, alpha, .. } => {
-                mv(rect);
-                *alpha *= k;
             }
             DrawCmd::Effect { rect, .. } => mv(rect),
             DrawCmd::PushClip(r) => mv(r),
@@ -2844,8 +2748,6 @@ pub struct Ui<A: App> {
     capture: Option<Capture>,
     /// modifiers as of the latest key event, so a drag sees Shift pressed or released mid-way
     live_mods: Option<Modifiers>,
-    /// `text_on_glass` choices, by node
-    auto_dark: HashMap<NodeKey, bool>,
     /// a scrollbar thumb being dragged
     bar_drag: Option<BarDrag>,
     /// the scrollbar (node, axis) under the pointer
@@ -2928,7 +2830,6 @@ impl<A: App> Ui<A> {
             capture: None,
             live_mods: None,
             bar_drag: None,
-            auto_dark: HashMap::new(),
             bar_hot: None,
             modal_key: None,
             maximized: false,
@@ -4565,12 +4466,10 @@ impl<A: App> Ui<A> {
             fx_start: &mut self.fx_start,
             fx_trig: &mut self.fx_trig,
             scroll: &self.scroll,
-            auto_dark: &mut self.auto_dark,
             bar_hot: self.bar_drag.map(|d| (d.key, d.axis)).or(self.bar_hot),
             offset: (0.0, 0.0),
             animating: false,
             alpha: 1.0,
-            auto_color: None,
             text_color: None,
             scale: self.scale,
             index: 0,

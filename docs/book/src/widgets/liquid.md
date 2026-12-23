@@ -1,7 +1,6 @@
 # Stepper, tab bar, toolbar, banner, tooltip, disclosure row
 
-Widgets from the Liquid Glass design that the basic set lacked. They work in every theme and
-take the glass look under [HyperGlass](../concepts/hyperglass.md).
+Widgets from the Apple-style reference set that the basic set lacked. They work in every theme.
 
 ```rust
 use gui::widgets as w;
@@ -18,10 +17,8 @@ w::disclosure_row("Details", Msg::Open)                       // "Details >" pil
   -999..=999); the buttons dim at the ends.
 * `tab_bar(items, selected, on_select)`: `items` are `(Icon, label)`; the selected tab sits in
   a bubble tinted with the accent.
-* `toolbar()`: put any controls inside with `.child(..)`; under HyperGlass it is a glass capsule.
+* `toolbar()`: put any controls inside with `.child(..)`; it is a raised capsule.
 * `banner(icon, title, body)`: `.on_close(msg)` adds the close button.
 * `tooltip(text)` is only the label: place it yourself (inline, or as an overlay anchored to a
   widget).
-* Under HyperGlass the sidebar look is `list_view` (selected row is a solid accent pill), the
-  segmented control is `tabs` (a glass capsule with a lens on the selected segment), text
-  fields are glass wells, and menus use capsule hover rows.
+* The sidebar look is `list_view`, and the segmented control is `tabs`.

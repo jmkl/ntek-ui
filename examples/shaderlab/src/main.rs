@@ -788,7 +788,6 @@ impl Studio {
 fn main() {
     spawn_watcher();
     t::apply("dark");
-    w::hyper::enable();
     run_with(
         "Shader studio",
         (1360, 900),

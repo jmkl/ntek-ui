@@ -197,6 +197,8 @@ pub enum TrayEvent {
     MiddleClick,
     /// right click (the menu, if any, was shown first)
     RightClick,
+    /// a balloon / toast sent with `Tray::notify` was clicked
+    BalloonClick,
     /// a menu item was chosen
     Menu(u16),
 }

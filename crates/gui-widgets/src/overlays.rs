@@ -38,59 +38,47 @@ impl<M: Clone + 'static> Widget<M> for Select<M> {
             on_pick,
         } = self;
         let list = move || {
-            let popup = t::glass_surface(
-                div()
-                    .w(width)
-                    .max_h(60.0)
-                    .flex_col()
-                    .gap(0.5)
-                    .p(1.0)
-                    .rounded(if crate::hyper::active() {
-                        4.0
-                    } else {
-                        t::radius_box()
-                    })
-                    .bg(t::surface())
-                    .border(if crate::hyper::active() { 0.0 } else { 1.0 })
-                    .border_color(t::border_hi())
-                    .shadow(0.0, 6.0, 18.0, t::shadow())
-                    .enter(Animation::pop_in(0.97, 120.0))
-                    .exit(Animation::pop_out(0.98, 90.0))
-                    .overflow_y_scroll()
-                    .children(options.iter().enumerate().map(|(i, o)| {
-                        let f = on_pick.clone();
-                        let row = div()
-                            .id(i)
-                            .h(sp.row_h * 0.875)
-                            .px(2.0)
-                            .items_center()
-                            .rounded(if crate::hyper::active() { 9999.0 } else { 1.0 })
-                            .bg(if i == selected {
-                                t::accent().with_alpha(0.28)
-                            } else {
-                                gui_core::Color::TRANSPARENT
-                            })
-                            .hover(|s| {
-                                s.bg(if crate::hyper::active() {
-                                    crate::hyper::fill(1)
-                                } else {
-                                    t::surface_hi()
-                                })
-                            })
-                            .focus(|s| s.border(1.0).border_color(t::focus()))
-                            .transition(100.0)
-                            .child(
-                                text(o.clone())
-                                    .text_size(size)
-                                    .nowrap()
-                                    .text_color_themed(t::text(), 1.0),
-                            );
-                        match f {
-                            Some(f) => row.on_click_with(move || f(i)),
-                            None => row,
-                        }
-                    })),
-            );
+            let popup = div()
+                .w(width)
+                .max_h(60.0)
+                .flex_col()
+                .gap(0.5)
+                .p(1.0)
+                .rounded(t::radius_box())
+                .bg(t::surface())
+                .border(1.0)
+                .border_color(t::border_hi())
+                .shadow(0.0, 6.0, 18.0, t::shadow())
+                .enter(Animation::pop_in(0.97, 120.0))
+                .exit(Animation::pop_out(0.98, 90.0))
+                .overflow_y_scroll()
+                .children(options.iter().enumerate().map(|(i, o)| {
+                    let f = on_pick.clone();
+                    let row = div()
+                        .id(i)
+                        .h(sp.row_h * 0.875)
+                        .px(2.0)
+                        .items_center()
+                        .rounded(1.0)
+                        .bg(if i == selected {
+                            t::accent().with_alpha(0.28)
+                        } else {
+                            gui_core::Color::TRANSPARENT
+                        })
+                        .hover(|s| s.bg(t::surface_hi()))
+                        .focus(|s| s.border(1.0).border_color(t::focus()))
+                        .transition(100.0)
+                        .child(
+                            text(o.clone())
+                                .text_size(size)
+                                .nowrap()
+                                .text_color(t::text()),
+                        );
+                    match f {
+                        Some(f) => row.on_click_with(move || f(i)),
+                        None => row,
+                    }
+                }));
             popup
         };
         let dismiss = on_toggle.clone();
@@ -108,7 +96,7 @@ impl<M: Clone + 'static> Widget<M> for Select<M> {
             .hover(|s| s.bg(t::surface_hover()))
             .focus(|s| s.border(2.0).border_color(t::focus()))
             .transition(120.0)
-            .child(text(current).text_size(size).nowrap().text_color_themed(t::text(), 1.0))
+            .child(text(current).text_size(size).nowrap().text_color(t::text()))
             .child(chevron(if open { -90.0 } else { 90.0 }, sp.icon * 0.9));
         let trigger = match on_toggle {
             Some(m) => trigger.on_click(m),
@@ -188,14 +176,8 @@ impl<M: Clone + 'static> Widget<M> for MenuItem<M> {
             .h(sp.row_h)
             .px(3.0)
             .items_center()
-            .rounded(if crate::hyper::active() { 9999.0 } else { 1.0 })
-            .hover(|s| {
-                s.bg(if crate::hyper::active() {
-                    crate::hyper::fill(1)
-                } else {
-                    t::surface_hi()
-                })
-            })
+            .rounded(1.0)
+            .hover(|s| s.bg(t::surface_hi()))
             .active(|s| s.bg(t::surface_hover()))
             .focus(|s| s.border(1.0).border_color(t::focus()))
             .transition(100.0)
@@ -203,7 +185,7 @@ impl<M: Clone + 'static> Widget<M> for MenuItem<M> {
                 text(self.label)
                     .text_size(t::body_size(cx))
                     .nowrap()
-                    .text_color_themed(t::text(), 1.0),
+                    .text_color(t::text()),
             )
             .on_click(self.msg)
     }
@@ -227,25 +209,19 @@ pub struct Menu<M> {
 
 impl<M: 'static> Widget<M> for Menu<M> {
     fn view(self, _: &WidgetCx) -> Element<M> {
-        t::glass_surface(
-            div()
-                .w(self.width)
-                .flex_col()
-                .gap(0.5)
-                .p(1.0)
-                .rounded(if crate::hyper::active() {
-                    4.0
-                } else {
-                    t::radius_box()
-                })
-                .bg(t::surface())
-                .border(if crate::hyper::active() { 0.0 } else { 1.0 })
-                .border_color(t::border_hi())
-                .shadow(0.0, 6.0, 18.0, t::shadow())
-                .enter(Animation::pop_in(0.96, 120.0))
-                .exit(Animation::pop_out(0.97, 90.0))
-                .children(self.items),
-        )
+        div()
+            .w(self.width)
+            .flex_col()
+            .gap(0.5)
+            .p(1.0)
+            .rounded(t::radius_box())
+            .bg(t::surface())
+            .border(1.0)
+            .border_color(t::border_hi())
+            .shadow(0.0, 6.0, 18.0, t::shadow())
+            .enter(Animation::pop_in(0.96, 120.0))
+            .exit(Animation::pop_out(0.97, 90.0))
+            .children(self.items)
     }
 }
 
@@ -283,43 +259,37 @@ pub struct Dialog<M> {
 
 impl<M: Clone + 'static> Widget<M> for Dialog<M> {
     fn view(self, _: &WidgetCx) -> Element<M> {
-        t::glass_surface(
-            div()
-                .w(self.width)
-                .flex_col()
-                .gap(4.0)
-                .p(5.0)
-                .rounded(if crate::hyper::active() {
-                    5.0
-                } else {
-                    t::radius_box() * 1.5
-                })
-                .bg(t::surface())
-                .border(if crate::hyper::active() { 0.0 } else { 1.0 })
-                .border_color(t::border_hi())
-                .shadow(0.0, 12.0, 32.0, t::shadow())
-                .enter(
-                    Animation::new(170.0)
-                        .easing(gui_style::Easing::EaseOut)
-                        .from(|k| k.translate(0.0, 10.0).scale(0.97).opacity(0.0))
-                        .to(|k| k.translate(0.0, 0.0).scale(1.0).opacity(1.0)),
-                )
-                .exit(
-                    Animation::new(120.0)
-                        .easing(gui_style::Easing::EaseIn)
-                        .from(|k| k.translate(0.0, 0.0).scale(1.0).opacity(1.0))
-                        .to(|k| k.translate(0.0, 8.0).scale(0.98).opacity(0.0)),
-                )
-                .child(subheading(self.title))
-                .child(self.body)
-                .child(
-                    div()
-                        .flex_row()
-                        .justify_end()
-                        .gap(2.0)
-                        .children(self.actions),
-                ),
-        )
+        div()
+            .w(self.width)
+            .flex_col()
+            .gap(4.0)
+            .p(5.0)
+            .rounded(t::radius_box() * 1.5)
+            .bg(t::surface())
+            .border(1.0)
+            .border_color(t::border_hi())
+            .shadow(0.0, 12.0, 32.0, t::shadow())
+            .enter(
+                Animation::new(170.0)
+                    .easing(gui_style::Easing::EaseOut)
+                    .from(|k| k.translate(0.0, 10.0).scale(0.97).opacity(0.0))
+                    .to(|k| k.translate(0.0, 0.0).scale(1.0).opacity(1.0)),
+            )
+            .exit(
+                Animation::new(120.0)
+                    .easing(gui_style::Easing::EaseIn)
+                    .from(|k| k.translate(0.0, 0.0).scale(1.0).opacity(1.0))
+                    .to(|k| k.translate(0.0, 8.0).scale(0.98).opacity(0.0)),
+            )
+            .child(subheading(self.title))
+            .child(self.body)
+            .child(
+                div()
+                    .flex_row()
+                    .justify_end()
+                    .gap(2.0)
+                    .children(self.actions),
+            )
     }
 }
 

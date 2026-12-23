@@ -1,6 +1,6 @@
 # Search, ring, well, nav bar, sheets, calendar
 
-More of the Liquid Glass reference set. All take the glass look under [HyperGlass](../concepts/hyperglass.md) and a plain surface in other themes; see the gallery's Liquid Glass page ("More components").
+More of the Apple-style reference set, drawn as plain surfaces; see the gallery's Reference set page ("More components").
 
 ```rust
 w::search_field(&self.query, Msg::Query).placeholder("Search")  // capsule, magnifier, clear button

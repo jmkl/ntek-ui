@@ -6,7 +6,7 @@ pieces fit together.
 
 | Page | Covers |
 |---|---|
-| [Styling methods](styled.md) | the whole `Styled` trait: layout, sizing, color, borders, shadows, glass, transitions, state variants |
+| [Styling methods](styled.md) | the whole `Styled` trait: layout, sizing, color, borders, shadows, transitions, state variants |
 | [Element methods](element.md) | events, focus, names, overlays, animation, virtual lists, native views |
 | [Overlay methods](overlay.md) | placement and dismissal of popups |
 | [TextField](text-field.md) | the editing state behind text inputs |

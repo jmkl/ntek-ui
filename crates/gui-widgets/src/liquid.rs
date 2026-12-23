@@ -1,6 +1,5 @@
-//! Widgets of the Liquid Glass design that the basic set lacks: stepper, icon tab bar,
-//! toolbar group, notification banner and tooltip. They work in every theme; under
-//! [`hyper`](crate::hyper) they take the glass look.
+//! Widgets of the Apple-style reference set that the basic set lacks: stepper, icon tab bar,
+//! toolbar group, notification banner and tooltip. They work in every theme.
 
 use std::rc::Rc;
 
@@ -9,21 +8,15 @@ use gui_style::Styled;
 use gui_ui::{Element, Widget, WidgetCx, div, icon, text};
 
 use crate::built::{Built, WidgetExt};
-use crate::hyper;
 use crate::icons::chevron;
 use crate::theme as t;
 
-/// A floating capsule: glass under HyperGlass, a raised surface otherwise.
+/// A floating capsule: a raised, outlined surface.
 fn capsule<M: 'static>(el: Element<M>, radius: f32) -> Element<M> {
-    if hyper::active() {
-        el.rounded(radius)
-            .glass_with(hyper::pane().thin_rim(14.0).shadow(hyper::soft(0.16), 4.0, 16.0))
-    } else {
-        el.rounded(radius)
-            .bg(t::surface_hi())
-            .border(1.0)
-            .border_color(t::border())
-    }
+    el.rounded(radius)
+        .bg(t::surface_hi())
+        .border(1.0)
+        .border_color(t::border())
 }
 
 // ---------------------------------------------------------------------------- stepper
@@ -52,10 +45,11 @@ impl<M: 'static> Widget<M> for Stepper<M> {
                 .hover(|s| s.bg(t::surface_hi()))
                 .active(|s| s.bg(t::surface_hover()))
                 .transition(100.0)
-                .child(text(glyph).text_size(size * 1.2).text_color_themed(
-                    if on { t::text() } else { t::disabled_text() },
-                    if on { 1.0 } else { 0.5 },
-                ))
+                .child(text(glyph).text_size(size * 1.2).text_color(if on {
+                    t::text()
+                } else {
+                    t::disabled_text()
+                }))
                 .on_click_with(move || f())
         };
         let body = div()
@@ -67,22 +61,17 @@ impl<M: 'static> Widget<M> for Stepper<M> {
                 Box::new(move || down((v - 1).max(lo))),
             ))
             .child(
-                div().min_w(8.0).items_center().justify_center().child(
-                    text(v.to_string())
-                        .text_size(size)
-                        .text_color_themed(t::text(), 1.0),
-                ),
+                div()
+                    .min_w(8.0)
+                    .items_center()
+                    .justify_center()
+                    .child(text(v.to_string()).text_size(size).text_color(t::text())),
             )
             .child(button("+", v < hi, Box::new(move || up((v + 1).min(hi)))));
-        let body = if hyper::active() {
-            body.bg(hyper::control_fill())
-                .border(1.0)
-                .border_color(hyper::specular())
-        } else {
-            body.bg(t::surface_deep())
-                .border(1.0)
-                .border_color(t::border())
-        };
+        let body = body
+            .bg(t::surface_deep())
+            .border(1.0)
+            .border_color(t::border());
         body.rounded_full()
     }
 }
@@ -220,15 +209,11 @@ impl<M: Clone + 'static> Widget<M> for Banner<M> {
                 div()
                     .flex_col()
                     .flex_1()
-                    .child(
-                        text(self.title)
-                            .text_size(size)
-                            .text_color_themed(t::text(), 1.0),
-                    )
+                    .child(text(self.title).text_size(size).text_color(t::text()))
                     .child(
                         text(self.body)
                             .text_size(size * 0.86)
-                            .text_color_themed(t::muted(), 0.65),
+                            .text_color(t::muted()),
                     ),
             );
         if let Some(m) = self.on_close {
@@ -242,7 +227,7 @@ impl<M: Clone + 'static> Widget<M> for Banner<M> {
                     .child(
                         text("\u{2715}")
                             .text_size(size * 0.8)
-                            .text_color_themed(t::muted(), 0.65),
+                            .text_color(t::muted()),
                     )
                     .on_click(m),
             );
@@ -290,7 +275,7 @@ impl<M: 'static> Widget<M> for Tooltip {
                 text(self.text)
                     .text_size(small)
                     .nowrap()
-                    .text_color_themed(t::text(), 1.0),
+                    .text_color(t::text()),
             ),
             9999.0,
         )
@@ -326,7 +311,7 @@ impl<M: Clone + 'static> Widget<M> for DisclosureRow<M> {
                 text(self.label)
                     .text_size(size)
                     .nowrap()
-                    .text_color_themed(t::text(), 1.0),
+                    .text_color(t::text()),
             )
             .child(chevron(0.0, 3.0));
         capsule(row, 9999.0).on_click(self.msg)

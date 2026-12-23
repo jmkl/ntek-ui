@@ -33,7 +33,7 @@ fn row_label<M>(cx: &WidgetCx, s: String) -> Element<M> {
     let el = text(s).text_size(t::body_size(cx)).nowrap();
     match cx.text_color() {
         Some(c) => el.text_color(c),
-        None => el.text_color_themed(t::text(), 1.0),
+        None => el.text_color(t::text()),
     }
 }
 
@@ -51,11 +51,10 @@ impl<M: 'static> Widget<M> for Checkbox<M> {
     fn view(self, cx: &WidgetCx) -> Element<M> {
         let sp = t::spec(cx);
         let tone = self.tone.color();
-        let hyper = crate::hyper::active();
-        let (fill, edge) = match (self.checked, hyper) {
-            (true, _) => (tone, tone),
-            (false, true) => (crate::hyper::control_fill(), crate::hyper::specular()),
-            (false, false) => (Color::TRANSPARENT, t::border_hi()),
+        let (fill, edge) = if self.checked {
+            (tone, tone)
+        } else {
+            (Color::TRANSPARENT, t::border_hi())
         };
         // the mark pops in / out instead of switching
         let mark = self.checked.then(|| {
@@ -74,7 +73,7 @@ impl<M: 'static> Widget<M> for Checkbox<M> {
                     .rounded(t::radius_selector())
                     .items_center()
                     .justify_center()
-                    .border(if hyper { 1.0 } else { 2.0 })
+                    .border(2.0)
                     .border_color(edge)
                     .bg(fill)
                     .transition(130.0)
@@ -123,12 +122,7 @@ impl<M: Clone + 'static> Widget<M> for Radio<M> {
     fn view(self, cx: &WidgetCx) -> Element<M> {
         let sp = t::spec(cx);
         let tone = self.tone.color();
-        let hyper = crate::hyper::active();
-        let edge = match (self.selected, hyper) {
-            (true, _) => tone,
-            (false, true) => crate::hyper::specular(),
-            (false, false) => t::border_hi(),
-        };
+        let edge = if self.selected { tone } else { t::border_hi() };
         let dot = self.selected.then(|| {
             div()
                 .id(0)
@@ -145,13 +139,8 @@ impl<M: Clone + 'static> Widget<M> for Radio<M> {
                     .rounded_full()
                     .items_center()
                     .justify_center()
-                    .border(if hyper && !self.selected { 1.0 } else { 2.0 })
+                    .border(2.0)
                     .border_color(edge)
-                    .bg(if hyper && !self.selected {
-                        crate::hyper::control_fill()
-                    } else {
-                        Color::TRANSPARENT
-                    })
                     .transition(130.0)
                     .children(dot),
             )
@@ -198,14 +187,8 @@ impl<M: 'static> Widget<M> for Toggle<M> {
     fn view(self, cx: &WidgetCx) -> Element<M> {
         // the thumb is at the end when on; its box glides there when the layout changes
         let sp = t::spec(cx);
-        let (kw, sh_a, sh_blur) = bead();
-        let hy = crate::hyper::active();
         let track = div()
-            .w(if hy {
-                sp.track_w.max(sp.thumb * kw * 2.0 + 1.0)
-            } else {
-                sp.track_w
-            })
+            .w(sp.track_w)
             .h(sp.track_h)
             .px(0.5)
             .flex_row()
@@ -213,8 +196,6 @@ impl<M: 'static> Widget<M> for Toggle<M> {
             .rounded_full()
             .bg(if self.on {
                 self.tone.color()
-            } else if crate::hyper::active() {
-                crate::hyper::track_off()
             } else {
                 t::surface_hi()
             })
@@ -222,19 +203,11 @@ impl<M: 'static> Widget<M> for Toggle<M> {
             .child(
                 div()
                     .id(0)
-                    .w(sp.thumb * kw)
+                    .w(sp.thumb)
                     .h(sp.thumb)
                     .rounded_full()
                     .bg(Color::WHITE)
-                    .shadow(0.0, 1.0, sh_blur, t::shadow().with_alpha(sh_a))
-                    .group_active(move |s| {
-                        // HyperGlass: the knob is glass while held
-                        if kw > 1.0 {
-                            s.bg(Color::TRANSPARENT).glass_with(crate::hyper::lens())
-                        } else {
-                            s
-                        }
-                    })
+                    .shadow(0.0, 1.0, 3.0, t::shadow())
                     .layout_transition(150.0),
             );
         let track = if self.on { track.justify_end() } else { track };
@@ -267,16 +240,6 @@ impl<M: 'static> Built<Toggle<M>, M> {
     pub fn tone(mut self, tone: Tone) -> Self {
         self.widget.tone = tone;
         self
-    }
-}
-
-/// The knob's look: a round white knob, or in HyperGlass a flat white pill (about 1.6:1) with
-/// a soft shadow and no outline. Returns (width factor, shadow alpha, shadow blur).
-fn bead() -> (f32, f32, f32) {
-    if crate::hyper::active() {
-        (1.6, 0.30, 6.0)
-    } else {
-        (1.0, 1.0, 3.0)
     }
 }
 
@@ -316,10 +279,9 @@ pub(crate) fn sane_range(min: f32, max: f32) -> (f32, f32) {
 impl<M: 'static> Widget<M> for Slider<M> {
     fn view(self, cx: &WidgetCx) -> Element<M> {
         let sp = t::spec(cx);
-        let (kw, sh_a, sh_blur) = bead();
         let tone = self.tone.color();
         let thumb = sp.thumb; // scale units
-        let thumb_px = thumb * kw * gui_style::SCALE;
+        let thumb_px = thumb * gui_style::SCALE;
         let dflt = self.default;
         let (th, tr) = (self.track_h, self.track_r);
         let (min, max) = sane_range(self.min, self.max);
@@ -361,23 +323,13 @@ impl<M: 'static> Widget<M> for Slider<M> {
             .child(
                 div()
                     .id(1)
-                    .w(thumb * kw)
+                    .w(thumb)
                     .h(thumb)
                     .rounded_full()
                     .bg(Color::WHITE)
-                    .border(if kw > 1.0 { 0.0 } else { 2.0 })
+                    .border(2.0)
                     .border_color(tone)
-                    .shadow(0.0, 1.0, sh_blur, t::shadow().with_alpha(sh_a))
-                    .group_active(move |s| {
-                        // HyperGlass: glass, and a little bigger, while held
-                        if kw > 1.0 {
-                            s.bg(Color::TRANSPARENT)
-                                .glass_with(crate::hyper::lens())
-                                .scale(1.2)
-                        } else {
-                            s
-                        }
-                    })
+                    .shadow(0.0, 1.0, 3.0, t::shadow())
                     .transition(150.0),
             )
             .child(
@@ -387,11 +339,7 @@ impl<M: 'static> Widget<M> for Slider<M> {
                     .basis(0.0)
                     .h(th.unwrap_or(sp.rail))
                     .rounded(tr.unwrap_or(9999.0))
-                    .bg(if crate::hyper::active() {
-                        crate::hyper::track_off()
-                    } else {
-                        t::surface_hi()
-                    }),
+                    .bg(t::surface_hi()),
             )
             .on_pointer_down(move |e| match dflt {
                 Some(d) if e.click_count >= 2 => Some(fd(snap(d), false)),

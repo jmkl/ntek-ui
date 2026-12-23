@@ -13,7 +13,7 @@ pub(crate) const CHEVRON_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" str
 pub(crate) fn chevron<M>(deg: f32, size: f32) -> Element<M> {
     icon(gui_core::icon_svg(CHEVRON_SVG))
         .size(size)
-        .text_color_themed(t::muted(), 0.65)
+        .text_color(t::muted())
         .rotate(deg)
         .transition(160.0)
 }

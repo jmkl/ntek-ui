@@ -401,11 +401,7 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
                         .border_color(if picked { t::accent() } else { t::border() })
                         .transition(120.0),
                 )
-                .child(
-                    text(hex(*c))
-                        .text_size(10.0)
-                        .text_color_themed(t::text(), 0.6),
-                );
+                .child(text(hex(*c)).text_size(10.0).text_color(t::text()));
             if !disabled {
                 cell = cell.on_click_with(move || {
                     with_state(key, |s| s.sel = i);
@@ -424,9 +420,7 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
             .bg(t::surface())
             .child(square)
             .child(strip);
-        if !crate::hyper::active() {
-            root = root.border(1.0).border_color(t::border());
-        }
+        root = root.border(1.0).border_color(t::border());
         if any {
             root = root.child(row);
         }

@@ -12,14 +12,9 @@ mod svg;
 pub use a11y::{
     Accessibility, accessibility, on_accessibility_change, reduce_motion, set_accessibility,
 };
-pub use glass::{
-    GlassKind, GlassLook, GlassParams, GlassShadow, GlassVariant, LensLook, backdrop_luma_of,
-    publish_backdrop_luma,
-};
 pub use svg::{Icon, icon_named, icon_svg, register_icon};
 mod a11y;
 pub mod fx;
-mod glass;
 pub mod proxy;
 pub use proxy::{Proxy, proxy, proxy_to};
 mod tray;
@@ -900,28 +895,6 @@ pub enum DrawCmd {
         effect: fx::Effect,
         /// milliseconds since a timed effect started (`None`: it runs continuously)
         elapsed_ms: Option<f32>,
-    },
-    /// A glass panel (or lens): frosts and bends everything drawn before it. `tag` names it for
-    /// `backdrop_luma_of`; `alpha` fades it (0..1); `radius` is its corner radius.
-    Glass {
-        /// the panel's box
-        rect: Rect,
-        /// corner radius, px
-        radius: f32,
-        /// optical parameters of the glass
-        look: GlassLook,
-        /// panel or lens
-        kind: GlassKind,
-        /// optional soft shadow outside the panel
-        shadow: Option<GlassShadow>,
-        /// opacity of the whole glass, 0..1
-        alpha: f32,
-        /// name used with `backdrop_luma_of` to read the brightness behind it
-        tag: u64,
-        /// the backdrop is the captured desktop behind the window (`WindowOptions::desktop_glass`), not the frame
-        desktop: bool,
-        /// the shape fills a whole window: the corners are not cut here (the system rounds a window's own)
-        fill: bool,
     },
     /// Start clipping to this rectangle (clips nest until the matching `PopClip`).
     PushClip(Rect),

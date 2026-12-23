@@ -932,7 +932,7 @@ impl<M: 'static> Widget<M> for TextInput<M> {
                         .left(0.0)
                         .top(0.0)
                         .text_size(size)
-                        .text_color_themed(t::disabled_text(), 0.5),
+                        .text_color(t::disabled_text()),
                 );
             }
             for (i, line) in lay.lines.iter().enumerate() {
@@ -949,7 +949,7 @@ impl<M: 'static> Widget<M> for TextInput<M> {
                                 .left((x - sx) / SCALE)
                                 .top((i as f32 * line_h - sy) / SCALE)
                                 .text_size(size)
-                                .text_color_themed(color.unwrap_or(if disabled { t::disabled_text() } else { t::text() }), if disabled { 0.5 } else { 1.0 }),
+                                .text_color(color.unwrap_or(if disabled { t::disabled_text() } else { t::text() })),
                         );
                     }
                     continue;
@@ -961,14 +961,11 @@ impl<M: 'static> Widget<M> for TextInput<M> {
                         .left(-sx / SCALE)
                         .top((i as f32 * line_h - sy) / SCALE)
                         .text_size(size)
-                        .text_color_themed(
-                            if disabled {
-                                t::disabled_text()
-                            } else {
-                                t::text()
-                            },
-                            if disabled { 0.5 } else { 1.0 },
-                        ),
+                        .text_color(if disabled {
+                            t::disabled_text()
+                        } else {
+                            t::text()
+                        }),
                 );
             }
             // the caret only shows while the field has focus
@@ -989,19 +986,10 @@ impl<M: 'static> Widget<M> for TextInput<M> {
             .px(pad.0 / SCALE)
             .py(pad.1 / SCALE)
             .h(px(view_h + 2.0 * pad.1))
-            // a tall field (text area) keeps modest corners; capsules only suit one line
-            .rounded(if crate::hyper::active() && view_h > 40.0 { 3.0 } else { t::radius_field() })
-            .bg(if crate::hyper::active() {
-                crate::hyper::control_fill()
-            } else {
-                t::surface_deep()
-            })
+            .rounded(t::radius_field())
+            .bg(t::surface_deep())
             .border(1.0)
-            .border_color(if crate::hyper::active() {
-                crate::hyper::specular()
-            } else {
-                t::border()
-            })
+            .border_color(t::border())
             .hover(|s| s.border_color(t::border_hi()))
             .focus(|s| s.border_color(t::accent()))
             .transition(130.0)

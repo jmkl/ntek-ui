@@ -29,7 +29,6 @@ enum Page {
     Sizes,
     Ranges,
     Motion,
-    Glass,
     Liquid,
     Gallery,
     Window,
@@ -39,7 +38,7 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 21] = [
+    const ALL: [Page; 20] = [
         Page::Layout,
         Page::Controls,
         Page::Inputs,
@@ -54,7 +53,6 @@ impl Page {
         Page::Sizes,
         Page::Ranges,
         Page::Motion,
-        Page::Glass,
         Page::Liquid,
         Page::Gallery,
         Page::Window,
@@ -77,8 +75,7 @@ impl Page {
             Page::Sizes => "Sizes",
             Page::Ranges => "Ranges",
             Page::Motion => "Motion",
-            Page::Glass => "Glass",
-            Page::Liquid => "Liquid Glass",
+            Page::Liquid => "Reference set",
             Page::Gallery => "Big grid",
             Page::Themes => "Themes",
             Page::Window => "Window",
@@ -136,9 +133,7 @@ enum Msg {
     Spring,
     SpinCtl(&'static str),
     MotionTab(usize),
-    GlassTab(usize),
-    DesktopGlass(bool),
-    GlassParam(u8, f32),
+    Segment(usize),
     Shuffle,
     ItemAdd,
     ItemRemove(u32),
@@ -174,8 +169,6 @@ enum WinAct {
     Topmost(bool),
     Shadow(bool),
     Backdrop(gui::core::Backdrop),
-    /// the whole window as glass over the desktop (the hyperglass look)
-    HyperGlass,
     /// no window color at all: the desktop shows through wherever the UI paints nothing
     Clear,
     /// a shader effect over the whole window (`gui::fx`): None switches it off
@@ -218,8 +211,7 @@ struct Gallery {
     spring: bool,
     spin_note: &'static str,
     motion_tab: usize,
-    glass_tab: usize,
-    glass: gui::GlassParams,
+    segment: usize,
     /// WinAct::Clear: the root paints no background
     bare: bool,
     /// the window-wide shader effect (Window page)
@@ -366,8 +358,7 @@ impl Gallery {
             spring: false,
             spin_note: "stopped (waiting for Start)",
             motion_tab: 0,
-            glass_tab: 0,
-            glass: gui::GlassParams::DEFAULT,
+            segment: 0,
             bare: false,
             fx: None,
             shuffle: (1..=5).collect(),
@@ -523,7 +514,7 @@ impl App for Gallery {
             Msg::Search(f) => self.search = f,
             Msg::Bio(f) => self.bio = f,
             Msg::Site(i) => self.site = i,
-            Msg::Theme => t::toggle(), // HyperGlass stays on: its palette is derived from the theme
+            Msg::Theme => t::toggle(),
             Msg::Panel => self.panel = !self.panel,
             Msg::Sample(f) => self.sample = f,
             Msg::FontSize(v) => self.font_size = (10.0 + v * 38.0).round(),
@@ -613,16 +604,7 @@ impl App for Gallery {
                 };
             }
             Msg::MotionTab(i) => self.motion_tab = i,
-            Msg::GlassTab(i) => self.glass_tab = i,
-            Msg::DesktopGlass(on) => {
-                window().set_desktop_glass(on);
-            }
-            Msg::GlassParam(which, v) => match which {
-                0 => self.glass.frost = v,
-                1 => self.glass.tint = v,
-                2 => self.glass.refraction = v,
-                _ => self.glass.saturation = v,
-            },
+            Msg::Segment(i) => self.segment = i,
             Msg::Glide => self.glide = !self.glide,
             Msg::Focus(name) => gui::ui::set_focus(name),
             Msg::UseTheme(name) => {
@@ -645,22 +627,11 @@ impl App for Gallery {
                     }
                     WinAct::Clear => {
                         self.bare = true;
-                        win.set_desktop_glass(false);
                         win.set_backdrop(gui::core::Backdrop::Opaque);
-                        w::hyper::disable();
                     }
                     WinAct::Backdrop(b) => {
                         self.bare = false;
-                        win.set_desktop_glass(false);
                         win.set_backdrop(b);
-                        w::hyper::disable();
-                    }
-                    WinAct::HyperGlass => {
-                        self.bare = false;
-                        win.set_backdrop(gui::core::Backdrop::Opaque);
-                        win.set_desktop_glass(true);
-                        // not read back from the window: its commands run a moment later
-                        w::hyper::enable();
                     }
                     WinAct::Title => {
                         self.title_n += 1;
@@ -700,7 +671,6 @@ impl App for Gallery {
                 Page::Sizes => self.sizes_page(),
                 Page::Ranges => self.ranges_page(),
                 Page::Motion => self.motion_page(),
-                Page::Glass => self.glass_page(),
                 Page::Liquid => self.liquid_page(),
                 Page::Gallery => self.big_grid_page(cx),
                 Page::Themes => self.themes_page(),
@@ -749,25 +719,13 @@ impl App for Gallery {
                 .child(content)
         };
 
-        let mut root = div().size(full()).flex_col();
-        if w::hyper::active() {
-            // HyperGlass (Window page): the whole window frosts and bends the desktop behind it.
-            // Regular glass darkens or lightens the picture itself, so text keeps the theme's
-            // color; `text_on_glass` measures the desktop *behind* the glass and would pick dark
-            // ink on a dark pane over a bright desktop.
-            root = root
-                .glass_with(w::hyper::window().params(self.glass))
-                .name("gallery-glass");
-        }
-        root
+        div()
+            .size(full())
+            .flex_col()
             // a system backdrop (Window page) shows through a transparent root
             // the window is always cleared to transparent now, so the app paints its own
-            // background unless a material (backdrop, desktop glass, HyperGlass) is meant to show
-            .bg(if self.bare
-                || w::hyper::active()
-                || gui::core::window().backdrop() != gui::core::Backdrop::Opaque
-                || gui::core::window().desktop_glass()
-            {
+            // background unless a material (backdrop) is meant to show
+            .bg(if self.bare || gui::core::window().backdrop() != gui::core::Backdrop::Opaque {
                 Color::TRANSPARENT
             } else {
                 t::bg()
@@ -1579,7 +1537,6 @@ impl Gallery {
                 .tone(Tone::Neutral)
                 .soft()
         };
-        let hyper = win.desktop_glass();
         let now = win.backdrop();
         // the current choice is drawn solid
         let pick = |label: &str, a: WinAct, on: bool| {
@@ -1661,17 +1618,16 @@ impl Gallery {
             .child(section(
                 "Backdrop",
                 if capable {
-                    "What is behind the window (Windows 11 22H2+ for the system materials). Clear paints no window color at all: only the elements themselves show, the desktop is visible everywhere else. HyperGlass frosts and bends the desktop itself, see the Glass page. The page background is transparent while a material is active."
+                    "What is behind the window (Windows 11 22H2+ for the system materials). Clear paints no window color at all: only the elements themselves show, the desktop is visible everywhere else. The page background is transparent while a material is active."
                 } else {
                     "Needs a composited window: the gallery starts with one unless GUI_TRANSPARENT=0 is set (PowerShell: Remove-Item Env:GUI_TRANSPARENT)."
                 },
                 row()
-                    .child(pick("Opaque", WinAct::Backdrop(B::Opaque), !hyper && !self.bare && now == B::Opaque))
+                    .child(pick("Opaque", WinAct::Backdrop(B::Opaque), !self.bare && now == B::Opaque))
                     .child(pick("Clear", WinAct::Clear, self.bare))
-                    .child(pick("Mica", WinAct::Backdrop(B::Mica), !hyper && !self.bare && now == B::Mica))
-                    .child(pick("Acrylic", WinAct::Backdrop(B::Acrylic), !hyper && now == B::Acrylic))
-                    .child(pick("Mica Alt", WinAct::Backdrop(B::Tabbed), !hyper && now == B::Tabbed))
-                    .child(pick("HyperGlass", WinAct::HyperGlass, hyper)),
+                    .child(pick("Mica", WinAct::Backdrop(B::Mica), !self.bare && now == B::Mica))
+                    .child(pick("Acrylic", WinAct::Backdrop(B::Acrylic), now == B::Acrylic))
+                    .child(pick("Mica Alt", WinAct::Backdrop(B::Tabbed), now == B::Tabbed))
             ))
             .child(section(
                 "Shader effects",
@@ -1800,9 +1756,8 @@ impl Gallery {
             .child(grid)
     }
 
-    /// The Liquid Glass reference: the same groups as the design reference (Buttons, Selection
+    /// The reference set: the same groups as the design reference (Buttons, Selection
     /// & Input, Navigation, Menus & Overlays, Feedback), built from the library's own widgets.
-    /// Switch on HyperGlass (Window page) to see it as intended.
     fn liquid_page(&self) -> Element<Msg> {
         macro_rules! ico {
             ($n:literal) => {
@@ -1834,7 +1789,7 @@ impl Gallery {
 
         let buttons = group(
             "Buttons",
-            "Controls that respond with fluid glass, depth, and light.",
+            "Controls that respond with fluid motion and depth.",
             col()
                 .child(
                     row()
@@ -1886,7 +1841,7 @@ impl Gallery {
 
         let selection = group(
             "Selection & Input",
-            "Common input controls with Liquid Glass.",
+            "Common input controls.",
             col()
                 .child(
                     row()
@@ -1908,8 +1863,8 @@ impl Gallery {
                     "Segmented Control",
                     w::tabs(
                         ["All", "Photos", "Videos"],
-                        self.glass_tab.min(2),
-                        Msg::GlassTab,
+                        self.segment.min(2),
+                        Msg::Segment,
                     )
                     .into(),
                 ))
@@ -1940,7 +1895,7 @@ impl Gallery {
 
         let navigation = group(
             "Navigation",
-            "System navigation built with Liquid Glass, floating above content.",
+            "System navigation, floating above content.",
             col()
                 .child(labeled(
                     "Tab Bar",
@@ -1991,7 +1946,7 @@ impl Gallery {
 
         let menus = group(
             "Menus & Overlays",
-            "Menus, popovers, sheets, and alerts using Liquid Glass.",
+            "Menus, popovers, sheets, and alerts.",
             row()
                 .items_start()
                 .child(labeled(
@@ -2108,186 +2063,12 @@ impl Gallery {
                 )
                 .into_overlay()
             })
-            .child(w::heading("Liquid Glass"))
-            .child(w::muted(
-                "Switch on HyperGlass on the Window page. F12 saves a screenshot (gui-screenshot-N.png).",
-            ))
+            .child(w::heading("Reference set"))
+            .child(w::muted("F12 saves a screenshot (gui-screenshot-N.png)."))
             .child(row().items_start().child(buttons).child(selection))
             .child(row().items_start().child(navigation).child(menus))
             .child(row().items_start().child(feedback).child(more))
             .into()
-    }
-
-    fn glass_page(&self) -> Element<Msg> {
-        use gui::Glass;
-        let tabs = ["Photos", "Albums", "Shared", "Search"];
-        let tab_w = 26.0; // scale units: 104 px
-        // the picture the glass sits on: a gradient, big shapes and lines of text
-        let mut backdrop = div()
-            .w(full())
-            .h(100.0)
-            .rounded(4.0)
-            .gradient(rgb(0x1d4ed8), rgb(0xf97316), 120.0)
-            .flex_col()
-            .p(5.0)
-            .gap(1.0)
-            .child(
-                text("Frosted glass bends what is behind it")
-                    .text_size(26.0)
-                    .text_color(Color::WHITE),
-            );
-        for i in 0..8 {
-            backdrop = backdrop.child(
-                text(format!(
-                    "Row {i}  lorem ipsum dolor sit amet, consectetur adipiscing"
-                ))
-                .text_size(16.0)
-                .text_color(if i % 2 == 0 {
-                    Color::WHITE
-                } else {
-                    rgb(0xfde047)
-                }),
-            );
-        }
-        let blob = |l: f32, tp: f32, d: f32, c: Color| {
-            div()
-                .absolute()
-                .left(l)
-                .top(tp)
-                .w(d)
-                .h(d)
-                .rounded(d * 2.0)
-                .bg(c)
-        };
-        let g = Glass::pane().params(self.glass).shadow(0.35, 8.0, 24.0);
-        let mut bar = div()
-            .absolute()
-            .left(24.0)
-            .top(12.0)
-            .flex_row()
-            .p(2.0)
-            .rounded(10.0)
-            .glass_with(g)
-            .name("glass-bar")
-            .child(
-                // a clear lens under the selected tab; it glides with a spring, and sits before the labels so they stay sharp
-                div()
-                    .absolute()
-                    .top(2.0)
-                    .left(2.0 + self.glass_tab as f32 * tab_w)
-                    .w(tab_w)
-                    .h(9.0)
-                    .rounded(4.5)
-                    .lens()
-                    .layout_transition(380.0)
-                    .ease(Easing::spring(0.35)),
-            );
-        for (i, n) in tabs.iter().enumerate() {
-            bar = bar.child(
-                div()
-                    .w(tab_w)
-                    .h(9.0)
-                    .items_center()
-                    .justify_center()
-                    .on_click(Msg::GlassTab(i))
-                    .child(text(*n).text_color(Color::WHITE)),
-            );
-        }
-        let panel = div()
-            .absolute()
-            .left(30.0)
-            .top(34.0)
-            .w(70.0)
-            .h(28.0)
-            .rounded(8.0)
-            .glass_with(Glass::pane().params(self.glass).shadow(0.35, 8.0, 24.0))
-            .p(4.0)
-            .child(text("A panel").text_size(20.0).text_color(Color::WHITE));
-        // the variants of Liquid Glass side by side, over the same picture (`widgets::hyper`)
-        let variant = |left: f32, label: &str, g: gui::Glass| {
-            div()
-                .absolute()
-                .left(left)
-                .top(70.0)
-                .w(34.0)
-                .h(20.0)
-                .rounded(5.0)
-                .glass_with(g)
-                .items_center()
-                .justify_center()
-                .child(
-                    text(label.to_string())
-                        .text_size(14.0)
-                        .text_color(Color::WHITE),
-                )
-        };
-        let stage = div()
-            .w(full())
-            .h(100.0)
-            .child(backdrop)
-            .child(variant(110.0, "Regular", w::hyper::pane()))
-            .child(variant(150.0, "Clear", w::hyper::clear()))
-            .child(variant(190.0, "Clear + dim", w::hyper::clear_dimmed()))
-            .child(variant(
-                230.0,
-                "Prominent",
-                w::hyper::prominent(Tone::Primary),
-            ))
-            .child(blob(150.0, 6.0, 20.0, rgb(0x22c55e)))
-            .child(blob(190.0, 40.0, 14.0, rgb(0xef4444)))
-            .child(bar)
-            .child(panel);
-        let slider = |label: &str, which: u8, v: f32| {
-            div()
-                .flex_row()
-                .items_center()
-                .gap(3.0)
-                .child(w::muted(label.to_string()).w(14.0))
-                .child(div().w(60.0).child(w::slider(v / 100.0, move |x, _| {
-                    Msg::GlassParam(which, x * 100.0)
-                })))
-                .child(w::muted(format!("{v:.0}")))
-        };
-        // glass over the desktop: the window is left out of the screen capture and the pane
-        // below frosts whatever lies behind the window (move the window over something colorful)
-        let on = window().desktop_glass();
-        let desktop =
-            on.then(|| {
-                let g = Glass::pane()
-                    .params(self.glass)
-                    .shadow(0.35, 8.0, 24.0)
-                    .desktop();
-                div()
-                .flex_col()
-                .gap(2.0)
-                .p(4.0)
-                .rounded(8.0)
-                .glass_with(g)
-                .name("desktop-pane")
-                .child(w::heading("Glass over the desktop"))
-                .child(w::muted(
-                    "Text, muted text and the ghost button follow the brightness behind the pane.",
-                ))
-                .child(w::button("Ghost button", Msg::Clicked).tone(Tone::Neutral).ghost())
-            });
-        let lum = gui::ui::backdrop_luma("glass-bar")
-            .map_or("measuring...".to_string(), |l| format!("{l:.2}"));
-        div()
-            .flex_col()
-            .gap(4.0)
-            .child(w::heading("Glass"))
-            .child(w::muted(
-                "`.glass()` frosts and bends everything drawn before it (rim refraction, frost, tint, rim light); \
-                 `.lens()` is a clear piece on top, here under the selected tab. Switch on the desktop toggle below to frost what is behind the window.",
-            ))
-            .child(stage)
-            .child(w::toggle("Glass over the desktop (hyperglass)", on, Msg::DesktopGlass))
-            .children(desktop)
-            .child(slider("Frost", 0, self.glass.frost))
-            .child(slider("Tint", 1, self.glass.tint))
-            .child(slider("Refraction", 2, self.glass.refraction))
-            .child(slider("Saturation", 3, self.glass.saturation))
-            .child(w::muted(format!("brightness behind the bar (backdrop_luma): {lum}")))
     }
 
     fn motion_page(&self) -> Element<Msg> {

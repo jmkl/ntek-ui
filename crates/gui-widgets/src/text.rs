@@ -21,26 +21,18 @@ pub struct Label {
     pub(crate) role: Role,
 }
 
-/// How much of the glass-chosen color muted text keeps.
-const MUTED: f32 = 0.65;
-
 impl<M: 'static> Widget<M> for Label {
     fn view(self, cx: &WidgetCx) -> Element<M> {
         let body = t::body_size(cx);
         let own = cx.text_color();
         let fg = own.unwrap_or_else(t::text);
-        let (size, color, k) = match self.role {
-            Role::Heading => (body * 1.7, fg, 1.0),
-            Role::Subheading => (body * 1.15, fg, 1.0),
-            Role::Body => (body, fg, 1.0),
-            Role::Muted => (body * 0.93, own.unwrap_or_else(t::muted), MUTED),
+        let (size, color) = match self.role {
+            Role::Heading => (body * 1.7, fg),
+            Role::Subheading => (body * 1.15, fg),
+            Role::Body => (body, fg),
+            Role::Muted => (body * 0.93, own.unwrap_or_else(t::muted)),
         };
-        let el = text(self.text).text_size(size);
-        if own.is_some() {
-            el.text_color(color)
-        } else {
-            el.text_color_themed(color, k) // follows `text_on_glass`
-        }
+        text(self.text).text_size(size).text_color(color)
     }
 }
 

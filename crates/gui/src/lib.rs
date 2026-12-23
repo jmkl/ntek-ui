@@ -10,13 +10,12 @@ pub use gui_core::{
     WindowIcon,
     icon_named, icon_svg, json_string, modifiers, register_icon, tray, web,
 };
-pub use gui_core::{GlassLook, GlassParams, GlassShadow, GlassVariant, LensLook};
 pub use gui_core::{Proxy, proxy, proxy_to};
 pub use gui_platform::{Error, WindowOptions, run, run_with};
 pub use gui_style as style;
-pub use gui_style::{Animation, Easing, Glass, Keyframe, Repeat, Visibility};
+pub use gui_style::{Animation, Easing, Keyframe, Repeat, Visibility};
 pub use gui_ui as ui;
-pub use gui_ui::{Toast, ToastKind, animation, backdrop_luma, clear_toasts, dismiss_toast, toast};
+pub use gui_ui::{Toast, ToastKind, animation, clear_toasts, dismiss_toast, toast};
 pub use gui_widgets as widgets;
 pub use gui_widgets::RangeValue;
 
@@ -33,7 +32,7 @@ pub mod prelude {
     };
     pub use gui_platform::{WindowOptions, run, run_with};
     pub use gui_style::{
-        Animation, Easing, Edges, ExitSpace, Glass, Keyframe, Repeat, StateStyle, StyleRefinement, Styled,
+        Animation, Easing, Edges, ExitSpace, Keyframe, Repeat, StateStyle, StyleRefinement, Styled,
         Visibility, equal, Dim, px, frac, full, auto,
     };
     pub use gui_ui::{

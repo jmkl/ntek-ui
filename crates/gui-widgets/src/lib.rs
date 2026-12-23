@@ -33,7 +33,6 @@
 
 #![warn(missing_docs)]
 
-pub mod hyper;
 pub mod theme;
 
 mod built;

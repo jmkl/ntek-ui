@@ -236,22 +236,6 @@ fn backdrop(&self) -> Backdrop
 
 The active backdrop material.
 
-### `set_desktop_glass`
-
-```rust
-fn set_desktop_glass(&self, on: bool) -> bool
-```
-
-Turn glass over the desktop on or off (the window must have been created `transparent`, or with `desktop_glass`). The window is then left out of screen captures (screenshots, recordings), as it has to be for the glass not to see itself. False if it can't be done.
-
-### `desktop_glass`
-
-```rust
-fn desktop_glass(&self) -> bool
-```
-
-Whether glass over the desktop is on.
-
 ### `is_translucent`
 
 ```rust

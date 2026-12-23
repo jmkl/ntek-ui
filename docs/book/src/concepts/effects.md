@@ -145,7 +145,7 @@ button("Boom").effect_on_click(Effect::new("glitchy"))
   off under Reduce Motion ([Accessibility](accessibility.md)). Mark an effect that does not use time or the pointer
   `.still()`: it is drawn once per change and stays on under Reduce Motion.
 * Effects are visual only: they never change layout, hit testing or which element receives a click.
-* An effect needs the same GPU capability glass uses (reading the frame). Where that is missing, effects are skipped.
+* An effect reads the frame, so it needs a surface that can be copied from. Where that is missing, effects are skipped.
 
 ## Shader studio
 
@@ -179,8 +179,8 @@ cargo run -p shaderlab -- C:\my\shaders # any folder
 * The bottom panel has three tabs, with a search box that filters all of them: **API Documentation** (every
   uniform, helper, Shadertoy name and Rust call), **WGSL Reference** (types, math, textures) and **Examples**
   (one-line recipes for coordinates, masks and timing).
-* The window is a HyperGlass one: frosted panels over a gradient, a custom titlebar with a status pill
-  (compiled / compile error / file changed) and a Dark / Light button.
+* The window has a custom titlebar with a status pill (compiled / compile error / file changed) and a
+  Dark / Light button.
 
 ## One effect per element
 

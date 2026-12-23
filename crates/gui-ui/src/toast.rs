@@ -197,7 +197,7 @@ fn dismiss_id(id: u64) {
 /// Colors and shape of the toast card.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToastTheme {
-    /// card background (unless `glass` is set)
+    /// card background
     pub bg: Color,
     /// text color
     pub fg: Color,
@@ -215,8 +215,6 @@ pub struct ToastTheme {
     pub radius: f32,
     /// the shadow's color (drawn at 35%)
     pub shadow: Color,
-    /// frosted glass instead of the solid `bg`
-    pub glass: Option<gui_style::Glass>,
 }
 
 impl ToastTheme {
@@ -232,7 +230,6 @@ impl ToastTheme {
             error: Color::hex(0xf05d5e),
             radius: 10.0,
             shadow: Color::hex(0x000000),
-            glass: None,
         }
     }
 }
@@ -379,18 +376,11 @@ impl Toasts {
 /// The tooltip bubble of `Element::tooltip`, in the toast theme's colors.
 pub(crate) fn tooltip_bubble<M: 'static>(label: &str) -> Element<M> {
     let th = THEME.with(|c| c.get());
-    let mut el = div();
-    if let Some(g) = th.glass {
-        el = el.glass_with(g);
-    }
-    el.px(2.5)
+    div()
+        .px(2.5)
         .py(1.5)
         .max_w(60.0)
-        .bg(if th.glass.is_some() {
-            Color::TRANSPARENT
-        } else {
-            th.bg
-        })
+        .bg(th.bg)
         .border(1.0)
         .border_color(th.border)
         .rounded((th.radius * 0.6).min(8.0))
@@ -416,11 +406,7 @@ fn card<M: 'static>(item: &Item, th: &ToastTheme) -> Element<M> {
                 .text_color(th.fg.with_alpha(0.62)),
         );
     }
-    let mut row = div();
-    if let Some(g) = th.glass {
-        row = row.glass_with(g);
-    }
-    let mut row = row
+    let mut row = div()
         .name(item_name(id))
         .id(id)
         .flex_row()
@@ -429,11 +415,7 @@ fn card<M: 'static>(item: &Item, th: &ToastTheme) -> Element<M> {
         .px(4.0)
         .py(3.0)
         .w(full())
-        .bg(if th.glass.is_some() {
-            Color::TRANSPARENT
-        } else {
-            th.bg
-        })
+        .bg(th.bg)
         .border(1.0)
         .border_color(th.border)
         .rounded(th.radius)

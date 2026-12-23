@@ -257,173 +257,6 @@ impl Gradient {
     }
 }
 
-/// A glass panel or lens in place of a plain background (see `gui_core::GlassLook`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Glass {
-    /// Panel or lens.
-    pub kind: gui_core::GlassKind,
-    /// The four user-adjustable settings (each 0..=100).
-    pub params: gui_core::GlassParams,
-    /// dark or light glass (the tint and dimming follow the theme)
-    pub dark: bool,
-    /// cap the rim band at this many px (thin edge for small panels)
-    pub rim_cap: Option<f32>,
-    /// Optional soft shadow outside the panel.
-    pub shadow: Option<gui_core::GlassShadow>,
-    /// names the glass for `backdrop_luma` (hash of `.name`), 0 = unnamed
-    pub tag: u64,
-    /// the picture behind it is the desktop (needs a window with `desktop_glass`), not the UI drawn before it
-    pub desktop: bool,
-    /// the glass fills the whole window: its corners are left to the system's own rounding instead of cut here
-    pub fill_window: bool,
-    /// Regular (legible, default) or clear (see-through, for small controls over media).
-    pub variant: gui_core::GlassVariant,
-    /// The tint color (r, g, b, 0..1) in place of the shipped dark gray / white; the theme's
-    /// base color or an accent. `None`: the shipped tint.
-    pub tint_rgb: Option<[f32; 3]>,
-    /// A black dimming layer under the glass, 0..1 (Apple suggests 0.35 under clear glass over
-    /// bright content).
-    pub dim: f32,
-    /// Opacity of the tint layer, 0..1, replacing what the tint setting gives (which is much
-    /// weaker for dark glass than for light). `None`: the setting decides.
-    pub tint_alpha: Option<f32>,
-}
-
-impl Glass {
-    /// A frosted panel with the shipped look, dark.
-    pub fn pane() -> Glass {
-        Glass {
-            kind: gui_core::GlassKind::Pane,
-            params: gui_core::GlassParams::DEFAULT,
-            dark: true,
-            rim_cap: None,
-            shadow: None,
-            tag: 0,
-            desktop: false,
-            fill_window: false,
-            variant: gui_core::GlassVariant::Regular,
-            tint_rgb: None,
-            dim: 0.0,
-            tint_alpha: None,
-        }
-    }
-    /// The clear variant: see-through, little blur, no darkening. For small controls over
-    /// photos and video; add `.dim(0.35)` over bright content.
-    pub fn clear() -> Glass {
-        Glass {
-            variant: gui_core::GlassVariant::Clear,
-            ..Glass::pane()
-        }
-    }
-    /// The optical look this glass asks the renderer for.
-    pub fn look(&self) -> gui_core::GlassLook {
-        let mut l = match self.variant {
-            gui_core::GlassVariant::Regular => {
-                gui_core::GlassLook::regular(self.dark, &self.params)
-            }
-            gui_core::GlassVariant::Clear => gui_core::GlassLook::clear(self.dark, &self.params),
-        };
-        if self.kind == gui_core::GlassKind::Lens {
-            // a lens has a tint of its own (the clear piece on a panel)
-            if let Some(c) = self.tint_rgb {
-                l.lens.tint[..3].copy_from_slice(&c);
-            }
-            if let Some(a) = self.tint_alpha {
-                l.lens.tint[3] = a.clamp(0.0, 1.0);
-            }
-        } else {
-            if let Some(c) = self.tint_rgb {
-                l = l.tinted(c);
-            }
-            if let Some(a) = self.tint_alpha {
-                l.tint[3] = a.clamp(0.0, 1.0);
-            }
-        }
-        if self.dim > 0.0 {
-            l = l.dimmed(self.dim);
-        }
-        l
-    }
-    /// Regular or clear.
-    pub fn variant(mut self, v: gui_core::GlassVariant) -> Self {
-        self.variant = v;
-        self
-    }
-    /// Tint color of the glass (alpha comes from the tint setting).
-    pub fn tint_color(mut self, c: Color) -> Self {
-        self.tint_rgb = Some([c.r, c.g, c.b]);
-        self
-    }
-    /// Opacity of the tint layer (0..1) instead of the one the tint setting gives.
-    pub fn tint_alpha(mut self, a: f32) -> Self {
-        self.tint_alpha = Some(a);
-        self
-    }
-    /// A black dimming layer of this opacity under the glass.
-    pub fn dim(mut self, a: f32) -> Self {
-        self.dim = a.clamp(0.0, 1.0);
-        self
-    }
-    /// A clear lens (selection pill) for use inside a pane.
-    pub fn lens() -> Glass {
-        Glass {
-            kind: gui_core::GlassKind::Lens,
-            ..Glass::pane()
-        }
-    }
-    /// Blur amount, 0..=100 (default 52).
-    pub fn frost(mut self, v: f32) -> Self {
-        self.params.frost = v;
-        self
-    }
-    /// How much of the theme tone lies over the picture, 0..=100 (default 50).
-    pub fn tint(mut self, v: f32) -> Self {
-        self.params.tint = v;
-        self
-    }
-    /// Thickness of the bending rim, 0..=100 (default 67).
-    pub fn refraction(mut self, v: f32) -> Self {
-        self.params.refraction = v;
-        self
-    }
-    /// Color saturation of what shows through, 0..=100 (default 62).
-    pub fn saturation(mut self, v: f32) -> Self {
-        self.params.saturation = v;
-        self
-    }
-    /// Set all four settings (frost, tint, refraction, saturation) at once.
-    pub fn params(mut self, p: gui_core::GlassParams) -> Self {
-        self.params = p;
-        self
-    }
-    /// Dark (`true`, default) or light glass.
-    pub fn dark(mut self, dark: bool) -> Self {
-        self.dark = dark;
-        self
-    }
-    /// Glass over the desktop behind the window instead of over the UI (window must have `desktop_glass`).
-    pub fn desktop(mut self) -> Self {
-        self.desktop = true;
-        self
-    }
-    /// For a pane that covers the whole window: do not cut rounded corners (Windows 11 rounds the window itself,
-    /// and two different curves leave a gap). Use with `rounded(0)`.
-    pub fn fill_window(mut self) -> Self {
-        self.fill_window = true;
-        self
-    }
-    /// Cap the rim band at `px` logical px, for a thin edge on small panels.
-    pub fn thin_rim(mut self, px: f32) -> Self {
-        self.rim_cap = Some(px);
-        self
-    }
-    /// A soft shadow outside the panel (opacity 0..1, offset down, reach), drawn in the same pass.
-    pub fn shadow(mut self, opacity: f32, dy: f32, blur: f32) -> Self {
-        self.shadow = Some(gui_core::GlassShadow { opacity, dy, blur });
-        self
-    }
-}
-
 /// A partial style: only the `Some` fields override.
 #[derive(Clone, Debug, Default)]
 pub struct StyleRefinement {
@@ -493,13 +326,6 @@ pub struct StyleRefinement {
     pub z_index: Option<i32>,
     /// Text color for this element and below (inherited).
     pub text_color: Option<Color>,
-    /// On a named glass element: the text color for its subtree on a dark backdrop and on a
-    /// light one, chosen from the measured brightness behind it (see `text_on_glass`).
-    pub text_auto: Option<(Color, Color)>,
-    /// Marks `text_color` as the theme's own choice with this strength (1 = full, less = a
-    /// fainter role like muted or disabled): under a `text_on_glass` ancestor the glass's
-    /// color replaces it, scaled by the strength. See `text_color_themed`.
-    pub text_themed: Option<f32>,
     /// Font size in px for text in this element.
     pub text_size: Option<f32>,
     /// Density step -2..=2 for this element and below (inherited); widgets scale their
@@ -535,8 +361,6 @@ pub struct StyleRefinement {
     /// The curve of `transition` and `layout_transition` (default: ease-out). A spring gives
     /// them a little overshoot.
     pub ease: Option<Easing>,
-    /// Glass instead of a plain background: frosts and bends what is drawn behind it.
-    pub glass: Option<Glass>,
     // state variants (layered over the base style, see `resolve`)
     /// Layer applied while the pointer is over this node.
     pub hover: Option<Box<StyleRefinement>>,
@@ -594,7 +418,7 @@ macro_rules! merge {
 /// ```
 ///
 /// Available: `bg`, `gradient*`, `border`, `border_color`, `rounded*`, `shadow*`, `opacity`,
-/// `text_color`, `cursor`, `transition`, `ease`, `scale`, `rotate`, `glass*`, `density`.
+/// `text_color`, `cursor`, `transition`, `ease`, `scale`, `rotate`, `density`.
 #[derive(Clone, Debug, Default)]
 pub struct StateStyle(StyleRefinement);
 
@@ -683,11 +507,6 @@ impl StateStyle {
         self.0 = self.0.text_color(c);
         self
     }
-    /// Text color, mixed with the theme text by `strength` (0..1).
-    pub fn text_color_themed(mut self, c: Color, strength: f32) -> Self {
-        self.0 = self.0.text_color_themed(c, strength);
-        self
-    }
     /// Mouse cursor shape.
     pub fn cursor(mut self, c: gui_core::CursorIcon) -> Self {
         self.0 = self.0.cursor(c);
@@ -713,16 +532,6 @@ impl StateStyle {
         self.0 = self.0.rotate(deg);
         self
     }
-    /// Draw the glass look.
-    pub fn glass(mut self) -> Self {
-        self.0 = self.0.glass();
-        self
-    }
-    /// Glass with explicit settings.
-    pub fn glass_with(mut self, g: Glass) -> Self {
-        self.0 = self.0.glass_with(g);
-        self
-    }
     /// Density step.
     pub fn density(mut self, step: i8) -> Self {
         self.0 = self.0.density(step);
@@ -736,7 +545,7 @@ impl StyleRefinement {
         merge!(self, o; width, height, direction, gap, align_items, justify, flex_grow,
                flex_shrink, aspect_ratio, basis, flex_wrap, min_width, min_height, max_width, max_height, absolute,
                overflow_x, overflow_y, overscroll,
-               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_auto, text_themed, text_size, font_family, font_weight, font_italic, nowrap, line_clamp, cursor, transition_ms, rotate, scale, scale_origin, layout_transition_ms, ease, glass, density);
+               bg, border_width, border_color, radius, shadow, gradient, opacity, visibility, z_index, text_color, text_size, font_family, font_weight, font_italic, nowrap, line_clamp, cursor, transition_ms, rotate, scale, scale_origin, layout_transition_ms, ease, density);
         for i in 0..4 {
             if o.padding[i].is_some() {
                 self.padding[i] = o.padding[i];
@@ -1240,16 +1049,6 @@ pub trait Styled: Sized {
         self.style_mut().text_color = Some(c);
         self
     }
-    /// The theme's own text color, for widgets: like `text_color(c)`, but inside a
-    /// `text_on_glass` ancestor the color chosen for the glass is used instead (multiplied by
-    /// `strength`: 1.0 for body text, about 0.65 for muted, 0.4 for disabled). Anything you set
-    /// with plain `text_color` is never replaced.
-    fn text_color_themed(mut self, c: Color, strength: f32) -> Self {
-        let s = self.style_mut();
-        s.text_color = Some(c);
-        s.text_themed = Some(strength);
-        self
-    }
     /// Font size in raw px.
     fn text_size(mut self, px: f32) -> Self {
         self.style_mut().text_size = Some(px);
@@ -1313,7 +1112,7 @@ pub trait Styled: Sized {
     }
 
     /// While this element, or an ancestor, is the one being pressed (or dragged): a slider's
-    /// knob turns to glass while the slider is held: `.group_active(|s| s.scale(1.1))`.
+    /// knob grows while the slider is held: `.group_active(|s| s.scale(1.1))`.
     fn group_active(mut self, f: impl FnOnce(StateStyle) -> StateStyle) -> Self {
         let r = f(StateStyle::default()).0;
         self.style_mut().group_active = Some(Box::new(r));
@@ -1398,37 +1197,6 @@ pub trait Styled: Sized {
         self
     }
 
-    /// The curve of `.transition(..)` and `.layout_transition(..)`: `Easing::spring(0.3)` for a
-    /// springy settle, `Easing::Linear`, ...
-    /// Make this box a glass panel (frosts and bends what is drawn behind it).
-    fn glass(mut self) -> Self {
-        self.style_mut().glass = Some(Glass::pane());
-        self
-    }
-    /// A glass panel with your own settings.
-    fn glass_with(mut self, g: Glass) -> Self {
-        self.style_mut().glass = Some(g);
-        self
-    }
-    /// Text color for everything inside this glass element that picks one up from its
-    /// ancestors (text and icons without a color of their own), chosen by how bright the
-    /// picture behind the glass is: `on_dark` over a dark backdrop, `on_light` over a light one.
-    /// The glass must be named (`.name("dock")`) so the renderer measures it; unnamed glass
-    /// counts as dark. The choice has a small hysteresis so text doesn't flicker around the
-    /// middle. Built-in widgets (labels, buttons without a solid fill, icons, nav text) follow it too.
-    ///
-    /// ```ignore
-    /// div().glass().name("dock").text_on_glass(rgb(0xffffff), rgb(0x0f172a)).child(text("Dock"))
-    /// ```
-    fn text_on_glass(mut self, on_dark: Color, on_light: Color) -> Self {
-        self.style_mut().text_auto = Some((on_dark, on_light));
-        self
-    }
-    /// A clear, sharp piece of glass (a selection pill); put it inside a `.glass()` panel.
-    fn lens(mut self) -> Self {
-        self.style_mut().glass = Some(Glass::lens());
-        self
-    }
     /// Set the curve of `.transition(..)` and `.layout_transition(..)` (default: ease-out).
     fn ease(mut self, e: Easing) -> Self {
         self.style_mut().ease = Some(e);

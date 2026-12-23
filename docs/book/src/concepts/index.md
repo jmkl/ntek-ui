@@ -11,4 +11,3 @@ The pieces that everything else is made of:
 | [Components and context](components.md) | reusable elements, values handed down the tree |
 | [Animation](animation.md) | transitions, enter/exit, springs, stagger |
 | [Theming](theming.md) | tokens, metrics, defining and switching themes |
-| [Glass](glass.md) | blurred, refracting panes |

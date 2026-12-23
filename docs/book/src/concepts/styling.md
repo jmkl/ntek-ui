@@ -40,7 +40,7 @@ div()
 
 * **State layers are paint-only.** The closure gets a `StateStyle`: `bg`, `gradient*`, `border`,
   `border_color`, `rounded*`, `shadow*`, `opacity`, `text_color`, `cursor`, `transition`, `ease`,
-  `scale`, `rotate`, `glass*`, `density`. There is no `w`, `p`, `gap`, `text_size`, `truncate`,
+  `scale`, `rotate`, `density`. There is no `w`, `p`, `gap`, `text_size`, `truncate`,
   `line_clamp`... on it, so `.hover(|s| s.w(10.0))` does not compile. Layout is computed once
   from the base style and does not rerun when the pointer moves, so such a field could never take
   effect. For a size or clamp that depends on hover, keep the state in your model
@@ -52,7 +52,7 @@ div()
 * `.hover_of("card", |s| ..)`, `.active_of(..)` and `.focus_of(..)` are set on a *child* and
   style the element named `"card"` (a parent, a sibling, a distant panel) while the child is
   hovered, pressed or focused. `.style_of(target, Trigger::.., f)` is the general form.
-  Visual properties only (colors, border, opacity, shadow, glass); layout does not change.
+  Visual properties only (colors, border, opacity, shadow); layout does not change.
 
 ```rust
 div().name("card").transition(140.0)
@@ -103,7 +103,7 @@ elements get none.
 ## Tooltips
 
 `.tooltip("Save the file")` works on every `div` and every widget:
-`button("Save", Msg::Save).tooltip("Ctrl+S")`. A small bubble (in the toast theme's colors, so it follows the theme and HyperGlass) appears next to the pointer after it has rested on the element for 0.5 s, moves on to the next element's tooltip without a second delay, and disappears when the pointer leaves, a button is pressed or the window loses the pointer. The innermost hovered element with a tooltip wins. (`widgets::tooltip(..)` is the separate, always-visible bubble of the Liquid Glass page.)
+`button("Save", Msg::Save).tooltip("Ctrl+S")`. A small bubble (in the toast theme's colors, so it follows the theme) appears next to the pointer after it has rested on the element for 0.5 s, moves on to the next element's tooltip without a second delay, and disappears when the pointer leaves, a button is pressed or the window loses the pointer. The innermost hovered element with a tooltip wins. (`widgets::tooltip(..)` is the separate, always-visible bubble of the reference set, see [Stepper, tab bar, toolbar...](../widgets/liquid.md).)
 
 ## Visibility
 
