@@ -62,6 +62,7 @@ fn child_key<M>(parent: NodeKey, el: &Element<M>, seen: &mut Seen) -> NodeKey {
 
 /// Measure context for text leaves. Wrapping depends on the width layout offers, so the actual
 /// measuring happens inside layout (`layout_tree`), not at build time.
+#[derive(PartialEq)]
 struct TextCtx {
     text: String,
     size: f32,
@@ -115,6 +116,11 @@ struct Node<M> {
     /// text nodes: the lines chosen at the final width, and the line height
     lines: Vec<String>,
     line_h: f32,
+    /// the rect width `lines` were laid out for, and a signature of everything else they
+    /// depend on (text, size, clamp, nowrap, font, scale, font epoch): a hit means
+    /// `assign_rects` can keep the lines instead of measuring again
+    lines_w: f32,
+    lines_sig: u64,
     /// resolved face of this node's text (own style over the parent's)
     font: gui_core::FontId,
     /// wheel stays here at the scroll end instead of chaining to ancestors
@@ -203,6 +209,10 @@ struct Layer<M> {
 
 struct Retained<M> {
     tree: TaffyTree<TextCtx>,
+    /// taffy nodes detached from these trees by `sync` that are kept alive (see the
+    /// hoisted-children note on `sync_node`); past a cap the next rebuild is a fresh
+    /// build, which drops the trees and reclaims them
+    orphans: usize,
     /// some node is a virtual list / grid (its cells are built after layout)
     has_virtual: bool,
     root: NodeId,
@@ -289,6 +299,145 @@ impl<M> Retained<M> {
         let mut r = Retained {
             tree,
             root,
+            orphans: 0,
+            has_virtual: false,
+            node,
+            overlays,
+            focus_order: Vec::new(),
+        };
+        r.has_virtual = has_virtual(&r.node) || r.overlays.iter().any(|l| has_virtual(&l.node));
+        r.update_focus_order();
+        r
+    }
+
+    /// Patch the retained tree from a previous build in place to show `el`, reusing its
+    /// taffy tree(s): clean subtrees keep their cached layout, so the layout after a
+    /// rebuild only redoes what changed. Anything whose shape changed (kind, virtual
+    /// spec, overlays with no match) is freed and built fresh within the same tree.
+    /// Caller must first detach ghost spacer leaves (see `Ui::detach_spacers`): they are
+    /// taffy children with no retained node, and `set_children` would drop them.
+    fn sync(el: Element<M>, old: Retained<M>, text: &mut dyn TextMeasure) -> Self {
+        let Retained {
+            mut tree,
+            root,
+            node: old_node,
+            overlays: old_layers,
+            orphans: old_orphans,
+            ..
+        } = old;
+        let mut orphans = old_orphans;
+        let mut pending = PendingQueue::new();
+        let inh = crate::widget::WidgetCx::root();
+        let root_key = child_key(NodeKey::ROOT, &el, &mut Seen::new());
+        let expanded = expand_components(el, &inh, root_key, text);
+        let old_taffy = old_node.taffy;
+        let node = if compatible(&old_node, &expanded) {
+            sync_node(&mut tree, old_node, expanded, root_key, &inh, text, &mut pending, &mut orphans)
+        } else {
+            orphans += subtree_len(&old_node);
+            build_with_key(&mut tree, expanded, root_key, &inh, text, &mut pending)
+        };
+        if node.taffy != old_taffy {
+            let _ = tree.set_children(root, &[node.taffy]);
+        }
+
+        // overlays matched to last build's layers by (anchor, occurrence among that
+        // anchor's overlays), in pending order: the same order a fresh build produces
+        let mut old_layers: Vec<Option<Layer<M>>> = old_layers.into_iter().map(Some).collect();
+        let mut old_by_anchor: HashMap<(NodeKey, u32), usize> = HashMap::new();
+        {
+            let mut occ: HashMap<NodeKey, u32> = HashMap::new();
+            for (i, l) in old_layers.iter().enumerate() {
+                let a = l.as_ref().unwrap().anchor;
+                let o = occ.entry(a).or_insert(0);
+                old_by_anchor.insert((a, *o), i);
+                *o += 1;
+            }
+        }
+        let mut seen: HashMap<NodeKey, Seen> = HashMap::new();
+        let mut new_occ: HashMap<NodeKey, u32> = HashMap::new();
+        let mut overlays = Vec::new();
+        while let Some(Pending {
+            anchor, overlay, ..
+        }) = pending.pop_front()
+        {
+            let Overlay {
+                el,
+                placement,
+                modal,
+                backdrop,
+                on_dismiss,
+            } = overlay;
+            let occ = {
+                let o = new_occ.entry(anchor).or_insert(0);
+                let v = *o;
+                *o += 1;
+                v
+            };
+            let key = {
+                let s = seen.entry(anchor).or_default();
+                child_key(anchor, &el, s)
+            };
+            let expanded = expand_components(el, &inh, key, text);
+            let reused = old_by_anchor
+                .get(&(anchor, occ))
+                .copied()
+                .and_then(|i| old_layers[i].take());
+            overlays.push(match reused {
+                Some(Layer {
+                    tree: mut ltree,
+                    root: lroot,
+                    node: lnode,
+                    owner,
+                    ..
+                }) => {
+                    let old_taffy = lnode.taffy;
+                    let node = if compatible(&lnode, &expanded) {
+                        sync_node(&mut ltree, lnode, expanded, key, &inh, text, &mut pending, &mut orphans)
+                    } else {
+                        orphans += subtree_len(&lnode);
+                        build_with_key(&mut ltree, expanded, key, &inh, text, &mut pending)
+                    };
+                    if node.taffy != old_taffy {
+                        let _ = ltree.set_children(lroot, &[node.taffy]);
+                    }
+                    Layer {
+                        tree: ltree,
+                        root: lroot,
+                        node,
+                        anchor,
+                        placement,
+                        modal,
+                        backdrop,
+                        on_dismiss,
+                        owner,
+                    }
+                }
+                None => {
+                    let mut tree = TaffyTree::new();
+                    let node = build_with_key(&mut tree, expanded, key, &inh, text, &mut pending);
+                    let root = tree
+                        .new_with_children(taffy::Style::default(), &[node.taffy])
+                        .unwrap();
+                    Layer {
+                        tree,
+                        root,
+                        node,
+                        anchor,
+                        placement,
+                        modal,
+                        backdrop,
+                        on_dismiss,
+                        owner: None,
+                    }
+                }
+            });
+        }
+
+        let mut r = Retained {
+            tree,
+            root,
+            orphans,
             has_virtual: false,
             node,
             overlays,
@@ -393,10 +542,10 @@ impl<M> Retained<M> {
         any
     }
 
-    fn layout(&mut self, w: f32, h: f32, text: &mut dyn TextMeasure) {
-        layout_tree(&mut self.tree, self.root, &mut self.node, w, h, false, text);
+    fn layout(&mut self, w: f32, h: f32, text: &mut dyn TextMeasure, scale: f32) {
+        layout_tree(&mut self.tree, self.root, &mut self.node, w, h, false, text, scale);
         for l in &mut self.overlays {
-            layout_tree(&mut l.tree, l.root, &mut l.node, w, h, true, text);
+            layout_tree(&mut l.tree, l.root, &mut l.node, w, h, true, text, scale);
         }
     }
 }
@@ -411,6 +560,7 @@ fn layout_tree<M>(
     h: f32,
     loose: bool,
     text: &mut dyn TextMeasure,
+    scale: f32,
 ) {
     let root_style = taffy::Style {
         size: Size {
@@ -476,7 +626,21 @@ fn layout_tree<M>(
         },
     )
     .unwrap();
-    assign_rects(node, tree, (0.0, 0.0), text);
+    assign_rects(node, tree, (0.0, 0.0), text, scale);
+}
+
+/// Everything a text node's laid-out lines depend on besides the width: a hit (with the
+/// same width) means `assign_rects` keeps the lines instead of measuring again.
+fn text_lines_sig(s: &str, size: f32, clamp: Option<usize>, nowrap: bool, font: u16, scale: f32) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    size.to_bits().hash(&mut h);
+    clamp.hash(&mut h);
+    nowrap.hash(&mut h);
+    font.hash(&mut h);
+    scale.to_bits().hash(&mut h);
+    gui_core::font::epoch().hash(&mut h);
+    h.finish()
 }
 
 /// `text.layout`, then `line_clamp`: keep `clamp` lines, the last one cut to `room` px and ended
@@ -571,18 +735,16 @@ fn cascade(
     c
 }
 
-fn build<M>(
-    tree: &mut TaffyTree<TextCtx>,
+/// Expand a component element into the element it makes (possibly another component),
+/// with what its ancestors cascade known; what the caller set on it is laid over the
+/// result. Idempotent once no component is left, so `build_with_key` can call it on an
+/// element `sync_node` already expanded.
+fn expand_components<M>(
     mut el: Element<M>,
-    parent: NodeKey,
     inh: &crate::widget::WidgetCx,
-    seen: &mut Seen,
+    key: NodeKey,
     text: &mut dyn TextMeasure,
-    pending: &mut PendingQueue<M>,
-) -> Node<M> {
-    let key = child_key(parent, &el, seen);
-    // a component is made now, with what its ancestors cascade known; what the caller set on
-    // it is laid over the result (a component may return another one)
+) -> Element<M> {
     while let Some(make) = el.component.take() {
         let mut own = cascade(inh, &el.style, el.disabled, &el.provides);
         own.id = key.0;
@@ -590,6 +752,47 @@ fn build<M>(
         let inner = gui_core::scope_text_measure(&mut *text, || make(&own));
         el = el.merge_over(inner);
     }
+    el
+}
+
+/// The taffy style for a text leaf: wrapping text must be able to shrink below its
+/// one-line width (CSS default); single-line text keeps its size, and clamped text is
+/// cut to the room it gets, so it may be narrower than its one line.
+fn text_tstyle(base: taffy::Style, style: &StyleRefinement) -> taffy::Style {
+    let nowrap = style.nowrap.unwrap_or(false);
+    let clamp = style.line_clamp.map(|n| n.max(1) as usize);
+    let mut tstyle = base;
+    if style.flex_shrink.is_none() {
+        tstyle.flex_shrink = if nowrap && clamp.is_none() { 0.0 } else { 1.0 };
+    }
+    if clamp.is_some() && style.min_width.is_none() {
+        tstyle.min_size.width = LengthPercentageAuto::length(0.0);
+    }
+    tstyle
+}
+
+fn build<M>(
+    tree: &mut TaffyTree<TextCtx>,
+    el: Element<M>,
+    parent: NodeKey,
+    inh: &crate::widget::WidgetCx,
+    seen: &mut Seen,
+    text: &mut dyn TextMeasure,
+    pending: &mut PendingQueue<M>,
+) -> Node<M> {
+    let key = child_key(parent, &el, seen);
+    build_with_key(tree, el, key, inh, text, pending)
+}
+
+fn build_with_key<M>(
+    tree: &mut TaffyTree<TextCtx>,
+    el: Element<M>,
+    key: NodeKey,
+    inh: &crate::widget::WidgetCx,
+    text: &mut dyn TextMeasure,
+    pending: &mut PendingQueue<M>,
+) -> Node<M> {
+    let el = expand_components(el, inh, key, text);
     let tstyle = to_taffy(&el.style);
     let cx_here = cascade(inh, &el.style, el.disabled, &el.provides);
     let font = cx_here.font;
@@ -654,16 +857,7 @@ fn build<M>(
                 clamp,
                 font,
             };
-            // wrapping text must be able to shrink below its one-line width (CSS default);
-            // single-line text keeps its size
-            let mut tstyle = tstyle;
-            if style.flex_shrink.is_none() {
-                tstyle.flex_shrink = if nowrap && clamp.is_none() { 0.0 } else { 1.0 };
-            }
-            // clamped text is cut to the room it gets, so it may be narrower than its one line
-            if clamp.is_some() && style.min_width.is_none() {
-                tstyle.min_size.width = LengthPercentageAuto::length(0.0);
-            }
+            let tstyle = text_tstyle(tstyle, &style);
             let id = tree.new_leaf_with_context(tstyle, ctx).unwrap();
             (id, Vec::new())
         }
@@ -735,10 +929,222 @@ fn build<M>(
         content: (0.0, 0.0),
         lines: Vec::new(),
         line_h: 0.0,
+        lines_w: f32::NAN,
+        lines_sig: 0,
         font,
         contain_wheel,
         children,
     }
+}
+
+/// Whether the retained `old` node can be patched in place to show `el` (already
+/// expanded): same kind, and a virtual spec on the same side. Anything else is freed
+/// and built fresh, exactly as a rebuild-assuming-old-tree-gone would.
+fn compatible<M>(old: &Node<M>, el: &Element<M>) -> bool {
+    matches!(old.kind, Kind::Text(_)) == matches!(el.kind, Kind::Text(_))
+        && old.virt.is_some() == el.virt.is_some()
+}
+
+/// How many retained nodes a subtree has (for orphan accounting in `sync_node`).
+fn subtree_len<M>(node: &Node<M>) -> usize {
+    1 + node.children.iter().map(subtree_len).sum::<usize>()
+}
+
+/// Patch `old` (and its taffy subtree) in place so it shows `el`, instead of building a
+/// new subtree: the taffy style and text context are only rewritten when they changed
+/// (each rewrite marks the node dirty in taffy, and clean subtrees keep their cached
+/// layout), children are matched by key. Unmatched subtrees are *detached*, not freed:
+/// taffy records absolute boxes in the claiming ancestor's `hoisted_children` list and
+/// only rewrites it when that ancestor recomputes as a container — freeing a hoisted
+/// box whose owner meanwhile became a leaf leaves a stale slotmap key in the list and
+/// the rounding pass panics. Detached nodes stay valid (and are merely visited by that
+/// pass); `*orphans` counts them so the caller can reclaim via a fresh build past a cap.
+/// `el` must already be component-expanded and compatible with `old` (see `compatible`).
+#[allow(clippy::too_many_arguments)]
+fn sync_node<M>(
+    tree: &mut TaffyTree<TextCtx>,
+    mut node: Node<M>,
+    el: Element<M>,
+    key: NodeKey,
+    inh: &crate::widget::WidgetCx,
+    text: &mut dyn TextMeasure,
+    pending: &mut PendingQueue<M>,
+    orphans: &mut usize,
+) -> Node<M> {
+    let cx_here = cascade(inh, &el.style, el.disabled, &el.provides);
+    let font = cx_here.font;
+    let disabled_eff = cx_here.disabled;
+    let is_text = matches!(el.kind, Kind::Text(_));
+    let child_ease = el.style.ease;
+    let base_tstyle = to_taffy(&el.style);
+    let Element {
+        kind,
+        style,
+        children,
+        handlers,
+        focus_flag,
+        autofocus,
+        click_through,
+        focus_name,
+        remote,
+        hotkeys,
+        tooltip,
+        effect,
+        effect_click,
+        effect_change,
+        track_click,
+        scroll_edge,
+        overlays,
+        role,
+        native,
+        image,
+        icon,
+        anim,
+        anim_name,
+        anim_manual,
+        anim_once,
+        auto_layout,
+        exit,
+        exit_space,
+        virt,
+        ..
+    } = el;
+    let mut style = style;
+    if matches!(kind, Kind::Text(_)) && style.text_size.is_none() {
+        style.text_size = inh.text_size; // inherited from the nearest ancestor that set one
+    }
+    for overlay in overlays {
+        pending.push_back(Pending {
+            anchor: key,
+            overlay,
+            owner: None,
+        });
+    }
+    let overflow = (
+        style.overflow_x.unwrap_or(Overflow::Visible),
+        style.overflow_y.unwrap_or(Overflow::Visible),
+    );
+    let contain_wheel = style.overscroll != Some(Overscroll::Chain);
+
+    // layout inputs: only touch the taffy node when what layout would see changed
+    if is_text {
+        let tstyle = text_tstyle(base_tstyle, &style);
+        if tree.style(node.taffy).map_or(true, |s| *s != tstyle) {
+            let _ = tree.set_style(node.taffy, tstyle);
+        }
+        if let Kind::Text(s) = &kind {
+            let ctx = TextCtx {
+                text: s.clone(),
+                size: style.text_size.unwrap_or(DEFAULT_TEXT_SIZE),
+                nowrap: style.nowrap.unwrap_or(false),
+                clamp: style.line_clamp.map(|n| n.max(1) as usize),
+                font,
+            };
+            let stale = tree.get_node_context(node.taffy) != Some(&ctx);
+            if stale {
+                let _ = tree.set_node_context(node.taffy, Some(ctx));
+            }
+        }
+    } else if tree.style(node.taffy).map_or(true, |s| *s != base_tstyle) {
+        let _ = tree.set_style(node.taffy, base_tstyle);
+    }
+
+    let old_children = std::mem::take(&mut node.children);
+    if let Some(spec) = virt {
+        // a virtual list's cells are (re)built by `realize_virtuals` after layout, as
+        // after a fresh build — which frees the old cells and lays out again. Keep the
+        // old cells attached until then (`realized: None` forces the rebuild): freeing
+        // them here would leave this node childless for one layout, which takes the
+        // leaf path and never rewrites its hoisted-children list (see above).
+        let offs = row_offsets(&spec);
+        node.children = old_children;
+        node.virt = Some(VirtNode {
+            offs,
+            spec,
+            realized: None,
+            cx: cx_here.clone(),
+        });
+    } else if is_text {
+        *orphans += old_children.iter().map(subtree_len).sum::<usize>();
+        node.children = Vec::new();
+        node.virt = None;
+    } else {
+        let mut slots: Vec<Option<Node<M>>> = old_children.into_iter().map(Some).collect();
+        let mut by_key: HashMap<NodeKey, usize> = HashMap::new();
+        for (i, s) in slots.iter().enumerate() {
+            if let Some(n) = s {
+                by_key.insert(n.key, i);
+            }
+        }
+        let old_ids: Vec<NodeId> = slots
+            .iter()
+            .filter_map(|s| s.as_ref().map(|n| n.taffy))
+            .collect();
+        let mut seen_children = Seen::new();
+        let mut new_nodes: Vec<Node<M>> = Vec::with_capacity(children.len());
+        for mut c in children {
+            if let Some(ms) = auto_layout {
+                c.style.layout_transition_ms.get_or_insert(ms);
+                if c.style.ease.is_none() {
+                    c.style.ease = child_ease;
+                }
+            }
+            let ckey = child_key(node.key, &c, &mut seen_children);
+            let expanded = expand_components(c, &cx_here, ckey, text);
+            let matched = by_key.get(&ckey).and_then(|&i| slots[i].take());
+            let n = match matched {
+                Some(old_c) if compatible(&old_c, &expanded) => {
+                    sync_node(tree, old_c, expanded, ckey, &cx_here, text, pending, orphans)
+                }
+                Some(old_c) => {
+                    *orphans += subtree_len(&old_c);
+                    build_with_key(tree, expanded, ckey, &cx_here, text, pending)
+                }
+                None => build_with_key(tree, expanded, ckey, &cx_here, text, pending),
+            };
+            new_nodes.push(n);
+        }
+        for s in slots.into_iter().flatten() {
+            *orphans += subtree_len(&s);
+        }
+        let new_ids: Vec<NodeId> = new_nodes.iter().map(|n| n.taffy).collect();
+        if new_ids != old_ids {
+            let _ = tree.set_children(node.taffy, &new_ids);
+        }
+        node.children = new_nodes;
+        node.virt = None;
+    }
+
+    node.kind = kind;
+    node.style = style;
+    node.handlers = handlers;
+    node.focus_flag = focus_flag;
+    node.autofocus = autofocus;
+    node.click_through = click_through;
+    node.focus_name = focus_name;
+    node.remote = remote;
+    node.hotkeys = hotkeys;
+    node.tooltip = tooltip;
+    node.effect = effect;
+    node.fx_click = effect_click;
+    node.fx_change = effect_change;
+    node.track_click = track_click;
+    node.scroll_edge = scroll_edge;
+    node.disabled = disabled_eff;
+    node.overflow = overflow;
+    node.role = role;
+    node.native = native;
+    node.image = image;
+    node.icon = icon;
+    node.anim = anim;
+    node.anim_name = anim_name;
+    node.anim_manual = anim_manual;
+    node.anim_once = anim_once;
+    node.exit = exit;
+    node.exit_space = exit_space;
+    node.contain_wheel = contain_wheel;
+    node.font = font;
+    node
 }
 
 thread_local! {
@@ -775,6 +1181,7 @@ fn assign_rects<M>(
     tree: &TaffyTree<TextCtx>,
     origin: (f32, f32),
     text: &mut dyn TextMeasure,
+    scale: f32,
 ) {
     let l = tree.layout(node.taffy).unwrap();
     node.rect = Rect {
@@ -784,23 +1191,26 @@ fn assign_rects<M>(
         h: l.size.height,
     };
     // text: break lines for the width layout finally gave us (half a pixel of slack covers
-    // taffy rounding the box down)
+    // taffy rounding the box down) — unless the lines from a previous layout were made
+    // for this same width and everything else they depend on, which a moved node keeps
     if let Kind::Text(s) = &node.kind {
         let size = node.style.text_size.unwrap_or(DEFAULT_TEXT_SIZE);
-        let max = if node.style.nowrap.unwrap_or(false) {
-            None
-        } else {
-            Some(node.rect.w + 0.5)
-        };
-        text.set_font(node.font);
+        let nowrap = node.style.nowrap.unwrap_or(false);
         let clamp = node.style.line_clamp.map(|n| n.max(1) as usize);
-        let l = layout_text(text, s, size, max, clamp, Some(node.rect.w + 0.5));
-        node.line_h = l.line_height;
-        node.lines = l.lines;
+        let sig = text_lines_sig(s, size, clamp, nowrap, node.font.0, scale);
+        if node.lines_sig != sig || node.lines_w.to_bits() != node.rect.w.to_bits() {
+            let max = if nowrap { None } else { Some(node.rect.w + 0.5) };
+            text.set_font(node.font);
+            let l = layout_text(text, s, size, max, clamp, Some(node.rect.w + 0.5));
+            node.line_h = l.line_height;
+            node.lines = l.lines;
+            node.lines_w = node.rect.w;
+            node.lines_sig = sig;
+        }
     }
     let o = (node.rect.x, node.rect.y);
     for c in &mut node.children {
-        assign_rects(c, tree, o, &mut *text);
+        assign_rects(c, tree, o, &mut *text, scale);
     }
     let (mut cw, mut ch) = (0.0f32, 0.0f32);
     for c in &node.children {
@@ -1019,11 +1429,17 @@ fn realize_virtual<M>(
     let o = v.spec.overscan;
     let lo = first_row.saturating_sub(o) * geo.cols;
     let hi = ((last_row + o) * geo.cols).min(v.spec.count);
-    // the old cells go (taffy nodes included), the new ones are built
+    // the old cells go, the new ones are built. Freeing their taffy nodes is only safe
+    // when new cells follow in the same layout: this node then recomputes as a container
+    // and rewrites its hoisted-children list. With no cells to come it would take the
+    // leaf path and keep the stale list, so the old cells stay as detached orphans
+    // (reclaimed by the fresh build past the orphan cap; see `sync_node`).
     let old = std::mem::take(&mut node.children);
     let _ = tree.set_children(node.taffy, &[]);
-    for c in &old {
-        free_subtree(tree, c);
+    if hi > lo {
+        for c in &old {
+            free_subtree(tree, c);
+        }
     }
     let key = node.key;
     let cx = node
@@ -1073,6 +1489,10 @@ struct ScrollState {
     /// offset it is easing toward
     target: (f32, f32),
 }
+
+/// Detached taffy nodes `sync` may leave behind before a rebuild falls back to a fresh
+/// build (which drops the trees and reclaims them). See `sync_node`.
+const MAX_ORPHANS: usize = 4096;
 
 /// Logical px per wheel notch.
 const WHEEL_STEP: f32 = 48.0;
@@ -4134,6 +4554,26 @@ impl<A: App> Ui<A> {
         });
     }
 
+    /// Take the ghost placeholder leaves out of the retained tree(s) before a sync
+    /// rebuild: they are taffy children with no retained node, and sync's
+    /// `set_children` would drop them. `sync_spacers` inserts fresh ones right after.
+    fn detach_spacers(&mut self, r: &mut Retained<A::Msg>) {
+        for g in self.ghosts.values_mut() {
+            let Some(sp) = g.spacer.take() else {
+                continue;
+            };
+            let tree = if sp.layer == 0 {
+                Some(&mut r.tree)
+            } else {
+                r.overlays.get_mut(sp.layer - 1).map(|l| &mut l.tree)
+            };
+            if let Some(t) = tree {
+                let _ = t.remove_child(sp.parent, sp.leaf);
+                let _ = t.remove(sp.leaf);
+            }
+        }
+    }
+
     /// After a rebuild: removed nodes whose exit keeps or shrinks their space get a ghost
     /// right away (so siblings never see a frame without the space), and every such ghost
     /// gets a placeholder leaf in the new tree.
@@ -4269,7 +4709,16 @@ impl<A: App> Ui<A> {
                     }),
                 ));
             }
-            let r = Retained::build(el, text);
+            let r = match self.root.take() {
+                // patch last build's tree in place: clean subtrees keep their layout —
+                // unless sync has detached too many taffy nodes along the way, in which
+                // case a fresh build drops the trees and reclaims them all at once
+                Some(mut old) if old.orphans <= MAX_ORPHANS => {
+                    self.detach_spacers(&mut old);
+                    Retained::sync(el, old, text)
+                }
+                _ => Retained::build(el, text),
+            };
             rebuilt = true;
             self.virt_cursor.clear(); // the app has had its say since the keys moved it
             // a captured element that vanished can no longer receive the release
@@ -4348,7 +4797,7 @@ impl<A: App> Ui<A> {
             relayout = true;
         }
         if relayout {
-            self.root.as_mut().unwrap().layout(w, h, text);
+            self.root.as_mut().unwrap().layout(w, h, text, self.scale);
             self.layout_size = (w, h);
             self.clamp_scrolls();
             // content may have moved under a stationary pointer
@@ -4365,7 +4814,7 @@ impl<A: App> Ui<A> {
             if !r.realize_virtuals(scroll, text) {
                 break;
             }
-            r.layout(w, h, text);
+            r.layout(w, h, text, self.scale);
             self.clamp_scrolls();
             self.refresh_hover();
             if let Some(f) = self.focused {

@@ -35,10 +35,11 @@ enum Page {
     Web,
     Responsive,
     Shots,
+    Sync,
 }
 
 impl Page {
-    const ALL: [Page; 20] = [
+    const ALL: [Page; 21] = [
         Page::Layout,
         Page::Controls,
         Page::Inputs,
@@ -59,6 +60,7 @@ impl Page {
         Page::Web,
         Page::Responsive,
         Page::Shots,
+        Page::Sync,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -82,6 +84,7 @@ impl Page {
             Page::Web => "Web",
             Page::Responsive => "Responsive",
             Page::Shots => "Shots",
+            Page::Sync => "Sync / rebuild",
         }
     }
 }
@@ -141,6 +144,31 @@ enum Msg {
     Focus(&'static str),
     Fade(f32),
     Win(WinAct),
+    // Sync page: every message here forces a view rebuild, which the retained tree
+    // now patches in place (`Retained::sync`) instead of rebuilding from scratch
+    SyncAdd,
+    SyncRemove(u32),
+    SyncClear,
+    SyncRefill,
+    SyncReverse,
+    SyncShuffle,
+    SyncExit,
+    SyncComp,
+    SyncDensity(i8),
+    SyncBigText,
+    SyncDisabled(bool),
+    SyncVirtCount(usize),
+    SyncVirtFilter(TextField),
+    SyncVirtActive(usize),
+    SyncVirtActivate(usize),
+    SyncVirtMenu(Option<usize>),
+    SyncField(TextField),
+    SyncAutofocus(bool),
+    SyncSlider(f32),
+    SyncChurn,
+    SyncMenu,
+    SyncMenuPick(&'static str),
+    SyncDialog(bool),
 }
 
 #[derive(Clone, Copy)]
@@ -267,6 +295,28 @@ struct Gallery {
     fade: f32,
     title_n: u32,
     img: gui::core::Image,
+    // Sync page: dynamic list (explicit ids), exit-space mode, component kind cycle
+    sync_items: Vec<u32>,
+    sync_next: u32,
+    sync_exit: usize,
+    sync_comp_kind: u8,
+    /// Sync page cascade demo: ancestor text size / density / disabled / provided value
+    sync_density: i8,
+    sync_big_text: bool,
+    sync_disabled: bool,
+    /// Sync page: rebuilds caused by this page's messages, and the stress slider value
+    sync_rebuilds: u32,
+    sync_value: f32,
+    /// Sync page: focus-retention field ("sync-field") and its autofocus switch
+    sync_field: TextField,
+    sync_autofocus: bool,
+    /// Sync page virtual list: total rows, filter, keyboard cursor, open cell menu
+    sync_virt_count: usize,
+    sync_virt_filter: TextField,
+    sync_virt_active: Option<usize>,
+    sync_virt_menu: Option<usize>,
+    sync_menu_open: bool,
+    sync_dialog_open: bool,
 }
 
 /// A procedural 96x64 RGBA picture: a diagonal color ramp inside a soft-edged ellipse,
@@ -416,6 +466,23 @@ impl Gallery {
             fade: 0.6,
             title_n: 0,
             img: demo_image(),
+            sync_items: (1..=6).collect(),
+            sync_next: 7,
+            sync_exit: 0,
+            sync_comp_kind: 0,
+            sync_density: 0,
+            sync_big_text: false,
+            sync_disabled: false,
+            sync_rebuilds: 0,
+            sync_value: 0.35,
+            sync_field: TextField::new("type here, then churn the list"),
+            sync_autofocus: false,
+            sync_virt_count: 500,
+            sync_virt_filter: TextField::new(""),
+            sync_virt_active: None,
+            sync_virt_menu: None,
+            sync_menu_open: false,
+            sync_dialog_open: false,
         }
     }
 }
@@ -462,6 +529,36 @@ impl App for Gallery {
     type Msg = Msg;
 
     fn update(&mut self, msg: Msg) {
+        // the Sync page counts the rebuilds it causes (each such message rebuilds the
+        // view; the retained tree is then patched in place rather than rebuilt)
+        if matches!(
+            msg,
+            Msg::SyncAdd
+                | Msg::SyncRemove(_)
+                | Msg::SyncClear
+                | Msg::SyncRefill
+                | Msg::SyncReverse
+                | Msg::SyncShuffle
+                | Msg::SyncExit
+                | Msg::SyncComp
+                | Msg::SyncDensity(_)
+                | Msg::SyncBigText
+                | Msg::SyncDisabled(_)
+                | Msg::SyncVirtCount(_)
+                | Msg::SyncVirtFilter(_)
+                | Msg::SyncVirtActive(_)
+                | Msg::SyncVirtActivate(_)
+                | Msg::SyncVirtMenu(_)
+                | Msg::SyncField(_)
+                | Msg::SyncAutofocus(_)
+                | Msg::SyncSlider(_)
+                | Msg::SyncChurn
+                | Msg::SyncMenu
+                | Msg::SyncMenuPick(_)
+                | Msg::SyncDialog(_)
+        ) {
+            self.sync_rebuilds += 1;
+        }
         match msg {
             Msg::Go(p) => self.page = p,
             Msg::Toast(k) => match k {
@@ -566,6 +663,65 @@ impl App for Gallery {
                     TrayAct::Quit => win.quit(),
                 }
             }
+            Msg::SyncAdd => {
+                self.sync_items.insert(0, self.sync_next);
+                self.sync_next += 1;
+            }
+            Msg::SyncRemove(id) => self.sync_items.retain(|i| *i != id),
+            Msg::SyncClear => self.sync_items.clear(),
+            Msg::SyncRefill => {
+                self.sync_items = (0..8)
+                    .map(|_| {
+                        let id = self.sync_next;
+                        self.sync_next += 1;
+                        id
+                    })
+                    .collect();
+            }
+            Msg::SyncReverse => self.sync_items.reverse(),
+            Msg::SyncShuffle => {
+                self.sync_items.rotate_left(1);
+                if self.sync_items.len() > 3 {
+                    self.sync_items.swap(0, 3);
+                }
+            }
+            Msg::SyncExit => self.sync_exit = (self.sync_exit + 1) % 3,
+            Msg::SyncComp => self.sync_comp_kind = (self.sync_comp_kind + 1) % 3,
+            Msg::SyncDensity(d) => {
+                self.sync_density = (self.sync_density + d).clamp(-2, 2);
+            }
+            Msg::SyncBigText => self.sync_big_text = !self.sync_big_text,
+            Msg::SyncDisabled(v) => self.sync_disabled = v,
+            Msg::SyncVirtCount(n) => {
+                self.sync_virt_count = n;
+                self.sync_virt_active = None;
+                self.sync_virt_menu = None;
+            }
+            Msg::SyncVirtFilter(f) => {
+                self.sync_virt_filter = f;
+                self.sync_virt_active = None;
+                self.sync_virt_menu = None;
+            }
+            Msg::SyncVirtActive(i) => self.sync_virt_active = Some(i),
+            Msg::SyncVirtActivate(i) => self.sync_virt_active = Some(i),
+            Msg::SyncVirtMenu(m) => self.sync_virt_menu = m,
+            Msg::SyncField(f) => self.sync_field = f,
+            Msg::SyncAutofocus(v) => self.sync_autofocus = v,
+            Msg::SyncSlider(v) => self.sync_value = v,
+            Msg::SyncChurn => {
+                self.sync_items.clear();
+                for _ in 0..40 {
+                    let id = self.sync_next;
+                    self.sync_next += 1;
+                    self.sync_items.push(id);
+                }
+            }
+            Msg::SyncMenu => self.sync_menu_open = !self.sync_menu_open,
+            Msg::SyncMenuPick(a) => {
+                self.last_action = a.to_string();
+                self.sync_menu_open = false;
+            }
+            Msg::SyncDialog(o) => self.sync_dialog_open = o,
             Msg::ItemAdd => {
                 self.items.insert(0, self.next_item);
                 self.next_item += 1;
@@ -682,6 +838,7 @@ impl App for Gallery {
                 Page::Overlays => self.overlays_page(),
                 Page::Responsive => self.responsive_page(cx),
                 Page::Shots => self.shots_page(),
+                Page::Sync => self.sync_page(),
             });
 
         // wide: sidebar. narrow: horizontally scrolling tab strip on top.
@@ -3012,6 +3169,465 @@ impl Gallery {
             ))
     }
 
+    /// Rows of the Sync page's virtual list: indices below `sync_virt_count` whose
+    /// name matches the filter text.
+    fn sync_virt_hits(&self) -> Vec<usize> {
+        let q = self.sync_virt_filter.text().to_lowercase();
+        (0..self.sync_virt_count)
+            .filter(|i| q.is_empty() || thumb_name(*i).contains(&q))
+            .collect()
+    }
+
+    /// The rebuild path itself, exercised through the public API: every control here
+    /// sends a message, `view()` runs again, and the retained tree from the last build
+    /// is patched in place (`Retained::sync` in gui-ui) — unchanged subtrees keep their
+    /// taffy layout and text lines, removed ones are detached (not freed, which taffy's
+    /// cached hoisted-children lists would not survive) and reclaimed wholesale once
+    /// 4096 of them pile up. Watch state that must survive rebuilds: scroll position,
+    /// focus and caret, hover, list order and overlay anchors.
+    fn sync_page(&self) -> Element<Msg> {
+        let btn = |label: &str, msg: Msg| {
+            w::button(label.to_string(), msg).tone(Tone::Neutral).soft()
+        };
+        let exit_space = match self.sync_exit {
+            0 => ExitSpace::Collapse,
+            1 => ExitSpace::Hold,
+            _ => ExitSpace::Release,
+        };
+        let exit_name = ["Collapse", "Hold", "Release"][self.sync_exit];
+        let exit_label = format!("Exit space: {exit_name}");
+        let comp_label = format!("Swap kind (now {})", self.sync_comp_kind);
+
+        // -- dynamic list, explicit ids -------------------------------------------
+        let list_rows: Vec<Element<Msg>> = self
+            .sync_items
+            .iter()
+            .map(|id| {
+                let id = *id;
+                div()
+                    .id(id)
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .h(9.0)
+                    .px(3.0)
+                    .rounded(t::radius_field())
+                    .bg(t::surface_hi())
+                    .hover(|s| s.bg(t::surface_hover()))
+                    .transition(110.0)
+                    .layout_transition(200.0)
+                    .enter(Animation::slide_in(-12.0, 0.0, 200.0))
+                    .exit(Animation::slide_out(24.0, 0.0, 180.0))
+                    .exit_space(exit_space)
+                    .child(text(format!("Item {id}")).text_color(t::text()))
+                    .child(
+                        w::icon_button(gui::core::icon_svg(X_SVG), Msg::SyncRemove(id))
+                            .ghost()
+                            .h(7.0),
+                    )
+            })
+            .collect();
+        let list = div()
+            .flex_col()
+            .gap(2.0)
+            .w(80.0)
+            .h(px(170.0))
+            .p(1.0)
+            .rounded(t::radius_box())
+            .bg(t::surface_deep())
+            .overflow_y_scroll()
+            .children(list_rows)
+            .children(self.sync_items.is_empty().then(|| {
+                w::muted("(empty: the container is childless in the layout tree)")
+            }));
+
+        // -- stress slider: one rebuild per pointer move ---------------------------
+        let stress_rows: Vec<Element<Msg>> = self
+            .sync_items
+            .iter()
+            .take(12)
+            .map(|id| {
+                let id = *id;
+                let v = self.sync_value * (id % 7 + 1) as f32;
+                div()
+                    .id(("stress", id))
+                    .flex_row()
+                    .items_center()
+                    .gap(2.0)
+                    .child(text(format!("Item {id}")).text_color(t::text()).nowrap())
+                    .child(
+                        div()
+                            .w(px((140.0 * v).clamp(2.0, 220.0)))
+                            .h(1.5)
+                            .rounded_full()
+                            .bg(t::accent().with_alpha(0.85)),
+                    )
+                    .child(w::muted(format!("{v:.2}")))
+            })
+            .collect();
+
+        // -- kind swap through component() + cascade through ancestors -------------
+        let comp_kind = self.sync_comp_kind;
+        let comp = component(move |cx: &WidgetCx| {
+            let size = cx.text_size().unwrap_or(13.0);
+            let fg = if cx.disabled() { t::muted() } else { t::text() };
+            match comp_kind {
+                0 => text("kind 0: a bare text leaf")
+                    .text_size(size)
+                    .text_color(fg)
+                    .nowrap(),
+                1 => div()
+                    .px(2.0)
+                    .py(1.0)
+                    .rounded(t::radius_field())
+                    .bg(t::surface_hi())
+                    .child(
+                        text("kind 1: a div subtree")
+                            .text_size(size)
+                            .text_color(fg)
+                            .nowrap(),
+                    ),
+                _ => SyncChip {
+                    label: "kind 2: a custom Widget".into(),
+                    kind: 2,
+                }
+                .build()
+                .into(),
+            }
+        })
+        .id("sync-comp");
+        let cascade_box = div()
+            .flex_col()
+            .gap(2.0)
+            .p(2.0)
+            .rounded(t::radius_box())
+            .bg(t::surface_deep())
+            .text_size(if self.sync_big_text { 20.0 } else { 13.0 })
+            .density(self.sync_density)
+            .disabled(self.sync_disabled)
+            .provide(self.sync_rebuilds)
+            .child(comp)
+            .child(
+                SyncChip {
+                    label: "chip".into(),
+                    kind: 1,
+                }
+                .build(),
+            )
+            .child(w::muted(
+                "the chip reads density + the provided rebuild counter from WidgetCx",
+            ));
+
+        // -- virtual list -----------------------------------------------------------
+        let hits: Rc<Vec<usize>> = Rc::new(self.sync_virt_hits());
+        let hits_count = hits.len();
+        let active = self.sync_virt_active;
+        let menu_row = self.sync_virt_menu;
+        let hits_for_grid = hits.clone();
+        let virt_list = {
+            let hits = hits.clone();
+            virtual_list(hits.len(), 36.0, move |i| {
+                let id = hits[i];
+                let cursor = active == Some(i);
+                div()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(2.0)
+                    .border(if cursor { 2.0 } else { 0.0 })
+                    .border_color(t::accent())
+                    .bg(if cursor {
+                        t::accent().with_alpha(0.18)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(|s| s.bg(t::surface_hi()))
+                    .transition(100.0)
+                    .child(
+                        text(format!("{i} · {}", thumb_name(id)))
+                            .nowrap()
+                            .text_color(t::text()),
+                    )
+                    .child(
+                        w::button("Menu", Msg::Clicked)
+                            .tone(Tone::Neutral)
+                            .ghost()
+                            .h(7.0)
+                            .on_click(Msg::SyncVirtMenu(Some(i)))
+                            .overlay_if(menu_row == Some(i), || {
+                                gui::ui::Overlay::new(
+                                    w::menu([
+                                        w::menu_item(
+                                            "Rename",
+                                            Msg::SyncMenuPick("cell rename"),
+                                        ),
+                                        w::menu_item(
+                                            "Duplicate",
+                                            Msg::SyncMenuPick("cell duplicate"),
+                                        ),
+                                        w::menu_item("Delete", Msg::SyncVirtMenu(None)),
+                                    ])
+                                    .width(36.0),
+                                    gui::ui::Placement::BelowEnd,
+                                )
+                                .on_dismiss(Msg::SyncVirtMenu(None))
+                            }),
+                    )
+                    .on_click_with(move || Msg::SyncVirtActivate(i))
+            })
+            .row_heights(|i| 34.0 + (i % 3) as f32 * 8.0)
+            .overscan(3)
+            .name("sync-virt")
+            .focusable()
+            .active_cell(active)
+            .on_cell_active(Msg::SyncVirtActive)
+            .on_cell_activate(Msg::SyncVirtActivate)
+            .h(px(300.0))
+            .rounded(t::radius_box())
+            .bg(t::surface_deep())
+            .border(1.0)
+            .border_color(t::border())
+        };
+
+        // -- virtual grid ------------------------------------------------------------
+        let virt_grid = {
+            let hits = hits_for_grid.clone();
+            virtual_grid(hits.len().min(48), 96.0, 64.0, move |i| {
+                let id = hits[i];
+                div()
+                    .rounded(t::radius_field())
+                    .border(1.0)
+                    .border_color(t::border())
+                    .bg(palette()[i % 5].with_alpha(0.35))
+                    .items_center()
+                    .justify_center()
+                    .child(text(format!("#{id}")).text_color(t::text()))
+            })
+            .cell_gap(6.0, 6.0)
+            .cell_stretch(true)
+            .h(px(170.0))
+        };
+
+        // -- overlays over the churning tree ------------------------------------------
+        let menu_btn = w::button("Actions", Msg::Clicked)
+            .tone(Tone::Neutral)
+            .soft()
+            .on_click(Msg::SyncMenu)
+            .overlay_if(self.sync_menu_open, || {
+                gui::ui::Overlay::new(
+                    w::menu([
+                        w::menu_item("Rename", Msg::SyncMenuPick("rename")),
+                        w::menu_item("Duplicate", Msg::SyncMenuPick("duplicate")),
+                        w::menu_item("Archive", Msg::SyncMenuPick("archive")),
+                    ])
+                    .width(36.0),
+                    gui::ui::Placement::BelowEnd,
+                )
+                .on_dismiss(Msg::SyncMenu)
+            });
+
+        div()
+            .flex_col()
+            .gap(4.0)
+            .child(w::heading("Sync / rebuild"))
+            .child(w::muted(
+                "Everything on this page forces a view() rebuild; the retained tree is \
+                 patched in place instead of rebuilt from scratch. Unchanged subtrees \
+                 keep their layout and text lines; removed ones are detached and \
+                 reclaimed in bulk past 4096. Scroll, focus, hover and overlay anchors \
+                 are keyed by node identity and survive every rebuild below.",
+            ))
+            .child(
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(2.0)
+                    .child(w::badge(format!("{} items", self.sync_items.len())).tone(Tone::Accent))
+                    .child(w::badge(format!("{} sync rebuilds", self.sync_rebuilds)))
+                    .child(w::badge(format!("virt: {hits_count} rows"))),
+            )
+            .child(section(
+                "Dynamic list (explicit ids)",
+                "Add / remove / clear / refill / reverse / shuffle. Rows carry .id(..), \
+                 layout_transition and enter/exit animations; removed rows hold or \
+                 collapse their space per ExitSpace. Scroll down, then churn: the \
+                 scroll position stays put.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        div()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(2.0)
+                            .child(btn("Add", Msg::SyncAdd))
+                            .child(btn("Clear", Msg::SyncClear))
+                            .child(btn("Refill", Msg::SyncRefill))
+                            .child(btn("Reverse", Msg::SyncReverse))
+                            .child(btn("Shuffle", Msg::SyncShuffle))
+                            .child(btn("Churn 40", Msg::SyncChurn))
+                            .child(btn(&exit_label, Msg::SyncExit)),
+                    )
+                    .child(list),
+            ))
+            .child(section(
+                "Stress slider (rebuild per move)",
+                "Drag: each move rebuilds the view and patches the rows below — text \
+                 and widths are recomputed only where the value actually changed them.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        div().w(90.0).child(
+                            w::slider(self.sync_value, |v, _| Msg::SyncSlider(v))
+                                .range(0.0, 1.0),
+                        ),
+                    )
+                    .child(div().flex_col().gap(1.0).children(stress_rows)),
+            ))
+            .child(section(
+                "Kind swap + cascade (component / Widget / provide)",
+                "component() returns a text leaf, a div subtree, then a custom Widget \
+                 under one stable key — the retained node is replaced when the kind \
+                 changes. The box below cascades text_size, density and disabled from \
+                 the ancestor, and provides the rebuild counter the chip reads.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        div()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(2.0)
+                            .child(btn(&comp_label, Msg::SyncComp))
+                            .child(btn("Density −", Msg::SyncDensity(-1)))
+                            .child(btn("Density +", Msg::SyncDensity(1)))
+                            .child(btn(
+                                if self.sync_big_text {
+                                    "Text size: 20"
+                                } else {
+                                    "Text size: 13"
+                                },
+                                Msg::SyncBigText,
+                            ))
+                            .child(w::checkbox(
+                                "Disable subtree",
+                                self.sync_disabled,
+                                Msg::SyncDisabled,
+                            )),
+                    )
+                    .child(cascade_box),
+            ))
+            .child(section(
+                "Focus retention",
+                "Type in the field, then press Add / Shuffle / Churn above: text, caret \
+                 and keyboard focus stay (identity is keyed, not position-based). \
+                 autofocus is free to move focus only when the field (re)appears.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        w::text_input(&self.sync_field, Msg::SyncField)
+                            .placeholder("survives every rebuild")
+                            .name("sync-field")
+                            .autofocus(self.sync_autofocus)
+                            .width(320.0),
+                    )
+                    .child(
+                        div()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(2.0)
+                            .child(
+                                w::button("Focus field", Msg::Focus("sync-field"))
+                                    .tone(Tone::Neutral)
+                                    .soft(),
+                            )
+                            .child(w::checkbox(
+                                "autofocus",
+                                self.sync_autofocus,
+                                Msg::SyncAutofocus,
+                            )),
+                    ),
+            ))
+            .child(section(
+                "Virtual list (cells realized on demand)",
+                "Only visible rows exist as elements. Variable row heights, overscan, \
+                 a keyboard cursor (click the list, arrows + Enter), a per-cell menu \
+                 overlay, and counts down to 0 — the empty-list case that used to \
+                 leave a stale layout cache behind.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        div()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(2.0)
+                            .child(
+                                w::text_input(&self.sync_virt_filter, Msg::SyncVirtFilter)
+                                    .placeholder("Filter rows (e.g. beach_01)")
+                                    .width(280.0),
+                            )
+                            .child(btn("0 rows", Msg::SyncVirtCount(0)))
+                            .child(btn("37", Msg::SyncVirtCount(37)))
+                            .child(btn("500", Msg::SyncVirtCount(500)))
+                            .child(btn("5000", Msg::SyncVirtCount(5000)))
+                            .child(w::muted(format!(
+                                "{} of {} shown{}",
+                                hits_count,
+                                self.sync_virt_count,
+                                active
+                                    .map(|i| format!(", cursor at {i}"))
+                                    .unwrap_or_default()
+                            ))),
+                    )
+                    .child(virt_list),
+            ))
+            .child(section(
+                "Virtual grid",
+                "Same realization, two axes: cell_gap + cell_stretch, first 48 hits.",
+                virt_grid,
+            ))
+            .child(section(
+                "Overlays while the tree churns",
+                "Open the menu or dialog, then Add / Shuffle the list: overlay layers \
+                 are matched to their anchors across rebuilds and stay put. The \
+                 dialog traps Tab and returns focus when closed.",
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(3.0)
+                    .child(menu_btn)
+                    .child(
+                        w::button("Open dialog", Msg::Clicked)
+                            .tone(Tone::Neutral)
+                            .soft()
+                            .on_click(Msg::SyncDialog(true)),
+                    )
+                    .child(w::muted(format!("last action: {}", self.last_action))),
+            ))
+            .overlay_if(self.sync_dialog_open, || {
+                w::dialog(
+                    "Sync dialog",
+                    w::muted("Modal layer matched by anchor across rebuilds. Esc or a click outside closes."),
+                    Msg::SyncDialog(false),
+                )
+                .action(
+                    w::button("Cancel", Msg::SyncDialog(false))
+                        .tone(Tone::Neutral)
+                        .soft(),
+                )
+                .action(w::button("Close", Msg::SyncDialog(false)).tone(Tone::Error))
+                .into_overlay()
+            })
+    }
+
     fn responsive_page(&self, cx: &ViewCx) -> Element<Msg> {
         let cols = match cx.breakpoint() {
             Breakpoint::Xs => 1,
@@ -3124,6 +3740,42 @@ impl Gallery {
                             .then(|| w::badge("Visible at Lg and up").tone(Tone::Accent)),
                     ),
             ))
+    }
+}
+
+/// A custom widget for the Sync page: the same value renders as a bare text leaf, a
+/// pill, or a dot-and-text row depending on `kind` (a kind swap under one key when the
+/// page cycles it), reading the cascade (`text_size`, `disabled`, `density`) and a
+/// provided `u32` (the page's rebuild counter) from `WidgetCx`.
+struct SyncChip {
+    label: String,
+    kind: u8,
+}
+
+impl Widget<Msg> for SyncChip {
+    fn view(self, cx: &WidgetCx) -> Element<Msg> {
+        let size = cx.text_size().unwrap_or(13.0);
+        let fg = if cx.disabled() { t::muted() } else { t::text() };
+        let label = match cx.get::<u32>() {
+            Some(n) => format!("{} · #{}", self.label, *n),
+            None => self.label.clone(),
+        };
+        let text = text(label).text_size(size).text_color(fg).nowrap();
+        match self.kind {
+            0 => text,
+            1 => div()
+                .px(2.0 + cx.density().max(0) as f32)
+                .py(0.5)
+                .rounded_full()
+                .bg(t::accent().with_alpha(0.25))
+                .child(text),
+            _ => div()
+                .flex_row()
+                .items_center()
+                .gap(1.5)
+                .child(div().size(2.0).rounded_full().bg(t::accent()))
+                .child(text),
+        }
     }
 }
 
