@@ -890,7 +890,11 @@ impl Palette {
         // translucent surfaces: each shade keeps `k` of its alpha (k = 1 when opaque)
         let acc = gui_core::accessibility();
         // Reduce Transparency: opaque surfaces
-        let a = if acc.reduce_transparency { None } else { t.surface_alpha };
+        let a = if acc.reduce_transparency {
+            None
+        } else {
+            t.surface_alpha
+        };
         let fade = |c: Color, k: f32| match a {
             Some(a) => c.with_alpha((a * k).clamp(0.0, 1.0)),
             None => c,

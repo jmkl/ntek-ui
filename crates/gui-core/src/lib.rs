@@ -29,7 +29,9 @@ pub use web::{
     web,
 };
 pub use window::{
-    Backdrop, Window, WindowControl, NamedWindow, RemoteCmd, debug_boxes, main_window, register_window, set_translucent, set_window_control, unregister_window, window_named, translucent, window,
+    Backdrop, NamedWindow, RemoteCmd, Window, WindowControl, debug_boxes, main_window,
+    register_window, set_translucent, set_window_control, translucent, unregister_window, window,
+    window_named,
 };
 
 /// A point in 2D space; logical px from the UI, device px as events leave a backend.
@@ -623,6 +625,23 @@ pub fn modifiers() -> Modifiers {
     MODS.with(|m| m.get())
 }
 
+thread_local! {
+    static REPAINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Ask for a repaint after the current event, without running `update` or `view`. For
+/// self-contained views (`Element::paint_with`) whose state lives outside the app model: a
+/// handler changes it and calls this, and the retained tree is painted again.
+pub fn request_repaint() {
+    REPAINT.with(|c| c.set(true));
+}
+
+/// Whether `request_repaint` was called since the last call (clears the flag). The UI calls
+/// this after every event.
+pub fn take_repaint() -> bool {
+    REPAINT.with(|c| c.replace(false))
+}
+
 /// Record the modifier state (the UI does this for every event that carries one).
 pub fn set_modifiers(m: Modifiers) {
     MODS.with(|c| c.set(m));
@@ -637,6 +656,28 @@ pub struct Modifiers {
     pub ctrl: bool,
     /// Alt is down.
     pub alt: bool,
+}
+
+/// Which part of a press-drag-release of a non-primary button an [`AuxEvent`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuxPhase {
+    /// the button went down over the element
+    Down,
+    /// the pointer moved while the button is held (the element has captured it)
+    Drag,
+    /// the button was released
+    Up,
+}
+
+/// A press, drag or release of the middle or right mouse button, for `Element::on_aux_pointer`.
+#[derive(Clone, Copy, Debug)]
+pub struct AuxEvent {
+    /// `MouseButton::Middle` or `MouseButton::Right`
+    pub button: MouseButton,
+    /// down, drag or up
+    pub phase: AuxPhase,
+    /// where, relative to the element (the same fields as for the left button)
+    pub pointer: PointerEvent,
 }
 
 /// What an element means to the window frame. With a frameless (custom titlebar) window the OS
@@ -887,6 +928,19 @@ pub enum DrawCmd {
         /// corner radii, px
         radius: Corners,
     },
+    /// A straight line segment with round ends, anti-aliased: the building block of curves
+    /// (a bezier is a few dozen of these). Overlapping segments blend twice, so draw curves in an
+    /// opaque color, or with the alpha in the color you want at the joints.
+    Line {
+        /// start, logical px
+        from: Point,
+        /// end, logical px
+        to: Point,
+        /// stroke width, px
+        width: f32,
+        /// color
+        color: Color,
+    },
     /// Run a shader effect (`fx`) over everything drawn so far inside `rect`.
     Effect {
         /// the area it covers (logical px)
@@ -900,6 +954,33 @@ pub enum DrawCmd {
     PushClip(Rect),
     /// End the innermost clip.
     PopClip,
+    /// A filled triangle (logical px).
+    Triangle {
+        /// the three corners
+        points: [Point; 3],
+        /// fill color
+        color: Color,
+    },
+    /// A rectangle filled with a bilinear blend of four corner colors:
+    /// top-left, top-right, bottom-left, bottom-right (logical px).
+    GradientQuad {
+        /// the box
+        rect: Rect,
+        /// corner colors: top-left, top-right, bottom-left, bottom-right
+        colors: [Color; 4],
+    },
+    /// A two-color checkerboard (`cell` logical px squares), as shown
+    /// behind transparency.
+    Checker {
+        /// the box
+        rect: Rect,
+        /// checker square size, logical px
+        cell: f32,
+        /// color of the top-left square
+        a: Color,
+        /// color of the other squares
+        b: Color,
+    },
 }
 
 /// Decoded RGBA8 (straight alpha) pixels. Cheap to clone; the renderer caches its GPU copy by `id`.

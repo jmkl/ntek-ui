@@ -260,6 +260,22 @@ fn click_through(self, on: bool) -> Self
 
 Make the element (and everything inside it) invisible to the pointer: hover, clicks, drags, the wheel and tooltips go to whatever is underneath, as if it were not there. For decoration laid over content (a glow, a gradient fade, a badge, a drag shield).  Unlike `.disabled(true)` it changes no style and does not stop Tab focus; unlike `.visibility(..)` it is still drawn. A native web view inside is a separate window and is not affected.
 
+### `plug`
+
+```rust
+fn plug(self, plugin: impl Plugin<M>) -> Self
+```
+
+Attach a [`Plugin`]: a self-contained view (the node editor, a plot, a map) that paints the element and handles its input with state of its own, and reports to the app through callbacks.
+
+### `paint_with`
+
+```rust
+fn paint_with(self, f: impl Fn(Rect, &mut Vec<DrawCmd>) -> bool + 'static) -> Self
+```
+
+Paint the element's content yourself. `f` gets the box in window space (logical px) and appends [`DrawCmd`]s; what it draws is clipped to the box and goes above the element's own background and below its children. Return `true` to be called again next frame (an animation in progress), `false` once at rest.  This is the hook for self-contained views such as the node canvas: the painter and the pointer/key handlers share state outside the app model, and a handler that changed it calls `gui_core::request_repaint()` so the retained tree is painted again without `update` or `view` running.
+
 ### `name`
 
 ```rust
@@ -491,3 +507,27 @@ fn on_wheel(self, f: impl Fn(f32, f32) -> Option<M> + 'static) -> Self
 ```
 
 Wheel over this element (or bubbling from a descendant): `f(dx, dy)` in notches.
+
+### `on_aux_pointer`
+
+```rust
+fn on_aux_pointer(self, f: impl Fn(&AuxEvent) -> Option<M> + 'static) -> Self
+```
+
+Middle and right mouse button on this element: `f` gets a [`AuxEvent`] for the press, every move while it is held (the element has captured the pointer) and the release. The left button keeps using the `on_pointer_*` handlers. Pressing also focuses the element.
+
+### `own_keys`
+
+```rust
+fn own_keys(self) -> Self
+```
+
+Give this element its own keyboard realm: while it (or a descendant) has focus, every key and character goes to its `on_key_down` / `on_char` handlers and to nothing else. The app's hotkeys and keymap, Tab focus movement and the default arrow/Enter actions do not run. For self-contained views (a node editor, a canvas) with hotkeys of their own.
+
+### `on_wheel_capture`
+
+```rust
+fn on_wheel_capture(self, f: impl Fn(f32, f32) -> bool + 'static) -> Self
+```
+
+Wheel that is consumed without producing a message: `f(dx, dy)` returns `true` when it used the wheel (it stops bubbling and scrolling ancestors). For self-contained views that keep their own state and call `gui_core::request_repaint()` themselves.

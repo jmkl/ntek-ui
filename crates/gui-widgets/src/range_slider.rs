@@ -122,7 +122,8 @@ pub enum Float {
 }
 
 /// The pip arrow: an upward triangle.
-const ARROW_SVG: &str = r#"<svg viewBox="0 0 8 6"><path d="M4 0 8 6H0z" fill="currentColor"/></svg>"#;
+const ARROW_SVG: &str =
+    r#"<svg viewBox="0 0 8 6"><path d="M4 0 8 6H0z" fill="currentColor"/></svg>"#;
 
 /// With Shift held: how close (px) the pointer must be to a stop for the handle to jump onto it.
 const STOP_PULL_PX: f32 = 10.0;
@@ -599,11 +600,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 .rounded(track_r.unwrap_or(9999.0))
                 .bg(seg_color(id, part, on))
         };
-        let mut bars = div()
-            .h(thumb * 1.5)
-            .px(tw / 2.0)
-            .flex_row()
-            .items_center();
+        let mut bars = div().h(thumb * 1.5).px(tw / 2.0).flex_row().items_center();
         if n == 0 {
             bars = bars.child(seg(0, 1.0, 0, false));
         } else {
@@ -663,12 +660,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                 });
             }
             handles = handles
-                .child(
-                    div()
-                        .id(("hs", i))
-                        .grow((fr[i] - at_f).max(0.0))
-                        .basis(0.0),
-                )
+                .child(div().id(("hs", i)).grow((fr[i] - at_f).max(0.0)).basis(0.0))
                 .child(
                     div()
                         .id(("slot", i))
@@ -719,7 +711,10 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                     // arrow keys then act on the handle that was just taken
                     gui_ui::set_focus(focus_names[i].clone());
                     if e.click_count >= 2 {
-                        if let Some(d) = defaults.get(i).or(defaults.first().filter(|_| v1.len() == 1)) {
+                        if let Some(d) = defaults
+                            .get(i)
+                            .or(defaults.first().filter(|_| v1.len() == 1))
+                        {
                             return Some(e1(i, *d, None, true));
                         }
                     }
@@ -754,12 +749,7 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
             let mut at = 0.0;
             for (k, (f, el)) in items.into_iter().enumerate() {
                 row = row
-                    .child(
-                        div()
-                            .id((id, 2 * k))
-                            .grow((f - at).max(0.0))
-                            .basis(0.0),
-                    )
+                    .child(div().id((id, 2 * k)).grow((f - at).max(0.0)).basis(0.0))
                     .child(
                         div()
                             .id((id, 2 * k + 1))
@@ -848,11 +838,19 @@ impl<M: 'static> Widget<M> for RangeSlider<M> {
                         .gap(0.5)
                         .rounded(2.0)
                         .tooltip(fmt(v))
-                        .child(gui_ui::icon(arrow.clone()).tint(c).w(px(8.0)).h(px(6.0)).mt(0.5));
+                        .child(
+                            gui_ui::icon(arrow.clone())
+                                .tint(c)
+                                .w(px(8.0))
+                                .h(px(6.0))
+                                .mt(0.5),
+                        );
                     if labeled {
-                        col = col.child(text(fmt(v)).nowrap().text_size(small).text_color(
-                            if on { t::text() } else { t::muted() },
-                        ));
+                        col = col.child(text(fmt(v)).nowrap().text_size(small).text_color(if on {
+                            t::text()
+                        } else {
+                            t::muted()
+                        }));
                     }
                     if !disabled && n > 0 {
                         col = col
@@ -916,13 +914,19 @@ mod tests {
                 self.log.push(m.1);
             }
             fn view(&self, _: &ViewCx) -> Element<Got> {
-                div().size(full()).p(2.0).child(range_slider(&self.v, Got).range(0.0, 100.0))
+                div()
+                    .size(full())
+                    .p(2.0)
+                    .child(range_slider(&self.v, Got).range(0.0, 100.0))
             }
         }
 
         #[test]
         fn dragging_streams_uncommitted_values_and_release_commits_once() {
-            let mut ui = Ui::new(A { v: RangeValue::single(10.0), log: vec![] });
+            let mut ui = Ui::new(A {
+                v: RangeValue::single(10.0),
+                log: vec![],
+            });
             let t = Instant::now();
             ui.paint(400.0, 200.0, &mut Mono, t);
             let m = Modifiers::default();
@@ -934,10 +938,24 @@ mod tests {
             let y = 8.0 + 24.0 + 12.0;
             let p = |x: f32| Point { x, y };
             ev(&mut ui, Event::MouseMove(p(60.0)));
-            ev(&mut ui, Event::MouseDown { pos: p(60.0), button: MouseButton::Left, mods: m });
+            ev(
+                &mut ui,
+                Event::MouseDown {
+                    pos: p(60.0),
+                    button: MouseButton::Left,
+                    mods: m,
+                },
+            );
             ev(&mut ui, Event::MouseMove(p(200.0)));
             ev(&mut ui, Event::MouseMove(p(300.0)));
-            ev(&mut ui, Event::MouseUp { pos: p(300.0), button: MouseButton::Left, mods: m });
+            ev(
+                &mut ui,
+                Event::MouseUp {
+                    pos: p(300.0),
+                    button: MouseButton::Left,
+                    mods: m,
+                },
+            );
             let log = &ui.app.log;
             assert!(log.len() >= 3, "{log:?}");
             assert_eq!(log.iter().filter(|c| **c).count(), 1, "{log:?}");
@@ -996,20 +1014,41 @@ mod tests {
 
         #[test]
         fn a_big_range_draws_a_few_commands_and_an_arrow_click_moves_the_nearest_handle() {
-            let mut ui = Ui::new(A { v: RangeValue::pair(1540.0, 2790.0), commits: 0 });
+            let mut ui = Ui::new(A {
+                v: RangeValue::pair(1540.0, 2790.0),
+                commits: 0,
+            });
             let t = Instant::now();
             let f = ui.paint(600.0, 200.0, &mut Mono, t);
-            assert!(f.cmds.len() < 60, "{} commands: one per step would be ~800", f.cmds.len());
+            assert!(
+                f.cmds.len() < 60,
+                "{} commands: one per step would be ~800",
+                f.cmds.len()
+            );
             let m = Modifiers::default();
             // The arrows are drawn just under the rail (y about 58); press along that row until one reacts.
             'scan: for y in (61..66).step_by(2) {
                 for x in (20..580).step_by(3) {
-                    let mut probe = Ui::new(A { v: RangeValue::pair(1540.0, 2790.0), commits: 0 });
+                    let mut probe = Ui::new(A {
+                        v: RangeValue::pair(1540.0, 2790.0),
+                        commits: 0,
+                    });
                     probe.paint(600.0, 200.0, &mut Mono, t);
-                    let p = Point { x: x as f32, y: y as f32 };
+                    let p = Point {
+                        x: x as f32,
+                        y: y as f32,
+                    };
                     probe.event(Event::MouseMove(p));
-                    probe.event(Event::MouseDown { pos: p, button: MouseButton::Left, mods: m });
-                    probe.event(Event::MouseUp { pos: p, button: MouseButton::Left, mods: m });
+                    probe.event(Event::MouseDown {
+                        pos: p,
+                        button: MouseButton::Left,
+                        mods: m,
+                    });
+                    probe.event(Event::MouseUp {
+                        pos: p,
+                        button: MouseButton::Left,
+                        mods: m,
+                    });
                     probe.paint(600.0, 200.0, &mut Mono, t);
                     if probe.app.v.values() != [1540.0, 2790.0] {
                         ui = probe;
@@ -1019,10 +1058,17 @@ mod tests {
             }
             // an arrow is a stop: exactly one handle moved there, and it counts as one finished change
             let v = ui.app.v.values().to_vec();
-            let moved: Vec<_> = v.iter().zip([1540.0, 2790.0]).filter(|(a, b)| *a != b).collect();
+            let moved: Vec<_> = v
+                .iter()
+                .zip([1540.0, 2790.0])
+                .filter(|(a, b)| *a != b)
+                .collect();
             assert_eq!(moved.len(), 1, "{v:?}");
             assert!([0.0, 1872.0, 2497.0, 4096.0].contains(moved[0].0), "{v:?}");
-            assert_eq!(ui.app.commits, 1, "a click on an arrow is one finished change");
+            assert_eq!(
+                ui.app.commits, 1,
+                "a click on an arrow is one finished change"
+            );
         }
 
         #[test]
@@ -1032,22 +1078,43 @@ mod tests {
             let m = Modifiers::default();
             let mut done = false;
             for y in (36..60).step_by(2) {
-                let mut ui = Ui::new(A { v: RangeValue::pair(1540.0, 2790.0), commits: 0 });
+                let mut ui = Ui::new(A {
+                    v: RangeValue::pair(1540.0, 2790.0),
+                    commits: 0,
+                });
                 ui.paint(600.0, 200.0, &mut Mono, t);
-                let p = Point { x: 150.0, y: y as f32 };
+                let p = Point {
+                    x: 150.0,
+                    y: y as f32,
+                };
                 ui.event(Event::MouseMove(p));
-                ui.event(Event::MouseDown { pos: p, button: MouseButton::Left, mods: m });
-                ui.event(Event::MouseUp { pos: p, button: MouseButton::Left, mods: m });
+                ui.event(Event::MouseDown {
+                    pos: p,
+                    button: MouseButton::Left,
+                    mods: m,
+                });
+                ui.event(Event::MouseUp {
+                    pos: p,
+                    button: MouseButton::Left,
+                    mods: m,
+                });
                 ui.paint(600.0, 200.0, &mut Mono, t);
                 if ui.app.v.values()[0] == 1540.0 {
                     continue; // missed the rail
                 }
                 let after = ui.app.v.values().to_vec();
                 ui.paint(600.0, 200.0, &mut Mono, t);
-                ui.event(Event::KeyDown(KeyEvent { key: Key::Right, mods: m, repeat: false }));
+                ui.event(Event::KeyDown(KeyEvent {
+                    key: Key::Right,
+                    mods: m,
+                    repeat: false,
+                }));
                 ui.paint(600.0, 200.0, &mut Mono, t);
                 let now = ui.app.v.values().to_vec();
-                assert!(now[0] > after[0], "Right moved nothing: {after:?} -> {now:?}");
+                assert!(
+                    now[0] > after[0],
+                    "Right moved nothing: {after:?} -> {now:?}"
+                );
                 assert_eq!(now[1], after[1], "only the focused handle moves");
                 done = true;
                 break;
@@ -1110,7 +1177,12 @@ mod tests {
             v = g.shift(v, 1);
             seen.push(v);
         }
-        assert_eq!(seen, [0.0, 5.0, 10.0, 14.0, 15.0, 20.0, 25.0, 29.0, 30.0, 35.0, 40.0]);
+        assert_eq!(
+            seen,
+            [
+                0.0, 5.0, 10.0, 14.0, 15.0, 20.0, 25.0, 29.0, 30.0, 35.0, 40.0
+            ]
+        );
         assert_eq!(g.shift(40.0, 1), 40.0);
         assert_eq!(g.shift(14.0, -1), 10.0);
         assert_eq!(g.shift(15.0, -2), 10.0);
@@ -1119,7 +1191,13 @@ mod tests {
     #[test]
     fn a_huge_range_costs_nothing_per_step() {
         // 0..4096 step 5 with four stops: snapping is arithmetic plus a binary search
-        let g = Grid { min: 0.0, max: 4096.0, step: 5.0, stops: vec![0.0, 1872.0, 2497.0, 4096.0], on_grid: true };
+        let g = Grid {
+            min: 0.0,
+            max: 4096.0,
+            step: 5.0,
+            stops: vec![0.0, 1872.0, 2497.0, 4096.0],
+            on_grid: true,
+        };
         assert_eq!(g.snap(1871.0), 1872.0);
         // a free drag keeps the step's resolution and ignores stops; Shift picks the nearest stop
         assert_eq!(g.free(1871.0), 1870.0);

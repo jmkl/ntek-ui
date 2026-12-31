@@ -4,9 +4,9 @@
 use crate::*;
 use gui_core::{Event, Modifiers, MouseButton, Point, TextMeasure};
 use gui_style::Styled;
+use gui_style::{full, px};
 use gui_ui::{App, Ui, ViewCx, div, rect_of, text};
 use std::time::Instant;
-use gui_style::{full, px};
 
 struct Fixed;
 impl TextMeasure for Fixed {

@@ -194,7 +194,12 @@ struct History {
 
 impl std::fmt::Debug for History {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "History(undo: {}, redo: {})", self.undo.depth(), self.redo.depth())
+        write!(
+            f,
+            "History(undo: {}, redo: {})",
+            self.undo.depth(),
+            self.redo.depth()
+        )
     }
 }
 
@@ -903,11 +908,7 @@ impl<M: 'static> Widget<M> for TextInput<M> {
         let (sx, sy) = field.scroll;
 
         // the clipped area the text lives in; children are placed absolutely inside it
-        let mut viewport = div()
-            .grow(1.0)
-            .basis(0.0)
-            .h(px(view_h))
-            .overflow_hidden();
+        let mut viewport = div().grow(1.0).basis(0.0).h(px(view_h)).overflow_hidden();
         if let Some((lay, sel, (caret_line, caret_x), runs)) = &measured {
             let empty = field.text.is_empty();
             for (i, span) in sel.iter().enumerate() {
@@ -949,7 +950,11 @@ impl<M: 'static> Widget<M> for TextInput<M> {
                                 .left((x - sx) / SCALE)
                                 .top((i as f32 * line_h - sy) / SCALE)
                                 .text_size(size)
-                                .text_color(color.unwrap_or(if disabled { t::disabled_text() } else { t::text() })),
+                                .text_color(color.unwrap_or(if disabled {
+                                    t::disabled_text()
+                                } else {
+                                    t::text()
+                                })),
                         );
                     }
                     continue;
@@ -1211,9 +1216,15 @@ mod tests {
         let red = gui_core::rgb(0xff0000);
         let spans = [(3..5, red), (6..7, red)];
         let runs = color_runs(text, &lay, &spans, 14.0, &mut Mono);
-        let line0: Vec<_> = runs[0].iter().map(|(s, x, c)| (s.as_str(), *x, c.is_some())).collect();
+        let line0: Vec<_> = runs[0]
+            .iter()
+            .map(|(s, x, c)| (s.as_str(), *x, c.is_some()))
+            .collect();
         assert_eq!(line0, [("ab ", 0.0, false), ("cd", 30.0, true)]);
-        let line1: Vec<_> = runs[1].iter().map(|(s, x, c)| (s.as_str(), *x, c.is_some())).collect();
+        let line1: Vec<_> = runs[1]
+            .iter()
+            .map(|(s, x, c)| (s.as_str(), *x, c.is_some()))
+            .collect();
         assert_eq!(line1, [("e", 0.0, true), ("f", 10.0, false)]);
     }
 

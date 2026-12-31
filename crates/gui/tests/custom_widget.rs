@@ -56,6 +56,11 @@ impl<M: 'static> Widget<M> for Stat {
 fn a_widget_outside_the_library_builds() {
     let _: Element<()> = div()
         .sized(Size::Lg)
-        .child(stat("Users", "1,204").tone(Tone::Success).w(30.0).name("users"))
+        .child(
+            stat("Users", "1,204")
+                .tone(Tone::Success)
+                .w(30.0)
+                .name("users"),
+        )
         .into();
 }

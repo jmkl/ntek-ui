@@ -10,6 +10,7 @@ pub const WM_ACTIVATE: u32 = 0x0006;
 pub const WM_DWMCOMPOSITIONCHANGED: u32 = 0x031E;
 pub const WM_ENTERSIZEMOVE: u32 = 0x0231;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
+pub const WM_DROPFILES: u32 = 0x0233;
 pub const WM_NCCALCSIZE: u32 = 0x0083;
 pub const WM_NCHITTEST: u32 = 0x0084;
 pub const WM_NCMOUSEMOVE: u32 = 0x00A0;
@@ -221,6 +222,7 @@ unsafe extern "system" {
     fn AllowSetForegroundWindow(pid: u32) -> i32;
     fn SetActiveWindow(hwnd: *mut c_void) -> *mut c_void;
     fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
+    fn GetFocus() -> *mut c_void;
     fn OpenClipboard(hwnd: *mut c_void) -> i32;
     fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32;
@@ -364,6 +366,17 @@ pub fn apply_suggested_rect(hwnd: *mut c_void, lparam: isize) {
 }
 
 // ---------- mouse ----------
+
+/// Give keyboard focus back to our own window if something else has it. An embedded web view
+/// is a child window that keeps the keyboard after it was used; clicking our own UI does not
+/// move it by itself, so typing would go to the page instead of the field that was clicked.
+pub fn take_focus(hwnd: *mut c_void) {
+    unsafe {
+        if GetFocus() != hwnd {
+            SetFocus(hwnd);
+        }
+    }
+}
 
 /// Keep receiving mouse messages while a button is held, even outside the window.
 pub fn capture(hwnd: *mut c_void) {
@@ -788,7 +801,12 @@ pub fn move_onto_screen(hwnd: *mut c_void, x: i32, y: i32) {
     unsafe {
         let r = window_rect(hwnd);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let probe = Rect { left: x, top: y, right: x + w, bottom: y + h };
+        let probe = Rect {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
         let m = MonitorFromRect(&probe, 2); // MONITOR_DEFAULTTONEAREST
         let mut info = MonitorInfo {
             size: std::mem::size_of::<MonitorInfo>() as u32,
@@ -894,7 +912,14 @@ pub fn bring_to_front(hwnd: *mut c_void) {
     const SW_RESTORE: i32 = 9;
     let was_top = is_topmost(hwnd);
     unsafe {
-        ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+        ShowWindow(
+            hwnd,
+            if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
         let fg = GetForegroundWindow();
         let fg_thread = if fg.is_null() || fg == hwnd {
             0
@@ -908,7 +933,8 @@ pub fn bring_to_front(hwnd: *mut c_void) {
         AllowSetForegroundWindow(u32::MAX);
         keybd_event(0x12, 0, 0, 0); // VK_MENU down
         keybd_event(0x12, 0, 0x0002, 0); // ... and up (KEYEVENTF_KEYUP)
-        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+        let attached =
+            fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
         set_topmost(hwnd, true);
         if !was_top {
             set_topmost(hwnd, false);
@@ -921,7 +947,9 @@ pub fn bring_to_front(hwnd: *mut c_void) {
             AttachThreadInput(me, fg_thread, 0);
         }
         if GetForegroundWindow() != hwnd {
-            eprintln!("gui: bring_to_front: Windows kept the focus elsewhere (the window was raised only)");
+            eprintln!(
+                "gui: bring_to_front: Windows kept the focus elsewhere (the window was raised only)"
+            );
         }
     }
 }
@@ -1107,7 +1135,9 @@ pub fn extend_transparent(hwnd: *mut c_void) {
 }
 
 fn frame_margins(b: gui_core::Backdrop) -> Margins {
-    if b != gui_core::Backdrop::Opaque || CLEAR_TRANSPARENT.load(std::sync::atomic::Ordering::Relaxed) {
+    if b != gui_core::Backdrop::Opaque
+        || CLEAR_TRANSPARENT.load(std::sync::atomic::Ordering::Relaxed)
+    {
         Margins {
             left: -1,
             right: -1,
@@ -1319,4 +1349,97 @@ pub fn destroy_icon(icon: *mut c_void) {
     unsafe {
         DestroyIcon(icon);
     }
+}
+
+// Win32 priority class constants (WinBase.h)
+const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut c_void;
+    fn SetPriorityClass(hProcess: *mut c_void, dwPriorityClass: u32) -> i32;
+}
+
+pub fn configure_lean_webview2_env() {
+    unsafe {
+        // Child msedgewebview2.exe processes inherit this priority class
+        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+
+        // Must be set BEFORE WebViewHost::builder initializes WebView2
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--enable-features=IntensiveWakeUpThrottling \
+             --disable-breakpad \
+             --disable-component-update \
+             --disable-domain-reliability \
+             --disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion \
+             --js-flags=--max-old-space-size=128",
+        );
+    }
+}
+
+/// Optional helper to toggle process priority when your window minimizes/restores
+pub fn set_webview_background_priority(is_minimized: bool) {
+    let class = if is_minimized {
+        IDLE_PRIORITY_CLASS
+    } else {
+        BELOW_NORMAL_PRIORITY_CLASS
+    };
+    unsafe {
+        SetPriorityClass(GetCurrentProcess(), class);
+    }
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn DragAcceptFiles(hwnd: *mut c_void, accept: i32);
+    fn DragQueryFileW(hdrop: usize, file: u32, buf: *mut u16, cch: u32) -> u32;
+    fn DragQueryPoint(hdrop: usize, pt: *mut DropPoint) -> i32;
+    fn DragFinish(hdrop: usize);
+}
+
+#[repr(C)]
+struct DropPoint {
+    x: i32,
+    y: i32,
+}
+
+pub fn enable_file_drop(hwnd: *mut c_void) {
+    unsafe { DragAcceptFiles(hwnd, 1) };
+}
+
+pub fn read_dropped_files(hdrop: usize) -> (Vec<std::path::PathBuf>, gui_core::Point) {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let mut pt = DropPoint { x: 0, y: 0 };
+    unsafe {
+        DragQueryPoint(hdrop, &mut pt);
+    }
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0) };
+    let mut paths = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let len = unsafe { DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0) };
+        if len == 0 {
+            continue;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let written = unsafe { DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32) };
+        if written > 0 {
+            let os = OsString::from_wide(&buf[..written as usize]);
+            paths.push(std::path::PathBuf::from(os));
+        }
+    }
+    unsafe {
+        DragFinish(hdrop);
+    }
+    (
+        paths,
+        gui_core::Point {
+            x: pt.x as f32,
+            y: pt.y as f32,
+        },
+    )
 }

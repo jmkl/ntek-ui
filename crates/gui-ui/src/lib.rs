@@ -14,7 +14,7 @@ mod ui;
 mod widget;
 
 pub use element::{
-    Element, Overlay, Placement, Trigger, component, div, icon, image, text, virtual_grid,
+    Element, Overlay, Placement, Plugin, Trigger, component, div, icon, image, text, virtual_grid,
     virtual_list, virtual_list_with,
 };
 pub use keys::{Action, Keymap, Nav};
@@ -111,6 +111,15 @@ pub trait App {
 
     /// A named web view reported something; the default ignores it.
     fn web_event(&self, _name: &str, _event: gui_core::WebEvent) -> Option<Self::Msg> {
+        None
+    }
+
+    /// Files were dropped onto the window at `pos` (logical px); the default ignores them.
+    fn drop_files(
+        &self,
+        _paths: &[std::path::PathBuf],
+        _pos: gui_core::Point,
+    ) -> Option<Self::Msg> {
         None
     }
 }

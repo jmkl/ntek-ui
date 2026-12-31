@@ -140,6 +140,17 @@ impl<A: App, H: Host> Runtime<A, H> {
         }
     }
 
+    /// Files were dropped onto the window at `pos` (device px).
+    pub fn drop_files(&mut self, paths: &[std::path::PathBuf], pos: Point) {
+        let logical = Point {
+            x: pos.x / self.scale,
+            y: pos.y / self.scale,
+        };
+        if self.ui.drop_files(paths, logical) {
+            self.host.request_redraw();
+        }
+    }
+
     /// (resize, ui, render) ms of the latest frame.
     pub fn timing(&self) -> (f64, f64, f64) {
         self.timing

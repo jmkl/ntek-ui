@@ -54,3 +54,10 @@ and `MyThing{..}.build()`.
 | `gui::bring_to_front()`, `gui::cursor_position()`, `gui::cursor_in_window()` (the window created last) | `gui::main_window().bring_to_front()` etc. (the window opened **first**), or `gui::window_named(name)` |
 | `fx::play(e)` / `fx::set_screen(e)` reaching whichever window drew first | per window: the calling thread's window; `fx::play_on(name, e)` from any thread |
 | `.web_interactive(bool)`, `.web_no_input()`, `WebOptions::no_input` | removed: it could not be made to block input reliably in WebView2. To keep a page from being clicked, put a transparent element over the view that handles the pointer, or leave the page unfocused |
+| `Event::ValueActivated` (value bar double-click: "open a text box") | removed: the canvas types numbers itself (click or double-click a number widget). Drop the match arm |
+| `Canvas::commit_edit()` returned nothing | returns `Option<Event>`: a typed number's `Event::Value` / `Event::Number` |
+| `Evaluator::sync_previews(&self, ..)` | `&mut self` (it caches thumbnails) and it shows a 256 px **thumbnail**, not the full picture; the evaluator's outputs are still full size. Inside a group use `sync_previews_at(&path, ..)` |
+| output and input of a node shared rows (input `i` beside output `i`) | outputs first, then the inputs below; `view::rows` is `outputs + inputs`, use `view::socket_row` / `port_pos` |
+| `Socket`, `Node`, `NodeDef` built with struct literals | new fields: `Socket::{int, virt}`, `Node::role`, `NodeDef::{manual, thumbnail}`; use the builders (`Socket::int()`, `NodeSpec`, `NodeDef::manual()`) |
+| `Evaluator::apply(&e)` while inside a group | `apply_at(&canvas.path(), &e)`; `run` takes the whole graph (`canvas.with_root(..)`) |
+| `match` on `WebEvent` without a catch-all arm | add `WebEvent::Key { .. }` (shortcuts pressed while a page has the keyboard; the keymap already ran, so most apps just ignore it) |

@@ -102,6 +102,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
+name = "dock"
+version = "0.1.0"
+dependencies = [
+ "gui",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -178,15 +185,37 @@ name = "gui"
 version = "0.1.0"
 dependencies = [
  "gui-core",
+ "gui-dock",
+ "gui-nodes",
  "gui-platform",
  "gui-style",
  "gui-ui",
+ "gui-viewport",
  "gui-widgets",
 ]
 
 [[package]]
 name = "gui-core"
 version = "0.1.0"
+
+[[package]]
+name = "gui-dock"
+version = "0.1.0"
+dependencies = [
+ "gui-core",
+ "gui-style",
+ "gui-ui",
+ "gui-widgets",
+]
+
+[[package]]
+name = "gui-nodes"
+version = "0.1.0"
+dependencies = [
+ "gui-core",
+ "gui-ui",
+ "gui-widgets",
+]
 
 [[package]]
 name = "gui-platform"
@@ -243,6 +272,15 @@ dependencies = [
  "gui-core",
  "gui-style",
  "taffy",
+]
+
+[[package]]
+name = "gui-viewport"
+version = "0.1.0"
+dependencies = [
+ "gui-core",
+ "gui-ui",
+ "gui-widgets",
 ]
 
 [[package]]
@@ -385,6 +423,13 @@ dependencies = [
  "indexmap",
  "rustc-hash 1.1.0",
  "thiserror",
+]
+
+[[package]]
+name = "nodes"
+version = "0.1.0"
+dependencies = [
+ "gui",
 ]
 
 [[package]]
@@ -689,6 +734,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "viewport"
+version = "0.1.0"
+dependencies = [
+ "gui",
+]
+
+[[package]]
 name = "wasm-bindgen"
 version = "0.2.130"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -755,6 +807,13 @@ dependencies = [
 
 [[package]]
 name = "webipc"
+version = "0.1.0"
+dependencies = [
+ "gui",
+]
+
+[[package]]
+name = "webtabs"
 version = "0.1.0"
 dependencies = [
  "gui",

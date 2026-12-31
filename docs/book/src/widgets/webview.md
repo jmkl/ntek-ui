@@ -15,6 +15,10 @@ It is a native child window: it draws above everything we render (a dropdown tha
 hidden behind it, a modal dialog hides it while open), takes its own mouse and keyboard input
 and has square corners.
 
+Keyboard focus follows the mouse: clicking the page gives the keys to the page, clicking any of
+our own widgets (a text field next to it, say) takes them back, so typing goes where you clicked.
+
+
 ## Settings (fixed when the view is created)
 
 | method | |
@@ -51,6 +55,22 @@ Each script:
   the browser runs scripts in,
 * is lost on its own if it doesn't parse (a syntax error is not reported in the page console;
   check the script with `node --check` first).
+
+## Keyboard: shortcuts and focus
+
+A web view is a separate native window, so while a page has the keyboard our window gets no key
+events. Two things make the app's shortcuts work anyway, with nothing to set up:
+
+* **Shortcuts reach the keymap.** Every page of a named view reports ctrl or alt combinations
+  and F keys (`ctrl+t`, `ctrl+shift+tab`, `alt+left`, `f5`) and the app's `App::keys()` runs as
+  if the key had been pressed in our window, `.typing()` and `.global()` included. The page
+  still gets the key as usual, so Ctrl+C or Ctrl+F keep working in it; a shortcut the page also
+  uses will do both. The event is also delivered as `WebEvent::Key { spec, repeat }` to
+  `web_event` if you want to see it. Plain keys (typing) are never reported. Keys typed inside
+  a frame from another origin are not reported, because such frames get no bridge.
+* **Focus follows what you ask for.** `Action::focus("name")` and `gui::ui::set_focus("name")`
+  also take the keyboard back from the page (`window().focus()`, which you can call yourself),
+  so a shortcut can jump from the page to an address field and typing goes there.
 
 ## Talking to the page
 

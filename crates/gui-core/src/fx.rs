@@ -247,8 +247,9 @@ fn push_played(target: Option<String>, effect: Effect) {
 pub fn take_played() -> Vec<Effect> {
     let me = current();
     with(|r| {
-        let (mine, rest): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut r.played).into_iter().partition(|(t, _)| *t == me);
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut r.played)
+            .into_iter()
+            .partition(|(t, _)| *t == me);
         r.played = rest;
         mine.into_iter().map(|(_, e)| e).collect()
     })
@@ -362,7 +363,10 @@ mod tests {
 
     #[test]
     fn register_replace_and_remove() {
-        register("t-a", "fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> { return scene(uv); }");
+        register(
+            "t-a",
+            "fn effect(uv: vec2<f32>, px: vec2<f32>) -> vec4<f32> { return scene(uv); }",
+        );
         let (v1, _) = source("t-a").unwrap();
         register("t-a", "// again");
         let (v2, src) = source("t-a").unwrap();
@@ -415,12 +419,18 @@ mod tests {
         play_on("fx-b", Effect::new("w-other"));
         set_screen_on("fx-b", Some("w-screen".into()));
         assert!(screen().is_none());
-        let mine: Vec<_> = take_played().into_iter().map(|e| e.name.to_string()).collect();
+        let mine: Vec<_> = take_played()
+            .into_iter()
+            .map(|e| e.name.to_string())
+            .collect();
         assert_eq!(mine, ["w-own"]);
         // the other window's effect is still waiting for it
         let h = std::thread::spawn(|| {
             set_window_name("fx-b");
-            let q: Vec<_> = take_played().into_iter().map(|e| e.name.to_string()).collect();
+            let q: Vec<_> = take_played()
+                .into_iter()
+                .map(|e| e.name.to_string())
+                .collect();
             (q, screen().map(|e| e.name.to_string()))
         });
         let (q, scr) = h.join().unwrap();

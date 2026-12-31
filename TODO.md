@@ -166,3 +166,65 @@
 - [x] text fields: undo / redo (ctrl+Z, ctrl+Y / ctrl+shift+Z; word-wise typing steps, persistent history inside `TextField`, 500 steps; `undo/redo/can_undo/can_redo/clear_history`; `set_text` clears it)
 - [x] `App::window_focus(bool)` + `gui::window().is_focused()` / `window_named(..).is_focused()` (active = foreground window, not keyboard focus; `WM_ACTIVATE`; untested on Windows)
 
+
+## Node editor (out179)
+- [x] `gui-nodes` (`gui::nodes`): Blender-style node canvas as a plugin: `div().plug(editor.clone())`; self-contained state, callback `on_event`, undo, culled painting; `DrawCmd::Line` (renderer + shader), `Element::{plug, paint_with, on_wheel_capture}`, `gui_core::request_repaint()`; book: concepts/node-editor; example `nodes`
+- [ ] verify on Windows: the `Line` shader mode (compile-checked by parse only), wire quality and speed with a few hundred nodes
+- [ ] route middle/right mouse to handlers (Blender-style middle pan, context menu); text measurer while painting; embedded widgets in nodes; minimap, frames/groups; optional evaluator trait; serialization
+
+## Node editor fields (out180)
+- [x] node fields: text / text area (caret, paste, undo), button, drop-down, color picker (SV square, hue, presets), image; reroute (Shift+click a wire), resizable nodes, mute (M), collapse (H / header arrow), multi-input sockets, drop a wire on a node body; `Event` is `#[non_exhaustive]`; book: concepts/node-editor
+- [ ] node fields: text selection, wrapping, IME, blinking caret, hex entry in the color popup, keyboard navigation of the drop-down, field-to-socket links, image fit modes
+
+## Node editor: realm, menus, flow (out181)
+- [x] `Element::on_aux_pointer` (middle/right button press, drag, release with capture; `AuxEvent`), `Element::own_keys` (keyboard realm: app hotkeys/keymap/Tab do not run)
+- [x] node canvas: middle-drag pan, right-click menus, Shift+A add menu with categories + search, `Catalog`, wire dropped on empty canvas opens it and connects, X/Delete, Shift+D, Ctrl+C/X/V, text selection (Shift+arrows, Ctrl+A/C/X/V, drag, double-click word), popups scale with the zoom, `Field::{Number, Toggle}`
+- [x] `gui_nodes::flow`: `DataType`, `Value`, `NodeDef`, `Registry`, `Evaluator` (dirty propagation, mute pass-through, previews), std nodes (Float/Integer/Boolean/String/Color, Math, Clamp, Mix, Image Info/Preview, Rectangle/Circle/Polygon, Gradient)
+- [ ] verify on Windows: right/middle button routing, key realm, clipboard text selection, popup scale feel
+- [ ] flow: async nodes (file/URL/clipboard sources need a thread), frames, sticky notes, minimap, serialization
+
+## Node editor: numbers, groups, node trait (out182)
+- [x] inputs below outputs; Blender-style number widget (arrows, drag, click to type, `Socket::int`); Ctrl+Z/Ctrl+Y inside text and number edits (`Event::ValueActivated` removed)
+- [x] flow: `NodeImpl` trait + `Registry::register`, `PortDef::new`, manual nodes (Run button, `Evaluator::{press, is_stale}`), `flow::thumbnail` (256 px) + `NodeDef::thumbnail`, Text Area node
+- [x] node groups: Ctrl+G / Ctrl+Alt+G / Tab, Group Input/Output with the empty interface socket, nested evaluators (`apply_at`, `sync_previews_at`), `Canvas::{enter, exit, path, root, with_root}`
+- [ ] groups: removing / reordering / renaming interface sockets, default values on group inputs, group-level undo merging, node-group assets
+- [ ] verify on Windows: number widget arrows (U+2039/203A glyphs in the UI font), thumbnails speed with large images, group breadcrumb
+
+## Docking (out182)
+- [x] `gui-dock` (`gui::dock`): `Workspace` (split tree, tabs, close/merge, collapse, maximize, text snapshot/restore, `layout`), `dock(..)` view with draggable borders, tabs and a per-area menu; example `dock`; book: concepts/docking
+- [x] dock: corner-drag split (new half on the swept side) and join (with the sibling area), live preview (out184)
+- [ ] dock: join with a neighbor that is not the direct sibling (aligned edges), swap areas by dragging, a crosshair cursor, Esc to cancel a corner drag, drag a tab to another area or out into a floating window, per-area header slots for the app (tools, search), minimum sizes per panel, panel-level collapse (accordion) helpers
+- [ ] verify on Windows: border drag speed and cursor, header menu, nested areas with the node editor inside
+
+## Image viewport (out184)
+- [x] `gui-viewport` (`gui::viewport`): `ImageView` plugin, `Viewport` state (pan, zoom about pointer, fit, 1:1, checkerboard), transform gizmo (move, 8 scale handles, rotate, Shift/Alt, snapping to the canvas, nudge, Esc cancel), `Transforming`/`Committed` events; example `viewport`; book: concepts/viewport
+- [ ] viewport: cursor icons over handles (needs diagonal resize cursors in `CursorIcon`), multi-selection transform, guides/rulers, pixel grid at high zoom, a rotated `DrawCmd::Image` (or a textured quad) so layers can be drawn without the host compositing
+- [ ] verify on Windows: checkerboard cost at high zoom, handle hit size on high-DPI, wheel zoom feel
+
+## Sortable list and dock tints (out186)
+- [x] `sortable` / `SortState` / `SortMsg` (gui-widgets): drag-to-reorder container for any items, grip or whole-item, vertical or horizontal, drop line; book: widgets/sortable; used by the dock example's Outliner
+- [x] dock: joinable sibling areas share a tint (`Workspace::sibling_pairs`)
+- [x] sortable: items glide apart and a ghost follows the pointer (out187)
+- [x] sortable: `.grip(|i| ..)`, `.item_with(|h| ..)` + `DragHandle::attach` for custom handles; fixed horizontal lists comparing y instead of x (out193)
+- [ ] sortable: drag between lists, auto-scroll
+- [ ] verify on Windows: the sortable's hole/glide (layout_transition with margins) and ghost overlay under the pointer; grip glyph U+283F in the UI font, drop line position, dock tint contrast in both themes
+
+## Custom node fields (out189)
+- [x] `Field::Custom` + `CustomWidget` (paint, pointer with phases), data in the graph so undo/copy work, `Event::Custom`, `ctx.custom::<T>(i)`, Esc restores; book: node-editor "Custom widgets in nodes"
+- [ ] custom fields: hover callback, keyboard focus and keys, popups, a cursor icon per field
+
+## Host evaluator (out190)
+- [x] `host::Scheduler`: jobs in dependency order, generations (stale results ignored), cancel, retry, failure blocks downstream, preview/exact quality with `refine`, manual nodes, progress, muted pass-through; `Status` marks on nodes (`Canvas::set_status(es)`); book: node-editor "Evaluating on the app's side"
+- [ ] scheduler: groups (evaluate inside), per-node priority (visible/selected first), a cache keyed by (node, inputs, quality), a `Send` payload type so jobs can cross threads without conversion
+- [ ] verify on Windows: the status marks (ring/dot/strip) at several zooms
+
+## Dock customization, canvas in the dock example, AGENTS.md (out191)
+- [x] dock: `DockStyle` (colors, pair tints), per-panel icons, `header_end` slot; the dock example now has the viewport canvas, an inspector and a sortable layer list
+- [x] `AGENTS.md`: guide for LLMs and contributors
+- [ ] dock: header height and border thickness as style options, a customizable area menu, tab shape/close-button options
+
+## Web view keyboard (out194)
+- [x] pages report ctrl/alt/F-key shortcuts (`WebEvent::Key`); the runtime runs them through the app's `Keymap`, so shortcuts work while a web view has the keyboard
+- [x] `window().focus()` (`WindowControl::focus`); `Action::focus` / `set_focus` take the keyboard back from a web view
+- [ ] a way for an app to swallow a key in the page (today the page keeps every key too)
+- [ ] verify on Windows: Ctrl+Tab / Ctrl+T are not eaten by WebView2 itself before the page script sees them

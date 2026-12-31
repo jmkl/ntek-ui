@@ -77,6 +77,9 @@ pub trait WindowControl {
     fn set_visible(&self, _on: bool) {}
     /// Restore if minimized, show if hidden, and raise above the other windows.
     fn bring_to_front(&self) {}
+    /// Give the window the keyboard focus (nothing else changes). Used when the keyboard is with
+    /// a child window such as a web view.
+    fn focus(&self) {}
     /// Whether the window is visible.
     fn is_visible(&self) -> bool {
         true
@@ -172,11 +175,14 @@ pub fn register_window(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .insert(name.to_string(), NamedEntry {
-            send: Box::new(send),
-            cursor: Box::new(cursor),
-            focused: Box::new(focused),
-        });
+        .insert(
+            name.to_string(),
+            NamedEntry {
+                send: Box::new(send),
+                cursor: Box::new(cursor),
+                focused: Box::new(focused),
+            },
+        );
     let mut main = MAIN.lock().unwrap_or_else(|e| e.into_inner());
     if main.is_none() {
         *main = Some(name.to_string());
@@ -199,7 +205,12 @@ pub fn unregister_window(name: &str) {
 /// while no window is open. Use it for a key remapper or a socket thread in a one-window app; with
 /// several windows name the one you mean with [`window_named`].
 pub fn main_window() -> NamedWindow {
-    NamedWindow(MAIN.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default())
+    NamedWindow(
+        MAIN.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default(),
+    )
 }
 
 /// A window picked by name, for several windows (one `run_with` per thread). Works from **any
@@ -383,6 +394,13 @@ impl Window {
     pub fn bring_to_front(&self) {
         with((), |c| c.bring_to_front())
     }
+    /// Give this window the keyboard focus without raising or moving it. An embedded web view
+    /// keeps the keyboard after it was used; this takes it back (the UI does it by itself when
+    /// focus moves to one of our fields, `Action::focus` / `set_focus`). Does nothing when the
+    /// window already has it.
+    pub fn focus(&self) {
+        with((), |c| c.focus())
+    }
     /// Turn the debug boxes on or off: the element under the pointer is outlined and tagged with
     /// its size (`W x H`, logical px). Same as starting with `GUI_DEBUG_BOXES=1`. Takes effect at
     /// the next repaint (moving the pointer is enough).
@@ -482,7 +500,12 @@ mod named_tests {
         let a: Arc<Mutex<Vec<RemoteCmd>>> = Default::default();
         let b: Arc<Mutex<Vec<RemoteCmd>>> = Default::default();
         let (qa, qb) = (a.clone(), b.clone());
-        register_window("t-main", move |c| qa.lock().unwrap().push(c), || None, || false);
+        register_window(
+            "t-main",
+            move |c| qa.lock().unwrap().push(c),
+            || None,
+            || false,
+        );
         register_window(
             "t-overlay",
             move |c| qb.lock().unwrap().push(c),
@@ -497,7 +520,10 @@ mod named_tests {
         window_named("t-main").set_position(5.0, 6.0);
         assert_eq!(*a.lock().unwrap(), vec![RemoteCmd::Move(5.0, 6.0)]);
         assert_eq!(*b.lock().unwrap(), vec![RemoteCmd::Front]);
-        assert_eq!(window_named("t-overlay").cursor_in_window(), Some((3.0, 4.0)));
+        assert_eq!(
+            window_named("t-overlay").cursor_in_window(),
+            Some((3.0, 4.0))
+        );
         assert_eq!(window_named("t-main").cursor_position(), None);
         assert!(window_named("t-overlay").is_focused());
         assert!(!window_named("t-main").is_focused());

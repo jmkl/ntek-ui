@@ -12,7 +12,9 @@ struct Inst {
     @location(4) radius: f32,
     @location(5) border_width: f32,
     @location(6) color2: vec4<f32>,
-    // x = mode (0 rect, 1 gradient, 2 shadow), yz = direction (gradient) / blur,0 (shadow)
+    // x = mode (0 rect, 1 gradient, 2 shadow, 3 line, 4 triangle, 5 gradient quad, 6 checker),
+    // yz = direction (gradient) / blur (shadow) / half width (line) / cell size (checker);
+    // gradient quad reuses border_color (bottom-left) and radii (bottom-right)
     @location(7) params: vec4<f32>,
     // corner radii: top-left, top-right, bottom-right, bottom-left (rects, gradients, images)
     @location(8) radii: vec4<f32>,
@@ -68,6 +70,58 @@ fn sd_round_box4(p: vec2<f32>, half: vec2<f32>, r: vec4<f32>) -> f32 {
 @fragment
 fn fs_main(v: VOut) -> @location(0) vec4<f32> {
     let mode = v.params.x;
+    if (mode > 5.5) {
+        // checkerboard: color = a, color2 = b, params.y = cell size (device px)
+        let c = v.local + v.size * 0.5;
+        let cell = max(v.params.y, 1.0);
+        let idx = floor(c / cell);
+        let even = fract((idx.x + idx.y) * 0.5) < 0.5;
+        let col = select(v.color2, v.color, even);
+        let d = sd_round_box(v.local, v.size * 0.5, 0.0);
+        let cover = 1.0 - smoothstep(-0.5, 0.5, d);
+        return vec4<f32>(col.rgb, col.a * cover);
+    }
+    if (mode > 4.5) {
+        // bilinear gradient quad: color = top-left, color2 = top-right,
+        // border_color = bottom-left, radii = bottom-right (square corners)
+        let c = v.local + v.size * 0.5;
+        let uv = c / max(v.size, vec2<f32>(0.001));
+        let tl = vec4<f32>(v.color.rgb * v.color.a, v.color.a);
+        let tr = vec4<f32>(v.color2.rgb * v.color2.a, v.color2.a);
+        let bl = vec4<f32>(v.border_color.rgb * v.border_color.a, v.border_color.a);
+        let br = vec4<f32>(v.radii.rgb * v.radii.a, v.radii.a);
+        let m = mix(mix(tl, tr, uv.x), mix(bl, br, uv.x), uv.y);
+        let rgb = select(vec3<f32>(0.0), m.rgb / m.a, m.a > 0.0);
+        let d = sd_round_box(v.local, v.size * 0.5, 0.0);
+        let cover = 1.0 - smoothstep(-0.5, 0.5, d);
+        return vec4<f32>(rgb, m.a * cover);
+    }
+    if (mode > 3.5) {
+        // triangle: color2 = (ax, ay, bx, by), params.yz = c, relative to the quad's top-left
+        let c = v.local + v.size * 0.5;
+        let a = v.color2.xy;
+        let b = v.color2.zw;
+        let p = v.params.yz;
+        let e1 = b - a;
+        let e2 = p - b;
+        let e3 = a - p;
+        let d1 = (e1.x * (c.y - a.y) - e1.y * (c.x - a.x)) / max(length(e1), 0.001);
+        let d2 = (e2.x * (c.y - b.y) - e2.y * (c.x - b.x)) / max(length(e2), 0.001);
+        let d3 = (e3.x * (c.y - p.y) - e3.y * (c.x - p.x)) / max(length(e3), 0.001);
+        let inside = (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0);
+        let edge = min(abs(d1), min(abs(d2), abs(d3)));
+        let alpha = select(0.0, smoothstep(0.0, 1.0, edge), inside);
+        return vec4<f32>(v.color.rgb, v.color.a * alpha);
+    }
+    if (mode > 2.5) {
+        // line: `color2` holds the segment's ends (ax, ay, bx, by) relative to the quad's top-left
+        let c = v.local + v.size * 0.5;
+        let a = v.color2.xy;
+        let ab = v.color2.zw - a;
+        let t = clamp(dot(c - a, ab) / max(dot(ab, ab), 0.0001), 0.0, 1.0);
+        let d = length(c - a - ab * t) - v.params.y;
+        return vec4<f32>(v.color.rgb, v.color.a * (1.0 - smoothstep(-0.5, 0.5, d)));
+    }
     if (mode > 1.5) {
         // shadow: `color2` holds the casting box (x, y, w, h) relative to the quad's top-left;
         // the quad itself is that box grown by the blur on every side

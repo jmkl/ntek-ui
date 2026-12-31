@@ -86,7 +86,11 @@ fn wgsl_files(dir: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("wgsl")))
+        .filter(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("wgsl"))
+        })
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     v.sort_by_key(|n| n.to_lowercase());
@@ -162,7 +166,12 @@ fn hsv(h: f32, s: f32, v: f32) -> Color {
         let p = (n + h * 6.0) % 6.0;
         v - v * s * p.min(4.0 - p).clamp(0.0, 1.0)
     };
-    Color { r: k(5.0), g: k(3.0), b: k(1.0), a: 1.0 }
+    Color {
+        r: k(5.0),
+        g: k(3.0),
+        b: k(1.0),
+        a: 1.0,
+    }
 }
 
 impl Studio {
@@ -206,7 +215,9 @@ impl Studio {
     }
 
     fn file_path(&self) -> Option<PathBuf> {
-        self.sel.and_then(|i| self.files.get(i)).map(|n| self.folder.join(n))
+        self.sel
+            .and_then(|i| self.files.get(i))
+            .map(|n| self.folder.join(n))
     }
 
     /// Re-list the folder; keeps the selection by name (or `want`), else the first file.
@@ -242,8 +253,16 @@ impl Studio {
                 self.error = None;
                 self.meta = parse_meta(&src);
                 // a file you moved the sliders of comes back with them
-                let name = self.sel.and_then(|i| self.files.get(i)).cloned().unwrap_or_default();
-                let old = if keep { Some(self.params) } else { self.saved.get(&name).copied() };
+                let name = self
+                    .sel
+                    .and_then(|i| self.files.get(i))
+                    .cloned()
+                    .unwrap_or_default();
+                let old = if keep {
+                    Some(self.params)
+                } else {
+                    self.saved.get(&name).copied()
+                };
                 for i in 0..4 {
                     self.params[i] = match old {
                         Some(o) => o[i].clamp(self.meta[i].min, self.meta[i].max),
@@ -263,7 +282,9 @@ impl Studio {
     }
 
     fn effect(&self) -> Effect {
-        let e = Effect::new(NAME).params(self.params).color(hsv(self.hue, 0.7, 1.0));
+        let e = Effect::new(NAME)
+            .params(self.params)
+            .color(hsv(self.hue, 0.7, 1.0));
         match self.trigger {
             Trigger::Always => e,
             Trigger::Click => e.duration_ms(self.duration_ms),
@@ -277,7 +298,8 @@ impl Studio {
 
     /// The window target keeps its effect standing; every other target is attached in `view`.
     fn sync(&self) {
-        let standing = self.target == Target::Window && self.trigger == Trigger::Always && self.running();
+        let standing =
+            self.target == Target::Window && self.trigger == Trigger::Always && self.running();
         fx::set_screen(standing.then(|| self.effect()));
     }
 }
@@ -310,7 +332,11 @@ impl App for Studio {
                 self.sync();
             }
             Msg::Trigger(i) => {
-                self.trigger = if i == 0 { Trigger::Always } else { Trigger::Click };
+                self.trigger = if i == 0 {
+                    Trigger::Always
+                } else {
+                    Trigger::Click
+                };
                 self.sync();
             }
             Msg::Duration(ms) => {
@@ -351,7 +377,10 @@ impl App for Studio {
             Msg::Refresh => {
                 // a shader that does not compile is taken off every target, so the renderer
                 // is not asked to build it again and again; the next file change retries
-                if !self.src.is_empty() && matches!(fx::status(NAME), Status::Failed(_)) && !self.stopped {
+                if !self.src.is_empty()
+                    && matches!(fx::status(NAME), Status::Failed(_))
+                    && !self.stopped
+                {
                     self.stopped = true;
                     self.sync();
                 }
@@ -382,7 +411,11 @@ impl App for Studio {
             .size(full())
             .flex_col()
             .gradient(c0, c1, 135.0)
-            .child(w::titlebar("WGSL Studio", cx.maximized).extra(self.chip()).extra(theme_btn))
+            .child(
+                w::titlebar("WGSL Studio", cx.maximized)
+                    .extra(self.chip())
+                    .extra(theme_btn),
+            )
             .child(
                 div()
                     .flex_col()
@@ -409,25 +442,41 @@ const CUBE_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 const DOC_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>"#;
 
 fn small_icon(svg: &'static str, color: Color) -> Element<Msg> {
-    icon(gui::core::icon_svg(svg)).tint(color).w(px(16.0)).h(px(16.0))
+    icon(gui::core::icon_svg(svg))
+        .tint(color)
+        .w(px(16.0))
+        .h(px(16.0))
 }
 
 /// The first `line:column` position in a compiler message (`wgsl:12:5`, `┌─ shader:12:5`).
 fn error_line(msg: &str) -> Option<u32> {
     let b = msg.as_bytes();
     (0..b.len()).find_map(|i| {
-        if b[i] != b':' || i == 0 || !b[i - 1].is_ascii_digit() && !b[..i].ends_with(b"wgsl") && !b[..i].ends_with(b"shader") {
+        if b[i] != b':'
+            || i == 0
+            || !b[i - 1].is_ascii_digit()
+                && !b[..i].ends_with(b"wgsl")
+                && !b[..i].ends_with(b"shader")
+        {
             return None;
         }
-        let digits: String = msg[i + 1..].chars().take_while(char::is_ascii_digit).collect();
+        let digits: String = msg[i + 1..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
         let rest = &msg[i + 1 + digits.len()..];
-        (!digits.is_empty() && rest.starts_with(':')).then(|| digits.parse().ok()).flatten()
+        (!digits.is_empty() && rest.starts_with(':'))
+            .then(|| digits.parse().ok())
+            .flatten()
     })
 }
 
 /// A small heading over a control.
 fn field_label(s: &str) -> Element<Msg> {
-    text(s.to_string()).text_size(12.0).text_color(t::muted()).into()
+    text(s.to_string())
+        .text_size(12.0)
+        .text_color(t::muted())
+        .into()
 }
 
 impl Studio {
@@ -437,7 +486,9 @@ impl Studio {
             (Some(_), _) => ("error".to_string(), Color::hex(0xf87171)),
             (None, _) if self.src.is_empty() => ("no file".to_string(), t::muted()),
             (None, Status::Failed(_)) => ("compile error".to_string(), Color::hex(0xf87171)),
-            (None, Status::Ready) if self.dirty => ("file changed".to_string(), Color::hex(0xfbbf24)),
+            (None, Status::Ready) if self.dirty => {
+                ("file changed".to_string(), Color::hex(0xfbbf24))
+            }
             (None, Status::Ready) => ("compiled".to_string(), Color::hex(0x4ade80)),
             (None, Status::Unknown) => ("applied".to_string(), t::muted()),
         };
@@ -486,18 +537,30 @@ impl Studio {
                 )
                 .into()
         };
-        let mut vars = div().flex_col().gap(3.0).p(3.0).rounded(3.0).bg(Color::hex(0x000000).with_alpha(0.12));
+        let mut vars = div()
+            .flex_col()
+            .gap(3.0)
+            .p(3.0)
+            .rounded(3.0)
+            .bg(Color::hex(0x000000).with_alpha(0.12));
         if self.trigger == Trigger::Click {
             vars = vars.child(vrow(
                 "Duration".into(),
-                w::slider((self.duration_ms - 50.0) / 2950.0, |k, _| Msg::Duration((50.0 + k * 2950.0).round())).into(),
+                w::slider((self.duration_ms - 50.0) / 2950.0, |k, _| {
+                    Msg::Duration((50.0 + k * 2950.0).round())
+                })
+                .into(),
                 format!("{} ms", self.duration_ms),
             ));
         }
         for i in 0..4 {
             let p = self.meta[i].clone();
             let v = self.params[i];
-            let label = if p.declared { p.label.clone() } else { format!("{} (unused)", p.label) };
+            let label = if p.declared {
+                p.label.clone()
+            } else {
+                format!("{} (unused)", p.label)
+            };
             vars = vars.child(vrow(
                 label,
                 w::slider(p.norm(v), move |k, _| Msg::Param(i, p.at(k))).into(),
@@ -524,9 +587,16 @@ impl Studio {
                 .text_size(12.0)
                 .text_color(t::muted()),
             );
-        let apply = w::button(if self.dirty { "Apply (file changed)" } else { "Apply" }, Msg::Apply)
-            .variant(w::Variant::Soft)
-            .disabled(self.live);
+        let apply = w::button(
+            if self.dirty {
+                "Apply (file changed)"
+            } else {
+                "Apply"
+            },
+            Msg::Apply,
+        )
+        .variant(w::Variant::Soft)
+        .disabled(self.live);
         let play = w::button("Play over the window", Msg::Play)
             .variant(w::Variant::Soft)
             .disabled(!(self.target == Target::Window && self.trigger == Trigger::Click));
@@ -547,7 +617,11 @@ impl Studio {
                                 .on_submit(Msg::Load),
                         ),
                     )
-                    .child(w::button("Load", Msg::Load).variant(w::Variant::Soft).tone(w::Tone::Neutral)),
+                    .child(
+                        w::button("Load", Msg::Load)
+                            .variant(w::Variant::Soft)
+                            .tone(w::Tone::Neutral),
+                    ),
             )
             .child(field_label("Shader File"))
             .child(files)
@@ -558,14 +632,23 @@ impl Studio {
                 Msg::Target,
             ))
             .child(field_label("Runs"))
-            .child(w::tabs(["Always", "On click"], (self.trigger == Trigger::Click) as usize, Msg::Trigger))
+            .child(w::tabs(
+                ["Always", "On click"],
+                (self.trigger == Trigger::Click) as usize,
+                Msg::Trigger,
+            ))
             .child(div().h(px(4.0)))
             .child(vars)
             .child(div().h(px(4.0)))
             .child(live)
             .child(div().flex_row().gap(2.0).child(apply).child(play));
         if let Some(e) = self.problem() {
-            col = col.child(text(e).font_family("Consolas").text_size(11.0).text_color(Color::hex(0xf87171)));
+            col = col.child(
+                text(e)
+                    .font_family("Consolas")
+                    .text_size(11.0)
+                    .text_color(Color::hex(0xf87171)),
+            );
         }
         w::panel().w(px(LEFT)).overflow_y_scroll().child(col).into()
     }
@@ -577,8 +660,13 @@ impl Studio {
         }
         match fx::status(NAME) {
             Status::Failed(m) if !self.src.is_empty() => {
-                let at = error_line(&m).map(|l| format!("line {l}: ")).unwrap_or_default();
-                Some(format!("{at}{}", m.lines().take(8).collect::<Vec<_>>().join("\n")))
+                let at = error_line(&m)
+                    .map(|l| format!("line {l}: "))
+                    .unwrap_or_default();
+                Some(format!(
+                    "{at}{}",
+                    m.lines().take(8).collect::<Vec<_>>().join("\n")
+                ))
             }
             _ => None,
         }
@@ -597,13 +685,18 @@ impl Studio {
     }
 
     fn btn(&self, label: &str, tone: w::Tone) -> Element<Msg> {
-        self.wrap(Target::Button, w::button(label.to_string(), Msg::Noop).tone(tone))
+        self.wrap(
+            Target::Button,
+            w::button(label.to_string(), Msg::Noop).tone(tone),
+        )
     }
 
     fn input(&self, i: usize, hint: &str) -> Element<Msg> {
         self.wrap(
             Target::TextInput,
-            w::text_input(&self.inputs[i], move |f| Msg::Input(i, f)).placeholder(hint.to_string()).w(full()),
+            w::text_input(&self.inputs[i], move |f| Msg::Input(i, f))
+                .placeholder(hint.to_string())
+                .w(full()),
         )
         .grow(1.0)
         .basis(0.0)
@@ -611,10 +704,15 @@ impl Studio {
 
     /// What clicking does, in words.
     fn hint(&self) -> String {
-        let what = TARGETS.iter().find(|t| t.1 == self.target).map_or("", |t| t.0);
+        let what = TARGETS
+            .iter()
+            .find(|t| t.1 == self.target)
+            .map_or("", |t| t.0);
         match (self.target, self.trigger) {
             (Target::Window, Trigger::Always) => "runs over the whole window".into(),
-            (Target::Window, Trigger::Click) => format!("press Play: {} ms over the window", self.duration_ms),
+            (Target::Window, Trigger::Click) => {
+                format!("press Play: {} ms over the window", self.duration_ms)
+            }
             (_, Trigger::Always) => format!("runs on every {what}"),
             (_, Trigger::Click) => format!("click a {what}: plays {} ms", self.duration_ms),
         }
@@ -643,7 +741,12 @@ impl Studio {
             .child(self.input(2, "name"))
             .child(self.input(3, "email"))
             .child(self.input(4, "message"))
-            .child(div().flex_row().justify_end().child(self.btn("Button", Neutral)));
+            .child(
+                div()
+                    .flex_row()
+                    .justify_end()
+                    .child(self.btn("Button", Neutral)),
+            );
         let lorem = div()
             .flex_col()
             .min_w(0.0)
@@ -676,18 +779,49 @@ impl Studio {
                     .child(self.btn("Button", Success))
                     .child(self.btn("Button", Error)),
             )
-            .child(div().flex_row().child(self.input(0, "text input")).child(self.input(1, "text input")))
             .child(
                 div()
                     .flex_row()
-                    .child(self.wrap(Target::Card, sub(form.into(), true)).grow(1.0).basis(0.0))
-                    .child(self.wrap(Target::Card, sub(lorem.into(), false)).grow(1.0).basis(0.0)),
+                    .child(self.input(0, "text input"))
+                    .child(self.input(1, "text input")),
             )
             .child(
                 div()
                     .flex_row()
-                    .child(self.wrap(Target::Button, div().w(full()).child(w::slider(self.demo[0], |v, _| Msg::Demo(0, v)))).grow(1.0).basis(0.0))
-                    .child(self.wrap(Target::Button, div().w(full()).child(w::slider(self.demo[1], |v, _| Msg::Demo(1, v)))).grow(1.0).basis(0.0)),
+                    .child(
+                        self.wrap(Target::Card, sub(form.into(), true))
+                            .grow(1.0)
+                            .basis(0.0),
+                    )
+                    .child(
+                        self.wrap(Target::Card, sub(lorem.into(), false))
+                            .grow(1.0)
+                            .basis(0.0),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_row()
+                    .child(
+                        self.wrap(
+                            Target::Button,
+                            div()
+                                .w(full())
+                                .child(w::slider(self.demo[0], |v, _| Msg::Demo(0, v))),
+                        )
+                        .grow(1.0)
+                        .basis(0.0),
+                    )
+                    .child(
+                        self.wrap(
+                            Target::Button,
+                            div()
+                                .w(full())
+                                .child(w::slider(self.demo[1], |v, _| Msg::Demo(1, v))),
+                        )
+                        .grow(1.0)
+                        .basis(0.0),
+                    ),
             );
         let canvas = if self.target == Target::Canvas && self.running() {
             match self.trigger {
@@ -728,7 +862,12 @@ impl Studio {
                 || r.ty.to_lowercase().contains(&q)
         };
         let cols = [api::COLUMNS, api::WGSL, api::EXAMPLES][self.ref_tab.min(2)];
-        let mut body = div().flex_row().gap(4.0).grow(1.0).basis(0.0).overflow_y_scroll();
+        let mut body = div()
+            .flex_row()
+            .gap(4.0)
+            .grow(1.0)
+            .basis(0.0)
+            .overflow_y_scroll();
         for (n, sections) in cols.iter().enumerate() {
             if n > 0 {
                 body = body.child(div().w(px(1.0)).bg(Color::WHITE.with_alpha(0.12)));
@@ -759,8 +898,18 @@ impl Studio {
                                             div()
                                                 .flex_row()
                                                 .gap(2.0)
-                                                .child(text(r.name).font_family("Consolas").text_size(12.0).text_color(accent))
-                                                .child(text(r.ty).font_family("Consolas").text_size(11.0).text_color(t::muted())),
+                                                .child(
+                                                    text(r.name)
+                                                        .font_family("Consolas")
+                                                        .text_size(12.0)
+                                                        .text_color(accent),
+                                                )
+                                                .child(
+                                                    text(r.ty)
+                                                        .font_family("Consolas")
+                                                        .text_size(11.0)
+                                                        .text_color(t::muted()),
+                                                ),
                                         )
                                         .child(text(r.doc).text_size(11.0).text_color(t::muted())),
                                 )
@@ -776,9 +925,15 @@ impl Studio {
                 div()
                     .flex_row()
                     .items_center()
-                    .child(w::tabs(["API Documentation", "WGSL Reference", "Examples"], self.ref_tab, Msg::RefTab))
+                    .child(w::tabs(
+                        ["API Documentation", "WGSL Reference", "Examples"],
+                        self.ref_tab,
+                        Msg::RefTab,
+                    ))
                     .child(div().grow(1.0))
-                    .child(div().w(px(260.0)).child(w::search_field(&self.search, Msg::Search).placeholder("Search..."))),
+                    .child(div().w(px(260.0)).child(
+                        w::search_field(&self.search, Msg::Search).placeholder("Search..."),
+                    )),
             )
             .child(body)
             .into()

@@ -63,6 +63,17 @@ pub enum WebEvent {
         /// the page or target involved
         uri: String,
     },
+    /// A shortcut was pressed while the page had the keyboard: ctrl or alt with a key, or an F
+    /// key. `spec` is in `Hotkey::parse` form (`"ctrl+t"`, `"ctrl+shift+tab"`). The page keeps
+    /// its own behaviour; the app's `Keymap` runs as if the key had been pressed in the app's
+    /// window, so shortcuts work whichever of the two has the keyboard. An app does not have
+    /// to handle this event.
+    Key {
+        /// the key combination, e.g. `"ctrl+shift+tab"`
+        spec: String,
+        /// true for auto-repeat while the key is held
+        repeat: bool,
+    },
     /// The page asked for a new window (`window.open`, `target=_blank`); none was opened. Open
     /// the link yourself if you want it.
     NewWindow(String),
@@ -90,9 +101,10 @@ pub const SEP: char = '\u{1f}';
 /// - `ipc.invoke(command, args) -> Promise`: call into Rust, resolved by `resolve` / `reject`
 /// - `ipc.emit(name, payload)`: fire-and-forget event to Rust
 /// - `ipc.listen(name, callback) -> unlisten()`: receive events from `WebController::emit`
+/// - shortcuts (ctrl / alt combinations, F keys) are reported automatically, see `WebEvent::Key`
 /// - `ipc.postMessage(textOrObject)` / `ipc.onmessage = (text) => ..`: raw text channel
 ///
-/// Frames (fields joined by `SEP`): page to Rust `i,id,command,json` `e,name,json` `m,text`;
+/// Frames (fields joined by `SEP`): page to Rust `i,id,command,json` `e,name,json` `m,text` `k,hotkey,repeat(1|0)`;
 /// Rust to page `r,id,ok(1|0),json-or-error` `e,name,json` `m,text`.
 pub const BRIDGE_JS: &str = r#"(() => {
   const wv = window.chrome && window.chrome.webview;
@@ -131,6 +143,19 @@ pub const BRIDGE_JS: &str = r#"(() => {
       return () => set.delete(callback);
     },
   };
+  // Shortcuts (ctrl / alt combinations, F keys) are also reported to the app, so its keymap
+  // works while the page has the keyboard. The page still sees the key as usual.
+  const NAMES = { ' ': 'space', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+    Escape: 'esc', Enter: 'enter', Tab: 'tab', Backspace: 'backspace', Delete: 'delete', Home: 'home',
+    End: 'end', PageUp: 'pageup', PageDown: 'pagedown' };
+  addEventListener('keydown', (e) => {
+    if (e.isComposing || e.metaKey || e.getModifierState('AltGraph')) return;
+    const f = /^F([1-9]|1[0-2])$/.test(e.key);
+    if (!f && !(e.ctrlKey || e.altKey)) return;
+    const k = NAMES[e.key] || (f ? e.key.toLowerCase() : e.key.length === 1 ? e.key.toLowerCase() : '');
+    if (!k || k === 'control' || k === 'alt') return;
+    send('k', (e.ctrlKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.shiftKey ? 'shift+' : '') + k, e.repeat ? '1' : '0');
+  }, true);
   wv.addEventListener('message', (e) => {
     const d = e.data;
     if (typeof d !== 'string') return;
@@ -371,6 +396,14 @@ pub fn decode_incoming(text: &str) -> WebEvent {
                 };
             }
         }
+        Some("k") => {
+            if let (Some(spec), Some(repeat)) = (parts.next(), parts.next()) {
+                return WebEvent::Key {
+                    spec: spec.to_string(),
+                    repeat: repeat == "1",
+                };
+            }
+        }
         Some("m") => {
             if let Some((_, t)) = text.split_once(SEP) {
                 return WebEvent::Message(t.to_string());
@@ -580,6 +613,23 @@ mod tests {
                 zoom_factor: 1.5,
             })
         }
+    }
+
+    #[test]
+    fn a_shortcut_frame_decodes() {
+        let sep = SEP;
+        assert_eq!(
+            decode_incoming(&format!("k{sep}ctrl+shift+tab{sep}1")),
+            WebEvent::Key {
+                spec: "ctrl+shift+tab".into(),
+                repeat: true
+            }
+        );
+        // a malformed frame is plain text, never a shortcut
+        assert_eq!(
+            decode_incoming(&format!("k{sep}ctrl+t")),
+            WebEvent::Message(format!("k{sep}ctrl+t"))
+        );
     }
 
     #[test]

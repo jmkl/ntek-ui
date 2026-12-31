@@ -5,13 +5,14 @@ use std::panic::Location;
 use std::rc::Rc;
 
 use gui_core::{
-    Color, Icon, Image, ImageFit, KeyEvent, NativeContent, Point, PointerEvent, WindowRole,
+    AuxEvent, Color, DrawCmd, Icon, Image, ImageFit, KeyEvent, NativeContent, Point, PointerEvent,
+    Rect, WindowRole,
 };
 use gui_style::Animation;
 
 use crate::widget::WidgetCx;
+use gui_style::px;
 use gui_style::{StateStyle, StyleRefinement, Styled};
-use gui_style::{px};
 
 /// Event handlers. Key/char/wheel handlers return `None` to let the event bubble up.
 pub(crate) struct Handlers<M> {
@@ -19,6 +20,7 @@ pub(crate) struct Handlers<M> {
     pub key: Option<Rc<dyn Fn(&KeyEvent) -> Option<M>>>,
     pub chr: Option<Rc<dyn Fn(char) -> Option<M>>>,
     pub wheel: Option<Rc<dyn Fn(f32, f32) -> Option<M>>>,
+    pub wheel_raw: Option<Rc<dyn Fn(f32, f32) -> bool>>,
     pub pointer_down: Option<PointerFn<M>>,
     pub pointer_drag: Option<PointerFn<M>>,
     pub pointer_up: Option<PointerFn<M>>,
@@ -26,7 +28,23 @@ pub(crate) struct Handlers<M> {
     pub mouse_enter: Option<Rc<dyn Fn() -> Option<M>>>,
     pub mouse_leave: Option<Rc<dyn Fn() -> Option<M>>>,
     pub mouse_move: Option<PointerFn<M>>,
+    pub aux: Option<Rc<dyn Fn(&AuxEvent) -> Option<M>>>,
 }
+
+/// A self-contained add-on that wires itself onto an element: it sets the element's painter
+/// and handlers ([`Element::paint_with`], `on_pointer_*`, `on_wheel`, `on_key_down`, ...) and
+/// keeps its own state, so the app model holds only a handle to it. It talks to the host
+/// through callbacks the host gave it, each returning the `M` to deliver (or `None`).
+///
+/// Use it with [`Element::plug`]: `div().size(full()).plug(editor.view())`.
+pub trait Plugin<M> {
+    /// Wire onto `el` and return it. `el` is the host's element, with its own style.
+    fn attach(self, el: Element<M>) -> Element<M>;
+}
+
+/// Custom painting: gets the element's box (window space, logical px) and appends draw commands.
+/// Returns `true` to be called again next frame (an animation in progress).
+pub(crate) type Painter = Rc<dyn Fn(Rect, &mut Vec<DrawCmd>) -> bool>;
 
 pub(crate) type PointerFn<M> = Rc<dyn Fn(&PointerEvent) -> Option<M>>;
 
@@ -37,6 +55,8 @@ impl<M> Default for Handlers<M> {
             key: None,
             chr: None,
             wheel: None,
+            wheel_raw: None,
+            aux: None,
             pointer_down: None,
             pointer_drag: None,
             pointer_up: None,
@@ -161,6 +181,8 @@ pub struct Element<M> {
     pub(crate) focus_flag: bool,
     pub(crate) autofocus: bool,
     pub(crate) click_through: bool,
+    pub(crate) own_keys: bool,
+    pub(crate) painter: Option<Painter>,
     pub(crate) focus_name: Option<String>,
     pub(crate) remote: Vec<Remote>,
     pub(crate) hotkeys: Vec<gui_core::Hotkey>,
@@ -330,7 +352,9 @@ pub fn text<M>(s: impl Into<String>) -> Element<M> {
 #[track_caller]
 pub fn image<M>(img: Image) -> Element<M> {
     let (w, h) = (img.width as f32, img.height as f32);
-    let mut e = Element::new(Kind::Div, Location::caller()).w(px(w)).h(px(h));
+    let mut e = Element::new(Kind::Div, Location::caller())
+        .w(px(w))
+        .h(px(h));
     e.image = Some(ImageSpec {
         image: img,
         fit: ImageFit::Fill,
@@ -345,7 +369,9 @@ pub fn image<M>(img: Image) -> Element<M> {
 #[track_caller]
 pub fn icon<M>(icon: Icon) -> Element<M> {
     let (w, h) = icon.size();
-    let mut e = Element::new(Kind::Div, Location::caller()).w(px(w)).h(px(h));
+    let mut e = Element::new(Kind::Div, Location::caller())
+        .w(px(w))
+        .h(px(h));
     e.icon = Some(IconSpec {
         icon,
         tint: None,
@@ -560,6 +586,8 @@ impl<M> Element<M> {
             focus_flag: false,
             autofocus: false,
             click_through: false,
+            own_keys: false,
+            painter: None,
             focus_name: None,
             remote: Vec::new(),
             hotkeys: Vec::new(),
@@ -630,19 +658,23 @@ impl<M> Element<M> {
             key,
             chr,
             wheel,
+            wheel_raw,
             pointer_down,
             pointer_drag,
             pointer_up,
             pointer_cancel,
             mouse_enter,
             mouse_leave,
-            mouse_move
+            mouse_move,
+            aux
         );
         inner.id = o.id;
         inner.site = o.site;
         inner.focus_flag |= o.focus_flag;
         inner.autofocus |= o.autofocus;
         inner.click_through |= o.click_through;
+        inner.own_keys |= o.own_keys;
+        inner.painter = o.painter.or(inner.painter);
         inner.focus_name = o.focus_name.or(inner.focus_name);
         inner.remote.extend(o.remote);
         inner.hotkeys.extend(o.hotkeys);
@@ -741,6 +773,27 @@ impl<M> Element<M> {
     /// and is not affected.
     pub fn click_through(mut self, on: bool) -> Self {
         self.click_through = on;
+        self
+    }
+
+    /// Attach a [`Plugin`]: a self-contained view (the node editor, a plot, a map) that paints
+    /// the element and handles its input with state of its own, and reports to the app through
+    /// callbacks.
+    pub fn plug(self, plugin: impl Plugin<M>) -> Self {
+        plugin.attach(self)
+    }
+
+    /// Paint the element's content yourself. `f` gets the box in window space (logical px) and
+    /// appends [`DrawCmd`]s; what it draws is clipped to the box and goes above the element's own
+    /// background and below its children. Return `true` to be called again next frame (an
+    /// animation in progress), `false` once at rest.
+    ///
+    /// This is the hook for self-contained views such as the node canvas: the painter and the
+    /// pointer/key handlers share state outside the app model, and a handler that changed it
+    /// calls `gui_core::request_repaint()` so the retained tree is painted again without
+    /// `update` or `view` running.
+    pub fn paint_with(mut self, f: impl Fn(Rect, &mut Vec<DrawCmd>) -> bool + 'static) -> Self {
+        self.painter = Some(Rc::new(f));
         self
     }
 
@@ -1029,6 +1082,31 @@ impl<M> Element<M> {
     /// Wheel over this element (or bubbling from a descendant): `f(dx, dy)` in notches.
     pub fn on_wheel(mut self, f: impl Fn(f32, f32) -> Option<M> + 'static) -> Self {
         self.handlers.wheel = Some(Rc::new(f));
+        self
+    }
+
+    /// Middle and right mouse button on this element: `f` gets a [`AuxEvent`] for the press, every
+    /// move while it is held (the element has captured the pointer) and the release. The left
+    /// button keeps using the `on_pointer_*` handlers. Pressing also focuses the element.
+    pub fn on_aux_pointer(mut self, f: impl Fn(&AuxEvent) -> Option<M> + 'static) -> Self {
+        self.handlers.aux = Some(Rc::new(f));
+        self
+    }
+
+    /// Give this element its own keyboard realm: while it (or a descendant) has focus, every
+    /// key and character goes to its `on_key_down` / `on_char` handlers and to nothing else.
+    /// The app's hotkeys and keymap, Tab focus movement and the default arrow/Enter actions do
+    /// not run. For self-contained views (a node editor, a canvas) with hotkeys of their own.
+    pub fn own_keys(mut self) -> Self {
+        self.own_keys = true;
+        self
+    }
+
+    /// Wheel that is consumed without producing a message: `f(dx, dy)` returns `true` when it
+    /// used the wheel (it stops bubbling and scrolling ancestors). For self-contained views
+    /// that keep their own state and call `gui_core::request_repaint()` themselves.
+    pub fn on_wheel_capture(mut self, f: impl Fn(f32, f32) -> bool + 'static) -> Self {
+        self.handlers.wheel_raw = Some(Rc::new(f));
         self
     }
 }

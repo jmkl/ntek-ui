@@ -14,4 +14,7 @@ gui-core.workspace = true
 gui-style.workspace = true
 gui-ui.workspace = true
 gui-widgets.workspace = true
+gui-nodes.workspace = true
+gui-dock.workspace = true
+gui-viewport.workspace = true
 gui-platform.workspace = true

@@ -28,8 +28,12 @@ Commit `Cargo.lock` after the first build.
 | gui-ui         | `App` trait, `Element`, taffy layout, paint, hit-testing, hover/click. |
 | gui-render     | wgpu renderer: instanced rounded-rect SDF quads, scissor clips. |
 | gui-platform   | windows-window glue, WM_* -> `Event`, a few hand-declared Win32 fns (`sys.rs`). |
+| gui-widgets    | ready-made widgets, theme, `sortable`. |
+| gui-nodes      | node editor plugin, `flow` evaluator, `host::Scheduler`. |
+| gui-dock       | Blender-style split workspace (areas, tabs, corner split/join). |
+| gui-viewport   | Photoshop-style image canvas with a transform gizmo. |
 | gui            | facade: `use gui::prelude::*;` |
-| examples/counter | demo app |
+| examples/*     | `counter`, `gallery`, `dock`, `nodes`, `viewport`, `webipc`, `gpt`, `shaderlab` |
 
 API-drift hot spots if something fails to compile: `gui-render/src/lib.rs` (wgpu 30),
 `gui-ui/src/ui.rs` (`to_taffy`, measure closure), `gui-platform/src/lib.rs` (windows-window builder).
@@ -43,4 +47,4 @@ API-drift hot spots if something fails to compile: `gui-render/src/lib.rs` (wgpu
 * API reference: `cargo doc --workspace --no-deps --open`.
 * Coming from the old positional widget API: `MIGRATION.md`.
 
-Roadmap and open items: `TODO.md`.
+Roadmap and open items: `TODO.md`. LLM and contributor guide: `AGENTS.md`.

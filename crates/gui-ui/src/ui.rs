@@ -5,8 +5,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gui_core::{
-    Color, Corners, CursorIcon, DrawCmd, Event, ImageFit, Key, KeyEvent, Modifiers, MouseButton,
-    NativeContent, NativeView, Point, PointerEvent, Rect, TextMeasure, WindowRole,
+    AuxEvent, AuxPhase, Color, Corners, CursorIcon, DrawCmd, Event, ImageFit, Key, KeyEvent,
+    Modifiers, MouseButton, NativeContent, NativeView, Point, PointerEvent, Rect, TextMeasure,
+    WindowRole,
 };
 use gui_style::{
     Align, Animation, Direction, ExitSpace, Gradient, Justify, Length, Overflow, Overscroll,
@@ -17,7 +18,7 @@ use taffy::{
 };
 
 use crate::element::{
-    Element, Handlers, IconSpec, ImageSpec, Kind, Overlay, Placement, PointerFn, VirtSpec,
+    Element, Handlers, IconSpec, ImageSpec, Kind, Overlay, Painter, Placement, PointerFn, VirtSpec,
 };
 use crate::keys::nav_target;
 use crate::{Action, App, Nav, ViewCx};
@@ -80,6 +81,8 @@ struct Node<M> {
     focus_flag: bool,
     autofocus: bool,
     click_through: bool,
+    own_keys: bool,
+    painter: Option<Painter>,
     focus_name: Option<String>,
     remote: Vec<crate::element::Remote>,
     hotkeys: Vec<gui_core::Hotkey>,
@@ -456,7 +459,14 @@ fn layout_tree<M>(
                         };
                         let key = (id, max.map_or(u32::MAX, f32::to_bits));
                         let m = *memo.entry(key).or_insert_with(|| {
-                            let l = layout_text(text, &t.text, t.size, max, t.clamp, known.width.or(max));
+                            let l = layout_text(
+                                text,
+                                &t.text,
+                                t.size,
+                                max,
+                                t.clamp,
+                                known.width.or(max),
+                            );
                             Size {
                                 width: l.width,
                                 height: l.height(),
@@ -495,7 +505,9 @@ fn layout_text(
     let more = l.lines.len() > n;
     l.lines.truncate(n);
     l.starts.truncate(n);
-    let Some(last) = l.lines.last_mut() else { return l };
+    let Some(last) = l.lines.last_mut() else {
+        return l;
+    };
     let fits = room.is_none_or(|r| text.measure(last, size).0 <= r);
     if !more && fits {
         return l;
@@ -505,10 +517,7 @@ fn layout_text(
     if let Some(r) = room {
         let target = r - text.measure(ell, size).0;
         // longest prefix (by chars) whose width fits next to the ellipsis
-        let ends: Vec<usize> = kept
-            .char_indices()
-            .map(|(i, c)| i + c.len_utf8())
-            .collect();
+        let ends: Vec<usize> = kept.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
         let (mut lo, mut hi) = (0usize, ends.len());
         while lo < hi {
             let mid = (lo + hi).div_ceil(2);
@@ -523,7 +532,11 @@ fn layout_text(
     }
     kept.push_str(ell);
     *last = kept;
-    l.width = l.lines.iter().map(|x| text.measure(x, size).0).fold(0.0, f32::max);
+    l.width = l
+        .lines
+        .iter()
+        .map(|x| text.measure(x, size).0)
+        .fold(0.0, f32::max);
     l
 }
 
@@ -602,6 +615,8 @@ fn build<M>(
         focus_flag,
         autofocus,
         click_through,
+        own_keys,
+        painter,
         focus_name,
         remote,
         hotkeys,
@@ -703,6 +718,8 @@ fn build<M>(
         focus_flag,
         autofocus,
         click_through,
+        own_keys,
+        painter,
         focus_name,
         remote,
         hotkeys,
@@ -813,10 +830,7 @@ fn assign_rects<M>(
     );
     // a virtual list is as tall as all of its rows, built or not
     if let Some(v) = &node.virt {
-        node.content = (
-            node.rect.w,
-            virt_geo(v, node.rect.w, &node.style).total_h,
-        );
+        node.content = (node.rect.w, virt_geo(v, node.rect.w, &node.style).total_h);
     }
 }
 
@@ -903,7 +917,11 @@ fn row_offsets<M>(spec: &VirtSpec<M>) -> Option<Vec<f32>> {
     for i in 0..spec.count {
         o.push(y);
         let h = f(i);
-        y += (if h.is_finite() { h.max(1.0) } else { spec.item_h }) + gy;
+        y += (if h.is_finite() {
+            h.max(1.0)
+        } else {
+            spec.item_h
+        }) + gy;
     }
     o.push(y);
     Some(o)
@@ -933,13 +951,24 @@ fn virt_geo<'a, M>(v: &'a VirtNode<M>, width: f32, style: &StyleRefinement) -> V
         Some(o) => {
             let end = *o.last().unwrap_or(&0.0);
             (
-                if rows == 0 { spec.item_h + gy } else { end / rows as f32 },
+                if rows == 0 {
+                    spec.item_h + gy
+                } else {
+                    end / rows as f32
+                },
                 (end - gy).max(0.0),
             )
         }
         None => {
             let stride = spec.item_h + gy;
-            (stride, if rows == 0 { 0.0 } else { rows as f32 * stride - gy })
+            (
+                stride,
+                if rows == 0 {
+                    0.0
+                } else {
+                    rows as f32 * stride - gy
+                },
+            )
         }
     };
     VirtGeo {
@@ -1042,15 +1071,7 @@ fn realize_virtual<M>(
         el.style.height = Some(Length::Px(geo.row_h(row)));
         el.style.inset[3] = Some(geo.pad_l + col as f32 * geo.stride_x);
         el.style.inset[0] = Some(geo.row_top(row));
-        built.push(build(
-            tree,
-            el,
-            key,
-            &cx,
-            &mut Seen::new(),
-            text,
-            pending,
-        ));
+        built.push(build(tree, el, key, &cx, &mut Seen::new(), text, pending));
     }
     for p in pending.iter_mut().skip(pending_from) {
         p.owner = Some(key);
@@ -1060,7 +1081,12 @@ fn realize_virtual<M>(
     node.children = built;
     let (cols, cell_w) = (geo.cols, geo.cell_w);
     if let Some(v) = &mut node.virt {
-        v.realized = Some(Realized { first: lo, last: hi, cols, cell_w });
+        v.realized = Some(Realized {
+            first: lo,
+            last: hi,
+            cols,
+            cell_w,
+        });
     }
     true
 }
@@ -1465,7 +1491,8 @@ fn debug_walk<M>(
             return true;
         }
     }
-    let inside = pointer.x >= r.x && pointer.x < r.x + r.w && pointer.y >= r.y && pointer.y < r.y + r.h;
+    let inside =
+        pointer.x >= r.x && pointer.x < r.x + r.w && pointer.y >= r.y && pointer.y < r.y + r.h;
     if !inside || r.w <= 0.0 || r.h <= 0.0 {
         return false;
     }
@@ -1485,7 +1512,11 @@ fn debug_walk<M>(
     let label = format!("{} x {}", r.w.round() as i32, r.h.round() as i32);
     let size = 11.0;
     let (lw, lh) = (label.chars().count() as f32 * size * 0.62 + 8.0, size + 6.0);
-    let ly = if r.y >= lh + 2.0 { r.y - lh - 2.0 } else { r.y + 2.0 };
+    let ly = if r.y >= lh + 2.0 {
+        r.y - lh - 2.0
+    } else {
+        r.y + 2.0
+    };
     out.push(DrawCmd::Rect {
         rect: Rect {
             x: r.x,
@@ -1939,7 +1970,11 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
 
     // a box that moved / resized inside its parent glides from where it was shown
     let mut size_override = None;
-    if let Some(ms) = node.style.layout_transition_ms.filter(|m| *m > 0.0 && !gui_core::reduce_motion()) {
+    if let Some(ms) = node
+        .style
+        .layout_transition_ms
+        .filter(|m| *m > 0.0 && !gui_core::reduce_motion())
+    {
         cx.seen.insert(node.key);
         let now = cx.now;
         let target = Rect {
@@ -2068,6 +2103,12 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         }
     }
 
+    if let Some(paint) = &node.painter {
+        cx.out.push(DrawCmd::PushClip(rect));
+        cx.animating |= paint(rect, cx.out);
+        cx.out.push(DrawCmd::PopClip);
+    }
+
     if let Some(img) = &node.image {
         let dest = img
             .fit
@@ -2098,8 +2139,8 @@ fn paint_node<M>(node: &Node<M>, cx: &mut PaintCx) {
         };
         // a text box that is still gliding to a taller size (`layout_transition`, e.g. a
         // `line_clamp` lifted) shows only the part inside the box it has reached so far
-        let glide_clip = size_override.is_some()
-            && (rect.h + 0.5 < node.rect.h || rect.w + 0.5 < node.rect.w);
+        let glide_clip =
+            size_override.is_some() && (rect.h + 0.5 < node.rect.h || rect.w + 0.5 < node.rect.w);
         if glide_clip {
             cx.out.push(DrawCmd::PushClip(rect));
         }
@@ -2551,7 +2592,27 @@ fn scale_cmds(cmds: &mut [DrawCmd], c: Point, k: f32) {
                 pos.y = c.y + (pos.y - c.y) * k;
                 *size *= k;
             }
+            DrawCmd::Line {
+                from, to, width, ..
+            } => {
+                from.x = c.x + (from.x - c.x) * k;
+                from.y = c.y + (from.y - c.y) * k;
+                to.x = c.x + (to.x - c.x) * k;
+                to.y = c.y + (to.y - c.y) * k;
+                *width *= k;
+            }
             DrawCmd::Effect { rect, .. } => sr(rect),
+            DrawCmd::GradientQuad { rect, .. } => sr(rect),
+            DrawCmd::Checker { rect, cell, .. } => {
+                sr(rect);
+                *cell *= k;
+            }
+            DrawCmd::Triangle { points, .. } => {
+                for p in points.iter_mut() {
+                    p.x = c.x + (p.x - c.x) * k;
+                    p.y = c.y + (p.y - c.y) * k;
+                }
+            }
             DrawCmd::PushClip(r) => sr(r),
             DrawCmd::PopClip => {}
         }
@@ -2601,7 +2662,34 @@ fn shade(cmds: &mut [DrawCmd], k: f32, dx: f32, dy: f32) {
                 pos.y += dy;
                 *color = color.mul_alpha(k);
             }
+            DrawCmd::Line {
+                from, to, color, ..
+            } => {
+                from.x += dx;
+                from.y += dy;
+                to.x += dx;
+                to.y += dy;
+                *color = color.mul_alpha(k);
+            }
             DrawCmd::Effect { rect, .. } => mv(rect),
+            DrawCmd::GradientQuad { rect, colors, .. } => {
+                mv(rect);
+                for col in colors.iter_mut() {
+                    *col = col.mul_alpha(k);
+                }
+            }
+            DrawCmd::Checker { rect, a, b, .. } => {
+                mv(rect);
+                *a = a.mul_alpha(k);
+                *b = b.mul_alpha(k);
+            }
+            DrawCmd::Triangle { points, color, .. } => {
+                for p in points.iter_mut() {
+                    p.x += dx;
+                    p.y += dy;
+                }
+                *color = color.mul_alpha(k);
+            }
             DrawCmd::PushClip(r) => mv(r),
             DrawCmd::PopClip => {}
         }
@@ -2634,24 +2722,38 @@ fn paint_scroll_edges<M>(
     if my > 0.0 {
         let (top, bottom) = (k(s.1), k(my - s.1));
         if top > 0.0 {
-            let r = Rect { h: size.min(rect.h), ..rect };
+            let r = Rect {
+                h: size.min(rect.h),
+                ..rect
+            };
             fade(r, color.mul_alpha(top), clear, [0.0, 1.0]);
         }
         if bottom > 0.0 {
             let h = size.min(rect.h);
-            let r = Rect { y: rect.y + rect.h - h, h, ..rect };
+            let r = Rect {
+                y: rect.y + rect.h - h,
+                h,
+                ..rect
+            };
             fade(r, clear, color.mul_alpha(bottom), [0.0, 1.0]);
         }
     }
     if mx > 0.0 {
         let (left, right) = (k(s.0), k(mx - s.0));
         if left > 0.0 {
-            let r = Rect { w: size.min(rect.w), ..rect };
+            let r = Rect {
+                w: size.min(rect.w),
+                ..rect
+            };
             fade(r, color.mul_alpha(left), clear, [1.0, 0.0]);
         }
         if right > 0.0 {
             let w = size.min(rect.w);
-            let r = Rect { x: rect.x + rect.w - w, w, ..rect };
+            let r = Rect {
+                x: rect.x + rect.w - w,
+                w,
+                ..rect
+            };
             fade(r, clear, color.mul_alpha(right), [1.0, 0.0]);
         }
     }
@@ -2746,6 +2848,7 @@ pub struct Ui<A: App> {
     tip_shown: Option<(NodeKey, Rc<str>, Point)>,
     /// element that receives drag/up events until the button is released
     capture: Option<Capture>,
+    aux: Option<AuxCapture>,
     /// modifiers as of the latest key event, so a drag sees Shift pressed or released mid-way
     live_mods: Option<Modifiers>,
     /// a scrollbar thumb being dragged
@@ -2784,6 +2887,14 @@ struct Capture {
     /// modifiers at press time, reused for drag events
     mods: Modifiers,
     clicks: u32,
+}
+
+/// A held middle or right button and the element that captured it.
+#[derive(Clone, Copy)]
+struct AuxCapture {
+    key: NodeKey,
+    button: MouseButton,
+    mods: Modifiers,
 }
 
 #[derive(Clone, Copy)]
@@ -2828,6 +2939,7 @@ impl<A: App> Ui<A> {
             tip_pending: None,
             tip_shown: None,
             capture: None,
+            aux: None,
             live_mods: None,
             bar_drag: None,
             bar_hot: None,
@@ -2875,7 +2987,26 @@ impl<A: App> Ui<A> {
 
     /// A web view called `name` reported `event`; returns true if the app wants a redraw.
     pub fn web_event(&mut self, name: &str, event: gui_core::WebEvent) -> bool {
+        // a shortcut pressed while the page has the keyboard runs through the same shortcut
+        // handling as a key pressed in our own window (the app still sees the event)
+        let mut redraw = false;
+        if let gui_core::WebEvent::Key { spec, repeat } = &event {
+            if let Some(h) = gui_core::Hotkey::parse(spec) {
+                let ke = KeyEvent {
+                    key: h.key,
+                    mods: h.mods,
+                    repeat: *repeat,
+                };
+                redraw = self.run_hotkeys(&ke);
+            }
+        }
         let msg = self.app.web_event(name, event);
+        self.dispatch(msg) || redraw
+    }
+
+    /// Files were dropped onto the window at `pos` (logical px); true if a redraw is needed.
+    pub fn drop_files(&mut self, paths: &[std::path::PathBuf], pos: Point) -> bool {
+        let msg = self.app.drop_files(paths, pos);
         self.dispatch(msg)
     }
 
@@ -3002,7 +3133,7 @@ impl<A: App> Ui<A> {
             h: self.layout_size.1,
         };
         collect_native(&r.node, (0.0, 0.0), window, &self.scroll, &mut out);
-        if self.modal_key.is_some() {
+        if self.modal_key.is_some() || !r.overlays.is_empty() {
             for v in &mut out {
                 v.rect = Rect {
                     x: v.rect.x,
@@ -3152,7 +3283,9 @@ impl<A: App> Ui<A> {
     /// Like `event` with an explicit clock (multi-click timing); used by tests.
     pub fn event_at(&mut self, e: Event, now: Instant) -> bool {
         let redraw = self.event_inner(e, now);
-        self.cursor_follows_focus() || redraw
+        // a self-contained view changed its own state (`paint_with`)
+        let repaint = gui_core::take_repaint();
+        self.cursor_follows_focus() || redraw || repaint
     }
 
     /// A cell of a virtual list with `on_cell_active` got the focus (Tab, a click, `set_focus`):
@@ -3173,7 +3306,9 @@ impl<A: App> Ui<A> {
                 (cur != Some(i)).then(|| (w[0].key, i, f(i)))
             })
         };
-        let Some((key, i, msg)) = found else { return false };
+        let Some((key, i, msg)) = found else {
+            return false;
+        };
         self.virt_cursor.insert(key, i);
         self.dispatch(Some(msg));
         true
@@ -3197,6 +3332,8 @@ impl<A: App> Ui<A> {
                 let hot_changed = self.refresh_bar_hot();
                 let msg = self.captured_msg(p, None, |h| h.pointer_drag.as_ref());
                 let dragged = self.dispatch(msg);
+                let aux = self.aux_msg(AuxPhase::Drag, p);
+                let dragged = self.dispatch(aux) | dragged;
                 let hover = self.refresh_hover();
                 self.refresh_tooltip(now);
                 let moved = self.hover_move(p);
@@ -3222,7 +3359,12 @@ impl<A: App> Ui<A> {
                 button: MouseButton::Left,
                 mods,
             } => self.mouse_up(pos, mods),
-            Event::MouseDown { .. } | Event::MouseUp { .. } => false,
+            Event::MouseDown {
+                pos, button, mods, ..
+            } => self.aux_down(pos, button, mods),
+            Event::MouseUp {
+                pos, button, mods, ..
+            } => self.aux_up(pos, button, mods),
             Event::Wheel { pos, dx, dy } => self.wheel(pos, dx, dy),
             Event::KeyDown(k) => {
                 let drag = self.mods_changed_mid_drag(k.mods);
@@ -3239,6 +3381,7 @@ impl<A: App> Ui<A> {
             }
             Event::WindowFocus(focused) => {
                 if !focused {
+                    self.aux = None;
                     self.bar_drag = None;
                     self.cancel_capture();
                     self.pressed = None;
@@ -3405,6 +3548,93 @@ impl<A: App> Ui<A> {
         changed
     }
 
+    /// A middle or right press: goes to the deepest element with `on_aux_pointer`, which
+    /// captures that button until it is released and takes the keyboard focus.
+    fn aux_down(&mut self, pos: Point, button: MouseButton, mods: Modifiers) -> bool {
+        if button == MouseButton::Left || self.capture.is_some() || self.aux.is_some() {
+            return false;
+        }
+        self.pointer = Some(pos);
+        self.hide_tooltip();
+        let hit = self.hit(pos);
+        if hit.blocked {
+            return false;
+        }
+        let Some(i) = hit
+            .path
+            .iter()
+            .rposition(|n| !n.disabled && n.handlers.aux.is_some())
+        else {
+            return false;
+        };
+        let target = hit.path[i];
+        let key = target.key;
+        let msg = target.handlers.aux.as_ref().and_then(|h| {
+            pointer_event(&hit.path[..=i], &self.scroll, hit.origin, pos, mods, 1).and_then(
+                |pointer| {
+                    h(&AuxEvent {
+                        button,
+                        phase: AuxPhase::Down,
+                        pointer,
+                    })
+                },
+            )
+        });
+        let focus = hit.path[..=i]
+            .iter()
+            .rev()
+            .find(|n| n.focusable())
+            .map(|n| n.key);
+        self.aux = Some(AuxCapture { key, button, mods });
+        self.focused = focus.or(self.focused);
+        self.dispatch(msg);
+        true
+    }
+
+    /// Message of the capturing element's aux handler for `phase` at `pos`.
+    fn aux_msg(&self, phase: AuxPhase, pos: Point) -> Option<A::Msg> {
+        let cap = self.aux.as_ref()?;
+        let (origin, path) = self.find(cap.key)?;
+        let n = path.last()?;
+        if n.disabled {
+            return None;
+        }
+        let h = n.handlers.aux.as_ref()?;
+        let pointer = pointer_event(
+            &path,
+            &self.scroll,
+            origin,
+            pos,
+            self.live_mods.unwrap_or(cap.mods),
+            1,
+        )?;
+        h(&AuxEvent {
+            button: cap.button,
+            phase,
+            pointer,
+        })
+    }
+
+    fn aux_up(&mut self, pos: Point, button: MouseButton, mods: Modifiers) -> bool {
+        match self.aux {
+            Some(c) if c.button == button => {
+                self.pointer = Some(pos);
+                self.live_mods = Some(mods);
+                let msg = self.aux_msg(AuxPhase::Up, pos);
+                self.aux = None;
+                self.dispatch(msg);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The focused element (or an ancestor) that owns the keyboard, with its path.
+    fn key_owner(&self) -> Option<Vec<&Node<A::Msg>>> {
+        let (_, path) = self.focused.and_then(|k| self.find(k))?;
+        path.iter().any(|n| n.own_keys).then_some(path)
+    }
+
     fn mouse_down(&mut self, pos: Point, mods: Modifiers, now: Instant) -> bool {
         self.pointer = Some(pos);
         self.capture = None; // a stale capture means we missed a release
@@ -3561,6 +3791,9 @@ impl<A: App> Ui<A> {
                 if let Some(m) = n.handlers.wheel.as_ref().and_then(|h| h(dx, dy)) {
                     return Some(Act::Msg(m));
                 }
+                if n.handlers.wheel_raw.as_ref().is_some_and(|h| h(dx, dy)) {
+                    return Some(Act::Consumed);
+                }
                 if !n.scrollable() {
                     return None;
                 }
@@ -3601,6 +3834,15 @@ impl<A: App> Ui<A> {
             return self.cancel_capture();
         }
         self.swallow_char = false;
+        // an element with its own keyboard realm gets every key, and nothing else does
+        if let Some(path) = self.key_owner() {
+            let msg = path.iter().rev().find(|n| n.own_keys).and_then(|n| {
+                gui_core::set_handler_size((n.rect.w, n.rect.h));
+                n.handlers.key.as_ref().and_then(|h| h(&ke))
+            });
+            self.dispatch(msg);
+            return true;
+        }
         // a text field in focus owns the keys it uses (cursor keys, editing, Enter): they reach
         // it before any shortcut, even a `.typing()` one. Dialog > field > the rest.
         if self.typing() {
@@ -3732,7 +3974,11 @@ impl<A: App> Ui<A> {
         let hit = (|| {
             // 1. the top-most layer, when it is an overlay
             if layered {
-                if let Some(k) = roots.first().and_then(|r| find_where(r, &wants)).map(|n| n.key) {
+                if let Some(k) = roots
+                    .first()
+                    .and_then(|r| find_where(r, &wants))
+                    .map(|n| n.key)
+                {
                     return Some(k);
                 }
             }
@@ -3814,6 +4060,9 @@ impl<A: App> Ui<A> {
                 .as_ref()
                 .is_some_and(|r| r.focus_order.contains(&k))
         });
+        // the keyboard may be with a web view (a separate native window): take it back, or the
+        // field would be focused but typing would still go to the page
+        gui_core::window().focus();
         match key {
             Some(k) if focusable => self.focused = Some(k),
             _ => {
@@ -4087,10 +4336,17 @@ impl<A: App> Ui<A> {
         }
         let msg = {
             let path = self.key_path();
-            bubble(&path, |n| {
-                gui_core::set_handler_size((n.rect.w, n.rect.h));
-                n.handlers.chr.as_ref().and_then(|h| h(c))
-            })
+            if path.iter().any(|n| n.own_keys) {
+                path.iter().rev().find(|n| n.own_keys).and_then(|n| {
+                    gui_core::set_handler_size((n.rect.w, n.rect.h));
+                    n.handlers.chr.as_ref().and_then(|h| h(c))
+                })
+            } else {
+                bubble(&path, |n| {
+                    gui_core::set_handler_size((n.rect.w, n.rect.h));
+                    n.handlers.chr.as_ref().and_then(|h| h(c))
+                })
+            }
         };
         self.dispatch(msg)
     }
@@ -4319,6 +4575,7 @@ impl<A: App> Ui<A> {
             }
             self.autofocus_seen = hints.iter().filter(|h| h.1).map(|h| h.0).collect();
             if let Some(name) = FOCUS_REQUEST.with(|q| q.borrow_mut().take()) {
+                gui_core::window().focus();
                 if let Some(h) = hints
                     .iter()
                     .filter(wants)
@@ -4383,7 +4640,11 @@ impl<A: App> Ui<A> {
         }
 
         if let Some(f) = self.focused {
-            if !self.root.as_ref().is_some_and(|r| r.focus_order.contains(&f) || has_key(r, f)) {
+            if !self
+                .root
+                .as_ref()
+                .is_some_and(|r| r.focus_order.contains(&f) || has_key(r, f))
+            {
                 self.focused = None;
             }
         }
@@ -4398,8 +4659,16 @@ impl<A: App> Ui<A> {
         // Reduce Motion: jump straight to the target instead of easing
         let snap = gui_core::reduce_motion();
         for s in self.scroll.values_mut() {
-            let (x, mx) = if snap { (s.target.0, false) } else { step_toward(s.pos.0, s.target.0, dt) };
-            let (y, my) = if snap { (s.target.1, false) } else { step_toward(s.pos.1, s.target.1, dt) };
+            let (x, mx) = if snap {
+                (s.target.0, false)
+            } else {
+                step_toward(s.pos.0, s.target.0, dt)
+            };
+            let (y, my) = if snap {
+                (s.target.1, false)
+            } else {
+                step_toward(s.pos.1, s.target.1, dt)
+            };
             s.pos = (x, y);
             scrolling |= mx || my;
         }
@@ -4776,8 +5045,14 @@ mod tests {
         let t = to_taffy(&s.style);
         assert_eq!(t.aspect_ratio, Some(16.0 / 9.0));
         assert_eq!(t.flex_shrink, 0.0);
-        assert_eq!(to_taffy(&div::<()>().aspect_ratio(f32::NAN).style).aspect_ratio, None);
-        assert_eq!(to_taffy(&div::<()>().aspect_ratio(-1.0).style).aspect_ratio, None);
+        assert_eq!(
+            to_taffy(&div::<()>().aspect_ratio(f32::NAN).style).aspect_ratio,
+            None
+        );
+        assert_eq!(
+            to_taffy(&div::<()>().aspect_ratio(-1.0).style).aspect_ratio,
+            None
+        );
     }
 
     use crate::{div, text};

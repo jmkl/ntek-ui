@@ -240,6 +240,7 @@ impl WebManager {
                 }
                 None => EnvironmentOptions::new(),
             };
+            crate::sys::configure_lean_webview2_env();
             let started = WebViewHost::builder()
                 .environment_options(env)
                 .create_for_hwnd(hwnd, move |result| {
@@ -473,7 +474,7 @@ mod ffi {
                 host,
                 "download",
                 wv.on_download_starting(move |args| {
-                    _ = args.set_cancel(true);
+                    // _ = args.set_cancel(true);
                     let uri = args
                         .download_operation()
                         .map(|d| d.uri())

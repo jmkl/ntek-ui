@@ -12,15 +12,16 @@ mod web;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gui_core::{Backdrop, Event, KeyEvent, MouseButton, Point, WindowRole, resize_edge};
 use gui_render::win32_handles;
+pub use gui_render::{register_texture, shared_device, unregister_texture};
 use gui_runtime::{Host, Runtime};
 use gui_ui::App;
-
+pub use sys::set_webview_background_priority;
 /// The system clipboard as seen by widgets.
 struct WinClipboard(*mut c_void);
 
@@ -67,6 +68,7 @@ enum Cmd {
     Shadow(bool),
     Visible(bool),
     Front,
+    Focus,
     Tray(Option<gui_core::TraySpec>),
     TrayNotify(String, String),
     /// Windows may have reset the frame (activation, restore, composition): put it back
@@ -108,7 +110,9 @@ impl CtlShared {
         for (kind, h) in [(0usize, new[0]), (1, new[1])] {
             sys::set_window_icon(hwnd, kind, h);
         }
-        let old = self.window_icons.replace([new[0] as usize, new[1] as usize]);
+        let old = self
+            .window_icons
+            .replace([new[0] as usize, new[1] as usize]);
         for h in old.into_iter().filter(|h| *h != 0) {
             sys::destroy_icon(h as *mut c_void);
         }
@@ -134,6 +138,7 @@ impl CtlShared {
             }
             Cmd::Visible(on) => tray::set_visible(hwnd, on),
             Cmd::Front => sys::bring_to_front(hwnd),
+            Cmd::Focus => sys::take_focus(hwnd),
             Cmd::Tray(spec) => {
                 let px = sys::small_icon_px(hwnd);
                 self.tray.borrow_mut().set(hwnd, spec, px);
@@ -227,7 +232,9 @@ unsafe extern "system" fn sub_proc(
                 match c {
                     R::Front => Cmd::Front,
                     R::Visible(on) => Cmd::Visible(on),
-                    R::Move(x, y) => Cmd::Move((x * scale).round() as i32, (y * scale).round() as i32),
+                    R::Move(x, y) => {
+                        Cmd::Move((x * scale).round() as i32, (y * scale).round() as i32)
+                    }
                     R::Center => Cmd::Center,
                     R::Topmost(on) => Cmd::Topmost(on),
                     R::Size(w, h) => Cmd::Size(w, h),
@@ -374,6 +381,9 @@ impl gui_core::WindowControl for WinCtl {
     }
     fn bring_to_front(&self) {
         self.push(Cmd::Front);
+    }
+    fn focus(&self) {
+        self.push(Cmd::Focus);
     }
     fn is_visible(&self) -> bool {
         tray::is_visible(self.hwnd)
@@ -784,6 +794,7 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
             rt.event(Event::MouseLeave);
         }
         sys::WM_LBUTTONDOWN | sys::WM_RBUTTONDOWN | sys::WM_MBUTTONDOWN => {
+            sys::take_focus(hwnd);
             sys::capture(hwnd);
             rt.event(Event::MouseDown {
                 pos: pos(lparam),
@@ -871,6 +882,12 @@ fn handle<A: App>(rt: &mut Rt<A>, msg: u32, wparam: usize, lparam: isize) -> Opt
             rt.event(Event::WindowFocus(msg == sys::WM_SETFOCUS));
             return None; // default handling still wants this
         }
+        sys::WM_DROPFILES => {
+            let (paths, pos) = sys::read_dropped_files(wparam);
+            if !paths.is_empty() {
+                rt.drop_files(&paths, pos);
+            }
+        }
         _ => return None,
     }
     Some(0)
@@ -924,7 +941,9 @@ pub fn run_with<A: App + 'static>(
     let ctl = Rc::new(CtlShared {
         queue: RefCell::new(VecDeque::new()),
         remote: Arc::new(Mutex::new(VecDeque::new())),
-        name: options.name.map_or_else(|| title.to_string(), str::to_string),
+        name: options
+            .name
+            .map_or_else(|| title.to_string(), str::to_string),
         frameless: options.frameless,
         transparent,
         clear_transparent: options.transparent,
@@ -962,9 +981,12 @@ pub fn run_with<A: App + 'static>(
     if ex_style != 0 {
         builder = builder.ex_style(ex_style);
     }
-    let window = builder.create().map_err(|e| Error::Window(format!("{e:?}")))?;
+    let window = builder
+        .create()
+        .map_err(|e| Error::Window(format!("{e:?}")))?;
 
     let hwnd = window.hwnd();
+    sys::enable_file_drop(hwnd);
     let scale = sys::window_scale(hwnd);
 
     // `size` is logical. If the window came up at that many *device* pixels, grow it.
@@ -980,7 +1002,9 @@ pub fn run_with<A: App + 'static>(
     if let Some(png) = options.icon_png {
         match gui_core::Image::from_png(png) {
             Ok(img) => ctl.set_icon(hwnd, &gui_core::WindowIcon::image(img)),
-            Err(e) => eprintln!("gui: WindowOptions::icon_png is not a PNG this decoder reads: {e}"),
+            Err(e) => {
+                eprintln!("gui: WindowOptions::icon_png is not a PNG this decoder reads: {e}")
+            }
         }
     }
 

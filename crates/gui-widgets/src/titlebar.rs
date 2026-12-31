@@ -6,7 +6,7 @@ use gui_ui::{Element, Widget, WidgetCx, div, icon, text};
 
 use crate::built::{Built, WidgetExt};
 use crate::theme as t;
-use gui_style::{full};
+use gui_style::full;
 
 const CLOSE_SVG: &str = r#"<svg viewBox="0 0 10 10" fill="none" stroke="currentColor"
   stroke-width="1"><path d="M0 0L10 10M10 0L0 10"/></svg>"#;

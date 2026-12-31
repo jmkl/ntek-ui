@@ -374,7 +374,11 @@ impl Gallery {
             well: Color::hex(0x1634d3),
             sheet_open: false,
             action_open: false,
-            colors: [Color::hex(0x0b3d0b), Color::hex(0xe6e6e6), Color::hex(0xc26a00)],
+            colors: [
+                Color::hex(0x0b3d0b),
+                Color::hex(0xe6e6e6),
+                Color::hex(0xc26a00),
+            ],
             range_commits: 0,
             ranges: [
                 RangeValue::single(40.0),
@@ -439,14 +443,28 @@ impl App for Gallery {
             // box, for the keys a text field doesn't need); Enter picks; Alt+arrows page
             k = k
                 .bind("/", Action::focus("grid-search"))
-                .bind("esc", Action::Blur).typing()
-                .bind("enter", Action::press("grid")).typing()
-                .bind("down", Action::nav("grid", Nav::Down)).typing().repeat()
-                .bind("up", Action::nav("grid", Nav::Up)).typing().repeat()
-                .bind("pagedown", Action::nav("grid", Nav::PageDown)).typing().repeat()
-                .bind("pageup", Action::nav("grid", Nav::PageUp)).typing().repeat()
-                .bind("alt+right", Action::msg(Msg::GridPage(1))).typing().repeat()
-                .bind("alt+left", Action::msg(Msg::GridPage(-1))).typing().repeat();
+                .bind("esc", Action::Blur)
+                .typing()
+                .bind("enter", Action::press("grid"))
+                .typing()
+                .bind("down", Action::nav("grid", Nav::Down))
+                .typing()
+                .repeat()
+                .bind("up", Action::nav("grid", Nav::Up))
+                .typing()
+                .repeat()
+                .bind("pagedown", Action::nav("grid", Nav::PageDown))
+                .typing()
+                .repeat()
+                .bind("pageup", Action::nav("grid", Nav::PageUp))
+                .typing()
+                .repeat()
+                .bind("alt+right", Action::msg(Msg::GridPage(1)))
+                .typing()
+                .repeat()
+                .bind("alt+left", Action::msg(Msg::GridPage(-1)))
+                .typing()
+                .repeat();
             for (spec, nav) in [
                 ("left", Nav::Left),
                 ("right", Nav::Right),
@@ -725,11 +743,13 @@ impl App for Gallery {
             // a system backdrop (Window page) shows through a transparent root
             // the window is always cleared to transparent now, so the app paints its own
             // background unless a material (backdrop) is meant to show
-            .bg(if self.bare || gui::core::window().backdrop() != gui::core::Backdrop::Opaque {
-                Color::TRANSPARENT
-            } else {
-                t::bg()
-            })
+            .bg(
+                if self.bare || gui::core::window().backdrop() != gui::core::Backdrop::Opaque {
+                    Color::TRANSPARENT
+                } else {
+                    t::bg()
+                },
+            )
             .overlay_if(self.dialog_open, || {
                 w::dialog(
                     "Delete project?",
@@ -1223,7 +1243,9 @@ impl Gallery {
             .child(div().flex_col().gap(2.0).child(stripes).child(fading))
             .child(captioned(
                 &format!("opacity {:.2}", self.fade),
-                div().w(60.0).child(w::slider(self.fade, |v, _| Msg::Fade(v))),
+                div()
+                    .w(60.0)
+                    .child(w::slider(self.fade, |v, _| Msg::Fade(v))),
             ));
 
         let front = self.picked.unwrap_or(0).min(2);
@@ -2033,9 +2055,11 @@ impl Gallery {
                             w::color_well(self.well, Msg::Well).into(),
                         )),
                 )
-                .child(w::nav_bar("Settings").back("Home", click()).action(
-                    w::button("Done", click()).soft(),
-                ))
+                .child(
+                    w::nav_bar("Settings")
+                        .back("Home", click())
+                        .action(w::button("Done", click()).soft()),
+                )
                 .child(
                     row()
                         .child(w::button("Action Sheet", Msg::ActionSheet(true)))
@@ -2333,7 +2357,11 @@ impl Gallery {
                     .child(w::radio("Radio", self.radio == 0, Msg::Radio(0)))
                     .child(w::toggle("Toggle", self.toggle, Msg::Toggle))
                     .child(w::badge("badge"))
-                    .child(div().w(40.0).child(w::slider(self.volume, |v, _| Msg::Volume(v))))
+                    .child(
+                        div()
+                            .w(40.0)
+                            .child(w::slider(self.volume, |v, _| Msg::Volume(v))),
+                    )
                     .sized(size)
             }
             .into()

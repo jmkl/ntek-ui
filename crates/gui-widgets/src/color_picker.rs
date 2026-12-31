@@ -129,7 +129,10 @@ pub fn color_picker<const N: usize, M: 'static>(
     on_change: impl Fn([Color; N]) -> M + 'static,
 ) -> Built<ColorPicker<M>, M> {
     color_picker_list(colors, move |v| {
-        on_change(v.try_into().unwrap_or_else(|_| unreachable!("N colors in, N out")))
+        on_change(
+            v.try_into()
+                .unwrap_or_else(|_| unreachable!("N colors in, N out")),
+        )
     })
 }
 
@@ -272,8 +275,15 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
         }
 
         // ---- hue strip
-        let stops: Vec<Color> = (0..=6).map(|i| hsv_to_rgb(i as f32 * 60.0, 1.0, 1.0)).collect();
-        let mut bar = div().w(px(w)).h(px(12.0)).rounded_full().overflow_hidden().flex_row();
+        let stops: Vec<Color> = (0..=6)
+            .map(|i| hsv_to_rgb(i as f32 * 60.0, 1.0, 1.0))
+            .collect();
+        let mut bar = div()
+            .w(px(w))
+            .h(px(12.0))
+            .rounded_full()
+            .overflow_hidden()
+            .flex_row();
         for i in 0..6 {
             // children are not clipped to the rounded bar: round the two ends themselves
             let r = match i {
@@ -313,7 +323,14 @@ impl<M: 'static> Widget<M> for ColorPicker<M> {
                     with_state(key, |s| s.hue = h);
                     let (_, s, v) = rgb_to_hsv(cur);
                     // a gray has no hue to show: only the strip's own knob moves
-                    put(if s > 0.01 && v > 0.01 { hsv_to_rgb(h, s, v) } else { cur }, false)
+                    put(
+                        if s > 0.01 && v > 0.01 {
+                            hsv_to_rgb(h, s, v)
+                        } else {
+                            cur
+                        },
+                        false,
+                    )
                 }
             };
             let (d, m, u) = (hue_at.clone(), hue_at, put.clone());

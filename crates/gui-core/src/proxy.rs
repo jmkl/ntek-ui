@@ -70,7 +70,10 @@ impl<M> Copy for Proxy<M> {}
 /// type. With **several windows that share one `Msg` type**, the first of them to run takes
 /// the message; use [`proxy_to`] to pick the window.
 pub fn proxy<M: Send + 'static>() -> Proxy<M> {
-    Proxy { to: None, _m: PhantomData }
+    Proxy {
+        to: None,
+        _m: PhantomData,
+    }
 }
 
 /// A proxy that reaches only the window called `window` (its `WindowOptions::name`, or its title
@@ -78,7 +81,10 @@ pub fn proxy<M: Send + 'static>() -> Proxy<M> {
 /// is not open yet wait for it. To reach a window with a different `Msg` type, use
 /// `proxy::<ThatType>()`.
 pub fn proxy_to<M: Send + 'static>(window: &'static str) -> Proxy<M> {
-    Proxy { to: Some(window), _m: PhantomData }
+    Proxy {
+        to: Some(window),
+        _m: PhantomData,
+    }
 }
 
 impl<M: Send + 'static> Proxy<M> {
@@ -94,7 +100,11 @@ impl<M: Send + 'static> Proxy<M> {
                 }
                 Some(name) => {
                     box_.named.entry(name).or_default().push_back(Box::new(msg));
-                    box_.wake.get(&Some(name.to_string())).cloned().into_iter().collect()
+                    box_.wake
+                        .get(&Some(name.to_string()))
+                        .cloned()
+                        .into_iter()
+                        .collect()
                 }
             }
         };
@@ -121,7 +131,9 @@ pub fn set_waker<M: 'static>(wake: impl Fn() + Send + Sync + 'static) {
     let pending = {
         let mut map = lock();
         let box_ = mailbox(&mut map, TypeId::of::<M>());
-        let named = me.as_deref().is_some_and(|n| box_.named.get(n).is_some_and(|q| !q.is_empty()));
+        let named = me
+            .as_deref()
+            .is_some_and(|n| box_.named.get(n).is_some_and(|q| !q.is_empty()));
         box_.wake.insert(me, wake.clone());
         !box_.shared.is_empty() || named
     };
@@ -143,7 +155,9 @@ pub fn take<M: 'static>() -> Vec<M> {
         out.extend(q.drain(..));
     }
     out.extend(box_.shared.drain(..));
-    out.into_iter().filter_map(|b| b.downcast::<M>().ok().map(|m| *m)).collect()
+    out.into_iter()
+        .filter_map(|b| b.downcast::<M>().ok().map(|m| *m))
+        .collect()
 }
 
 #[cfg(test)]

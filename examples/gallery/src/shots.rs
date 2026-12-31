@@ -104,7 +104,10 @@ impl Gallery {
                     .child(w::toggle("On", true, Msg::Toggle))
                     .child(w::toggle("Off", false, Msg::Toggle)),
             ),
-            cell("slider", div().w(60.0).child(w::slider(0.6, |v, _| Msg::Volume(v)))),
+            cell(
+                "slider",
+                div().w(60.0).child(w::slider(0.6, |v, _| Msg::Volume(v))),
+            ),
             cell(
                 "range-slider",
                 div().w(80.0).child(

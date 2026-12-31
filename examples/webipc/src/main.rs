@@ -82,6 +82,7 @@ impl App for Demo {
             }
             Msg::Web(WebEvent::NewWindow(uri)) => self.log.push(format!("new window: {uri}")),
             Msg::Web(WebEvent::Crashed(kind)) => self.log.push(format!("crashed: {kind}")),
+            Msg::Web(WebEvent::Key { spec, .. }) => self.log.push(format!("shortcut {spec}")),
             Msg::Web(WebEvent::Ready) => self.log.push("page ready".into()),
             Msg::Web(WebEvent::Message(text)) => self.log.push(format!("page said: {text}")),
             Msg::Web(WebEvent::ScriptResult { id, result }) => {

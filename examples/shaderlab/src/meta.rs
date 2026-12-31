@@ -44,11 +44,20 @@ impl Param {
 pub fn parse(src: &str) -> [Param; 4] {
     let mut out = [0, 1, 2, 3].map(Param::placeholder);
     for line in src.lines() {
-        let Some(rest) = line.trim().strip_prefix("//").map(str::trim).and_then(|l| l.strip_prefix("@param")) else {
+        let Some(rest) = line
+            .trim()
+            .strip_prefix("//")
+            .map(str::trim)
+            .and_then(|l| l.strip_prefix("@param"))
+        else {
             continue;
         };
         let mut words = rest.split_whitespace();
-        let Some(i) = words.next().and_then(|w| w.parse::<usize>().ok()).filter(|i| *i < 4) else {
+        let Some(i) = words
+            .next()
+            .and_then(|w| w.parse::<usize>().ok())
+            .filter(|i| *i < 4)
+        else {
             continue;
         };
         // label: words up to the first number; then up to three numbers
@@ -97,7 +106,9 @@ mod tests {
 
     #[test]
     fn bad_declarations_are_ignored() {
-        let p = parse("// @param 9 Out\n// @param x Nope\n// @param 1 Backwards 5 1\n//@param 3 NoSpace 1 2");
+        let p = parse(
+            "// @param 9 Out\n// @param x Nope\n// @param 1 Backwards 5 1\n//@param 3 NoSpace 1 2",
+        );
         assert!(!p[0].declared);
         assert_eq!((p[1].min, p[1].max), (0.0, 1.0)); // 5 > 1: range ignored, label kept
         assert_eq!(p[1].label, "Backwards");

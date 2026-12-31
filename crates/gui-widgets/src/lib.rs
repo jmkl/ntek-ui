@@ -38,9 +38,9 @@ pub mod theme;
 mod built;
 mod built_fwd;
 mod button;
-mod color_picker;
 #[cfg(test)]
 mod cascade_tests;
+mod color_picker;
 mod controls;
 mod display;
 mod extras;
@@ -49,6 +49,7 @@ mod liquid;
 mod nav;
 mod overlays;
 mod range_slider;
+mod sortable;
 mod text;
 mod text_field;
 mod titlebar;
@@ -75,6 +76,7 @@ pub use liquid::{
 pub use nav::{Accordion, ListView, Tabs, TreeRow, accordion, list_view, tabs, tree_row};
 pub use overlays::{Dialog, Menu, MenuItem, Select, dialog, menu, menu_item, select};
 pub use range_slider::{Commit, Float, Pips, RangeFill, RangeSlider, RangeValue, range_slider};
+pub use sortable::{DragHandle, Move, SortMsg, SortState, Sortable, sortable};
 pub use text::{Label, heading, label, muted, subheading};
 pub use text_field::{Highlighter, TextField, TextInput, text_area, text_input};
 pub use theme::Size;

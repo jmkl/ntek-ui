@@ -10,13 +10,13 @@ use gui_core::*;
 #[allow(unused_imports)]
 use gui_style::*;
 
-use gui_ui::{Element, Overlay, Trigger};
 use crate::built::Built;
 use gui_ui::Widget;
+use gui_ui::{Element, Overlay, Plugin, Trigger};
 
 impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// How an `image` fills its box (default: stretch).
-    pub fn image_fit(mut self, fit: ImageFit) -> Self  {
+    pub fn image_fit(mut self, fit: ImageFit) -> Self {
         self.shell = self.shell.image_fit(fit);
         self
     }
@@ -24,14 +24,14 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Size the image by its own proportions: the height follows the width (a fixed `w(..)`,
     /// `w_frac(..)` or a stretch) so it never needs a hand-computed height:
     /// `image(img).w(frac(0.8)).keep_aspect()`.
-    pub fn keep_aspect(mut self) -> Self  {
+    pub fn keep_aspect(mut self) -> Self {
         self.shell = self.shell.keep_aspect();
         self
     }
 
     /// Tint of an `icon` or an `image`. An icon defaults to the text color it inherits; an image
     /// is multiplied by `c` (use alpha to fade it, a color to recolor a white icon image).
-    pub fn tint(mut self, c: Color) -> Self  {
+    pub fn tint(mut self, c: Color) -> Self {
         self.shell = self.shell.tint(c);
         self
     }
@@ -39,14 +39,14 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Rotate an `icon` by `deg` degrees clockwise around its center (a static angle; use
     /// `animate(Animation::spin(..))` to keep it turning, or the style `.rotate(deg)` with
     /// `.transition(ms)` to turn it smoothly between two angles).
-    pub fn icon_rotate(mut self, deg: f32) -> Self  {
+    pub fn icon_rotate(mut self, deg: f32) -> Self {
         self.shell = self.shell.icon_rotate(deg);
         self
     }
 
     /// Play a keyframe animation on this element (see `Animation`). It starts when the
     /// element first appears and restarts when the animation value changes.
-    pub fn animate(mut self, a: Animation) -> Self  {
+    pub fn animate(mut self, a: Animation) -> Self {
         self.shell = self.shell.animate(a);
         self
     }
@@ -54,13 +54,13 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Like `animate`, but it does not start by itself: it waits for
     /// `gui_ui::animation(name).start()` (or `.restart()`), and `stop()` / `pause()` / `resume()`
     /// control it from then on. Needs a `name`.
-    pub fn animate_manual(mut self, name: impl Into<String>, a: Animation) -> Self  {
+    pub fn animate_manual(mut self, name: impl Into<String>, a: Animation) -> Self {
         self.shell = self.shell.animate_manual(name, a);
         self
     }
 
     /// Name an `animate`d element so `gui_ui::animation(name)` can stop, pause and restart it.
-    pub fn anim_name(mut self, name: impl Into<String>) -> Self  {
+    pub fn anim_name(mut self, name: impl Into<String>) -> Self {
         self.shell = self.shell.anim_name(name);
         self
     }
@@ -70,14 +70,14 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// at once. Children keep their own `layout_transition` if they set one; the curve is this
     /// element's `.ease(..)`. Give children `.id(..)` in dynamic lists so they keep their
     /// identity.
-    pub fn children_transition(mut self, ms: f32) -> Self  {
+    pub fn children_transition(mut self, ms: f32) -> Self {
         self.shell = self.shell.children_transition(ms);
         self
     }
 
     /// Play `a` when this element first appears (a view change that adds it): an alias of
     /// `animate`, named for what it is for. `Animation::fade_in(150.0)`, `slide_in(0.0, 12.0, 200.0)`.
-    pub fn enter(mut self, a: Animation) -> Self  {
+    pub fn enter(mut self, a: Animation) -> Self {
         self.shell = self.shell.enter(a);
         self
     }
@@ -86,7 +86,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// in the window: a cell of a virtual list or grid that scrolls out and back in does
     /// not replay it. Give such cells an `.id(..)` from the item they show, so a different
     /// item at the same position plays it again.
-    pub fn enter_once(mut self, a: Animation) -> Self  {
+    pub fn enter_once(mut self, a: Animation) -> Self {
         self.shell = self.shell.enter_once(a);
         self
     }
@@ -96,7 +96,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// (`Animation::fade_out(150.0)`, `slide_out(0.0, 12.0, 200.0)`), then goes. It is a
     /// picture only: not clickable, and the space is already given back to its siblings.
     /// The element needs a stable identity for this (`.id(..)` in lists).
-    pub fn exit(mut self, a: Animation) -> Self  {
+    pub fn exit(mut self, a: Animation) -> Self {
         self.shell = self.shell.exit(a);
         self
     }
@@ -105,7 +105,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// close the gap at once; `ExitSpace::Hold` keeps the space until the exit ends, and
     /// `ExitSpace::Collapse` shrinks it away along the parent's direction so the neighbours
     /// slide together (list items).
-    pub fn exit_space(mut self, s: gui_style::ExitSpace) -> Self  {
+    pub fn exit_space(mut self, s: gui_style::ExitSpace) -> Self {
         self.shell = self.shell.exit_space(s);
         self
     }
@@ -120,13 +120,13 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// ```ignore
     /// virtual_list(self.msgs.len(), 28.0, |i| row(i)).row_heights({ let h = self.heights.clone(); move |i| h[i] })
     /// ```
-    pub fn row_heights(mut self, height_of: impl Fn(usize) -> f32 + 'static) -> Self  {
+    pub fn row_heights(mut self, height_of: impl Fn(usize) -> f32 + 'static) -> Self {
         self.shell = self.shell.row_heights(height_of);
         self
     }
 
     /// `virtual_list` / `virtual_grid`: space between the cells, logical px.
-    pub fn cell_gap(mut self, x: f32, y: f32) -> Self  {
+    pub fn cell_gap(mut self, x: f32, y: f32) -> Self {
         self.shell = self.shell.cell_gap(x, y);
         self
     }
@@ -134,7 +134,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Virtual list / grid: the cell the keyboard cursor is on. The app owns it: arrow keys
     /// (when the list has focus or `Action::nav` targets it) ask for a new one through
     /// `on_cell_active`. Changing it scrolls the cell into view.
-    pub fn active_cell(mut self, index: Option<usize>) -> Self  {
+    pub fn active_cell(mut self, index: Option<usize>) -> Self {
         self.shell = self.shell.active_cell(index);
         self
     }
@@ -142,45 +142,45 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Virtual list / grid: the keyboard wants the cursor on cell `i` (arrows, PageUp/Down,
     /// Home/End). Store it and pass it back with `active_cell`. Give the list `.focusable()`
     /// so clicking it focuses it.
-    pub fn on_cell_active(mut self, f: impl Fn(usize) -> M + 'static) -> Self  {
+    pub fn on_cell_active(mut self, f: impl Fn(usize) -> M + 'static) -> Self {
         self.shell = self.shell.on_cell_active(f);
         self
     }
 
     /// Virtual list / grid: Enter (or `Action::press` on the list) with the cursor on cell `i`.
-    pub fn on_cell_activate(mut self, f: impl Fn(usize) -> M + 'static) -> Self  {
+    pub fn on_cell_activate(mut self, f: impl Fn(usize) -> M + 'static) -> Self {
         self.shell = self.shell.on_cell_activate(f);
         self
     }
 
     /// `virtual_grid`: widen the cells so every row fills the width.
-    pub fn cell_stretch(mut self, on: bool) -> Self  {
+    pub fn cell_stretch(mut self, on: bool) -> Self {
         self.shell = self.shell.cell_stretch(on);
         self
     }
 
     /// `virtual_list` / `virtual_grid`: rows built above and below the visible ones (default
     /// 2). More makes fast scrolling safer and rebuilds rarer, at a cost per rebuild.
-    pub fn overscan(mut self, rows: usize) -> Self  {
+    pub fn overscan(mut self, rows: usize) -> Self {
         self.shell = self.shell.overscan(rows);
         self
     }
 
     /// Add a child. Anything that converts into an `Element` works (widgets included).
-    pub fn child(mut self, c: impl Into<Element<M>>) -> Self  {
+    pub fn child(mut self, c: impl Into<Element<M>>) -> Self {
         self.shell = self.shell.child(c);
         self
     }
 
     /// Add several children.
-    pub fn children<C: Into<Element<M>>>(mut self, cs: impl IntoIterator<Item = C>) -> Self  {
+    pub fn children<C: Into<Element<M>>>(mut self, cs: impl IntoIterator<Item = C>) -> Self {
         self.shell = self.shell.children(cs);
         self
     }
 
     /// Hand `value` to every widget below this element: they read it with
     /// `cx.get::<T>()`. The nearest provider of a type wins.
-    pub fn provide<T: 'static>(mut self, value: T) -> Self  {
+    pub fn provide<T: 'static>(mut self, value: T) -> Self {
         self.shell = self.shell.provide(value);
         self
     }
@@ -188,13 +188,13 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// What this element means to the window frame (frameless windows only): a `Drag` region
     /// moves the window, the others are the caption buttons. Elements with their own handlers
     /// inside a drag region (a search box in the titlebar) stay normal clickable client area.
-    pub fn window_role(mut self, role: WindowRole) -> Self  {
+    pub fn window_role(mut self, role: WindowRole) -> Self {
         self.shell = self.shell.window_role(role);
         self
     }
 
     /// Shorthand for `window_role(WindowRole::Drag)`.
-    pub fn window_drag(mut self) -> Self  {
+    pub fn window_drag(mut self) -> Self {
         self.shell = self.shell.window_drag();
         self
     }
@@ -202,25 +202,25 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Make this element the placeholder of a native view (an embedded web page): the box
     /// is laid out like any other, and the platform puts the view over it. See
     /// `NativeView` for the limits of native views.
-    pub fn native_view(mut self, content: NativeContent) -> Self  {
+    pub fn native_view(mut self, content: NativeContent) -> Self {
         self.shell = self.shell.native_view(content);
         self
     }
 
     /// Attach an overlay (see `Overlay`). Anchored placements use this element's box.
-    pub fn overlay(mut self, o: Overlay<M>) -> Self  {
+    pub fn overlay(mut self, o: Overlay<M>) -> Self {
         self.shell = self.shell.overlay(o);
         self
     }
 
     /// `overlay` when `open`; handy for `popup.overlay_if(state.open, || ...)`.
-    pub fn overlay_if(mut self, open: bool, f: impl FnOnce() -> Overlay<M>) -> Self  {
+    pub fn overlay_if(mut self, open: bool, f: impl FnOnce() -> Overlay<M>) -> Self {
         self.shell = self.shell.overlay_if(open, f);
         self
     }
 
     /// Explicit identity, e.g. `.id(("todo", item.id))`. Keep unique among siblings.
-    pub fn id(mut self, id: impl Hash) -> Self  {
+    pub fn id(mut self, id: impl Hash) -> Self {
         self.shell = self.shell.id(id);
         self
     }
@@ -231,7 +231,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// conditional child is added, or when it becomes `true` after being `false`. While it
     /// stays `true` and on screen, focus is left alone. The element must be focusable (inputs
     /// and anything clickable are).
-    pub fn autofocus(mut self, on: bool) -> Self  {
+    pub fn autofocus(mut self, on: bool) -> Self {
         self.shell = self.shell.autofocus(on);
         self
     }
@@ -243,8 +243,30 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Unlike `.disabled(true)` it changes no style and does not stop Tab focus; unlike
     /// `.visibility(..)` it is still drawn. A native web view inside is a separate window
     /// and is not affected.
-    pub fn click_through(mut self, on: bool) -> Self  {
+    pub fn click_through(mut self, on: bool) -> Self {
         self.shell = self.shell.click_through(on);
+        self
+    }
+
+    /// Attach a [`Plugin`]: a self-contained view (the node editor, a plot, a map) that paints
+    /// the element and handles its input with state of its own, and reports to the app through
+    /// callbacks.
+    pub fn plug(mut self, plugin: impl Plugin<M>) -> Self {
+        self.shell = self.shell.plug(plugin);
+        self
+    }
+
+    /// Paint the element's content yourself. `f` gets the box in window space (logical px) and
+    /// appends [`DrawCmd`]s; what it draws is clipped to the box and goes above the element's own
+    /// background and below its children. Return `true` to be called again next frame (an
+    /// animation in progress), `false` once at rest.
+    ///
+    /// This is the hook for self-contained views such as the node canvas: the painter and the
+    /// pointer/key handlers share state outside the app model, and a handler that changed it
+    /// calls `gui_core::request_repaint()` so the retained tree is painted again without
+    /// `update` or `view` running.
+    pub fn paint_with(mut self, f: impl Fn(Rect, &mut Vec<DrawCmd>) -> bool + 'static) -> Self {
+        self.shell = self.shell.paint_with(f);
         self
     }
 
@@ -252,7 +274,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// `Action::press("save")`, `Action::nav("grid", Nav::Down)` (see `App::keys`), and
     /// `set_focus(name)`, which moves keyboard focus here from `update`. Names should be unique in
     /// the view.
-    pub fn name(mut self, name: impl Into<String>) -> Self  {
+    pub fn name(mut self, name: impl Into<String>) -> Self {
         self.shell = self.shell.name(name);
         self
     }
@@ -266,25 +288,42 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// div().name("card").transition(140.0)
     ///     .child(icon_button(..).hover_of("card", |s| s.bg(t::accent().with_alpha(0.2))))
     /// ```
-    pub fn style_of(mut self, target: impl Into<String>, on: Trigger, f: impl FnOnce(StateStyle) -> StateStyle) -> Self  {
+    pub fn style_of(
+        mut self,
+        target: impl Into<String>,
+        on: Trigger,
+        f: impl FnOnce(StateStyle) -> StateStyle,
+    ) -> Self {
         self.shell = self.shell.style_of(target, on, f);
         self
     }
 
     /// `style_of(target, Trigger::Hover, f)`: while the pointer is over this element.
-    pub fn hover_of(mut self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle) -> Self  {
+    pub fn hover_of(
+        mut self,
+        target: impl Into<String>,
+        f: impl FnOnce(StateStyle) -> StateStyle,
+    ) -> Self {
         self.shell = self.shell.hover_of(target, f);
         self
     }
 
     /// `style_of(target, Trigger::Active, f)`: while this element is pressed.
-    pub fn active_of(mut self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle) -> Self  {
+    pub fn active_of(
+        mut self,
+        target: impl Into<String>,
+        f: impl FnOnce(StateStyle) -> StateStyle,
+    ) -> Self {
         self.shell = self.shell.active_of(target, f);
         self
     }
 
     /// `style_of(target, Trigger::Focus, f)`: while this element has keyboard focus.
-    pub fn focus_of(mut self, target: impl Into<String>, f: impl FnOnce(StateStyle) -> StateStyle) -> Self  {
+    pub fn focus_of(
+        mut self,
+        target: impl Into<String>,
+        f: impl FnOnce(StateStyle) -> StateStyle,
+    ) -> Self {
         self.shell = self.shell.focus_of(target, f);
         self
     }
@@ -296,7 +335,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     ///
     /// A `spec` that isn't a valid key combination is skipped, with one warning on stderr,
     /// instead of panicking.
-    pub fn hotkey(mut self, spec: &str) -> Self  {
+    pub fn hotkey(mut self, spec: &str) -> Self {
         self.shell = self.shell.hotkey(spec);
         self
     }
@@ -304,7 +343,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// A press on this scroll container's scrollbar track beside the thumb pages toward the
     /// pointer (like native scrollbars). Off by default: the thin strip at the edge then stays
     /// clickable for the content under it (list rows, for instance).
-    pub fn scrollbar_track_click(mut self, on: bool) -> Self  {
+    pub fn scrollbar_track_click(mut self, on: bool) -> Self {
         self.shell = self.shell.scrollbar_track_click(on);
         self
     }
@@ -314,7 +353,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// over `size` logical px, so content slides softly under bars and headers instead of being
     /// cut off. The fade grows in with the first `size` px of scrolling and is absent when
     /// the content is at rest at that edge.
-    pub fn scroll_edge(mut self, color: gui_core::Color, size: f32) -> Self  {
+    pub fn scroll_edge(mut self, color: gui_core::Color, size: f32) -> Self {
         self.shell = self.shell.scroll_edge(color, size);
         self
     }
@@ -323,7 +362,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// about half a second; it goes when the pointer leaves, presses or the window loses it.
     /// Works on every element and widget (`button(..).tooltip("Save")`); the innermost hovered
     /// element with a tooltip wins. Disabled elements show theirs too.
-    pub fn tooltip(mut self, text: impl Into<String>) -> Self  {
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
         self.shell = self.shell.tooltip(text);
         self
     }
@@ -337,7 +376,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// An element has **one** effect: calling `effect`, `effect_on_click` or `effect_on_change`
     /// again replaces the earlier one (and its trigger). To run two, put the second on a wrapper
     /// or on a child that fills the box.
-    pub fn effect(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self  {
+    pub fn effect(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self {
         self.shell = self.shell.effect(effect);
         self
     }
@@ -345,7 +384,7 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Play a shader effect (`gui::fx`) over this element's box each time it is clicked (mouse
     /// released over it), for the effect's `duration_ms` (300 ms when it has none). Skipped under
     /// Reduce Motion.
-    pub fn effect_on_click(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self  {
+    pub fn effect_on_click(mut self, effect: impl Into<gui_core::fx::Effect>) -> Self {
         self.shell = self.shell.effect_on_click(effect);
         self
     }
@@ -356,20 +395,24 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// element keeps its identity, so scroll position, focus and hover inside it survive. The
     /// effect plays for its `duration_ms` (300 ms when it has none) and is skipped under Reduce
     /// Motion. `value` is anything `Hash`: an index, an enum, a string, a tuple.
-    pub fn effect_on_change(mut self, value: impl std::hash::Hash, effect: impl Into<gui_core::fx::Effect>) -> Self  {
+    pub fn effect_on_change(
+        mut self,
+        value: impl std::hash::Hash,
+        effect: impl Into<gui_core::fx::Effect>,
+    ) -> Self {
         self.shell = self.shell.effect_on_change(value, effect);
         self
     }
 
     /// Lets the element take keyboard focus (by click or Tab) even without key handlers.
-    pub fn focusable(mut self) -> Self  {
+    pub fn focusable(mut self) -> Self {
         self.shell = self.shell.focusable();
         self
     }
 
     /// A disabled element (and its descendants) gets no events and is skipped by Tab;
     /// it takes the `.when_disabled(..)` style layer.
-    pub fn disabled(mut self, disabled: bool) -> Self  {
+    pub fn disabled(mut self, disabled: bool) -> Self {
         self.shell = self.shell.disabled(disabled);
         self
     }
@@ -377,26 +420,32 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// The pointer entered this element or one of its descendants (like DOM `mouseenter`: it
     /// does not fire again when moving between children). Every element can have it, `div`s
     /// and widgets alike.
-    pub fn on_mouse_enter(mut self, msg: M) -> Self where M: Clone + 'static, {
+    pub fn on_mouse_enter(mut self, msg: M) -> Self
+    where
+        M: Clone + 'static,
+    {
         self.shell = self.shell.on_mouse_enter(msg);
         self
     }
 
     /// `on_mouse_enter` computing the message.
-    pub fn on_mouse_enter_with(mut self, f: impl Fn() -> M + 'static) -> Self  {
+    pub fn on_mouse_enter_with(mut self, f: impl Fn() -> M + 'static) -> Self {
         self.shell = self.shell.on_mouse_enter_with(f);
         self
     }
 
     /// The pointer left this element and all its descendants (like DOM `mouseleave`). Also
     /// fires when the pointer leaves the window.
-    pub fn on_mouse_leave(mut self, msg: M) -> Self where M: Clone + 'static, {
+    pub fn on_mouse_leave(mut self, msg: M) -> Self
+    where
+        M: Clone + 'static,
+    {
         self.shell = self.shell.on_mouse_leave(msg);
         self
     }
 
     /// `on_mouse_leave` computing the message.
-    pub fn on_mouse_leave_with(mut self, f: impl Fn() -> M + 'static) -> Self  {
+    pub fn on_mouse_leave_with(mut self, f: impl Fn() -> M + 'static) -> Self {
         self.shell = self.shell.on_mouse_leave_with(f);
         self
     }
@@ -404,7 +453,10 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// Hover state in one handler: `f(true)` when the pointer enters this element (or a
     /// descendant), `f(false)` when it leaves, replacing a pair of `on_mouse_enter` /
     /// `on_mouse_leave`: `.on_hover(move |on| Msg::Hover(i, on))`. It sets both of those handlers.
-    pub fn on_hover<F>(mut self, f: F) -> Self where F: Fn(bool) -> M + 'static, {
+    pub fn on_hover<F>(mut self, f: F) -> Self
+    where
+        F: Fn(bool) -> M + 'static,
+    {
         self.shell = self.shell.on_hover(f);
         self
     }
@@ -413,14 +465,17 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// `on_pointer_drag` for a press-drag). `e.local` is relative to this element. Fires for
     /// the deepest hovered element that has the handler and returns `Some`; `None` lets it
     /// bubble to the next one up.
-    pub fn on_mouse_move(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self  {
+    pub fn on_mouse_move(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self {
         self.shell = self.shell.on_mouse_move(f);
         self
     }
 
     /// Shortcut: emit a clone of `msg` when clicked (mouse down + up inside the element,
     /// or Enter/Space while focused).
-    pub fn on_click(mut self, msg: M) -> Self where M: Clone + 'static, {
+    pub fn on_click(mut self, msg: M) -> Self
+    where
+        M: Clone + 'static,
+    {
         self.shell = self.shell.on_click(msg);
         self
     }
@@ -429,20 +484,20 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// needed) or an `Option` of it, where `None` sends nothing: run a side effect, or decide at
     /// click time. The modifier keys held at the click are `gui::modifiers()`:
     /// `.on_click_with(|| if gui::modifiers().ctrl { Msg::OpenInNewTab } else { Msg::Open })`.
-    pub fn on_click_with<R: Into<Option<M>>>(mut self, f: impl Fn() -> R + 'static) -> Self  {
+    pub fn on_click_with<R: Into<Option<M>>>(mut self, f: impl Fn() -> R + 'static) -> Self {
         self.shell = self.shell.on_click_with(f);
         self
     }
 
     /// Key press on this element when focused (or bubbling from a focused descendant).
     /// With nothing focused, keys go to the root element. Return `None` to pass it on.
-    pub fn on_key_down(mut self, f: impl Fn(&KeyEvent) -> Option<M> + 'static) -> Self  {
+    pub fn on_key_down(mut self, f: impl Fn(&KeyEvent) -> Option<M> + 'static) -> Self {
         self.shell = self.shell.on_key_down(f);
         self
     }
 
     /// Typed text, same routing as `on_key_down`.
-    pub fn on_char(mut self, f: impl Fn(char) -> Option<M> + 'static) -> Self  {
+    pub fn on_char(mut self, f: impl Fn(char) -> Option<M> + 'static) -> Self {
         self.shell = self.shell.on_char(f);
         self
     }
@@ -451,33 +506,57 @@ impl<W: Widget<M>, M: 'static> Built<W, M> {
     /// receives every move (`on_pointer_drag`) and the release (`on_pointer_up`) even when the
     /// pointer leaves the element or the window, until release, Esc or window focus loss.
     /// The deepest element under the pointer that has any pointer handler captures.
-    pub fn on_pointer_down(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self  {
+    pub fn on_pointer_down(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self {
         self.shell = self.shell.on_pointer_down(f);
         self
     }
 
     /// Pointer moved while this element holds the capture.
-    pub fn on_pointer_drag(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self  {
+    pub fn on_pointer_drag(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self {
         self.shell = self.shell.on_pointer_drag(f);
         self
     }
 
     /// Button released while this element holds the capture (anywhere on screen).
-    pub fn on_pointer_up(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self  {
+    pub fn on_pointer_up(mut self, f: impl Fn(&PointerEvent) -> Option<M> + 'static) -> Self {
         self.shell = self.shell.on_pointer_up(f);
         self
     }
 
     /// The capture was aborted (Esc, window lost focus) instead of released: undo any preview.
-    pub fn on_pointer_cancel(mut self, f: impl Fn() -> Option<M> + 'static) -> Self  {
+    pub fn on_pointer_cancel(mut self, f: impl Fn() -> Option<M> + 'static) -> Self {
         self.shell = self.shell.on_pointer_cancel(f);
         self
     }
 
     /// Wheel over this element (or bubbling from a descendant): `f(dx, dy)` in notches.
-    pub fn on_wheel(mut self, f: impl Fn(f32, f32) -> Option<M> + 'static) -> Self  {
+    pub fn on_wheel(mut self, f: impl Fn(f32, f32) -> Option<M> + 'static) -> Self {
         self.shell = self.shell.on_wheel(f);
         self
     }
 
+    /// Middle and right mouse button on this element: `f` gets a [`AuxEvent`] for the press, every
+    /// move while it is held (the element has captured the pointer) and the release. The left
+    /// button keeps using the `on_pointer_*` handlers. Pressing also focuses the element.
+    pub fn on_aux_pointer(mut self, f: impl Fn(&AuxEvent) -> Option<M> + 'static) -> Self {
+        self.shell = self.shell.on_aux_pointer(f);
+        self
+    }
+
+    /// Give this element its own keyboard realm: while it (or a descendant) has focus, every
+    /// key and character goes to its `on_key_down` / `on_char` handlers and to nothing else.
+    /// The app's hotkeys and keymap, Tab focus movement and the default arrow/Enter actions do
+    /// not run. For self-contained views (a node editor, a canvas) with hotkeys of their own.
+    pub fn own_keys(mut self) -> Self {
+        self.shell = self.shell.own_keys();
+        self
+    }
+
+    /// Wheel that is consumed without producing a message: `f(dx, dy)` returns `true` when it
+    /// used the wheel (it stops bubbling and scrolling ancestors). For self-contained views
+    /// that keep their own state and call `gui_core::request_repaint()` themselves.
+    pub fn on_wheel_capture(mut self, f: impl Fn(f32, f32) -> bool + 'static) -> Self {
+        self.shell = self.shell.on_wheel_capture(f);
+        self
+    }
 }

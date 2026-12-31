@@ -8,6 +8,38 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::num::NonZeroIsize;
 use std::ops::Range;
+use std::sync::{Mutex, OnceLock};
+
+static SHARED_DEVICE: OnceLock<(wgpu::Device, wgpu::Queue)> = OnceLock::new();
+static EXTERNAL_TEXTURES: OnceLock<Mutex<HashMap<u64, wgpu::Texture>>> = OnceLock::new();
+
+fn external_textures() -> &'static Mutex<HashMap<u64, wgpu::Texture>> {
+    EXTERNAL_TEXTURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The `wgpu::Device` and `wgpu::Queue` created by the GUI renderer, if initialized.
+pub fn shared_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    SHARED_DEVICE.get().cloned()
+}
+
+/// Register a GPU-resident `wgpu::Texture` (Rgba8Unorm, `TEXTURE_BINDING`) under `id`
+/// so `DrawCmd::Image` draws it directly without any CPU readback or re-upload.
+pub fn register_texture(id: u64, tex: wgpu::Texture) {
+    if let Ok(mut map) = external_textures().lock() {
+        map.insert(id, tex);
+    }
+}
+
+/// Remove a previously registered external texture.
+pub fn unregister_texture(id: u64) {
+    if let Ok(mut map) = external_textures().lock() {
+        map.remove(&id);
+    }
+}
+
+fn take_external_texture(id: u64) -> Option<wgpu::Texture> {
+    external_textures().lock().ok()?.remove(&id)
+}
 
 mod fx;
 
@@ -388,7 +420,7 @@ impl Gpu {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
+            mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
@@ -406,6 +438,7 @@ impl Gpu {
         let inst_buf = make_inst_buf(&device, inst_cap);
 
         let fx = FxGpu::new(&device, format);
+        let _ = SHARED_DEVICE.set((device.clone(), queue.clone()));
         Ok(Self {
             instance,
             display,
@@ -440,36 +473,44 @@ impl Gpu {
             e.used = self.frame_no;
             return;
         }
-        let extent = wgpu::Extent3d {
-            width: img.width,
-            height: img.height,
-            depth_or_array_layers: 1,
+        let tex = if let Some(ext) = take_external_texture(img.id) {
+            ext
+        } else {
+            if img.rgba.is_empty() {
+                return;
+            }
+            let extent = wgpu::Extent3d {
+                width: img.width,
+                height: img.height,
+                depth_or_array_layers: 1,
+            };
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("image"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &img.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(img.width * 4),
+                    rows_per_image: Some(img.height),
+                },
+                extent,
+            );
+            tex
         };
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("image"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &img.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(img.width * 4),
-                rows_per_image: Some(img.height),
-            },
-            extent,
-        );
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("image"),
@@ -502,11 +543,19 @@ impl Gpu {
             return Some((e.w, e.h));
         }
         let bmp = self.text.rasterize(text, px, font)?;
+        let max_size = self.device.limits().max_texture_dimension_2d;
         let extent = wgpu::Extent3d {
             width: bmp.width,
             height: bmp.height,
             depth_or_array_layers: 1,
         };
+
+        let extent = wgpu::Extent3d {
+            width: extent.width.min(max_size),
+            height: extent.height.min(max_size),
+            depth_or_array_layers: extent.depth_or_array_layers,
+        };
+
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("text"),
             size: extent,
@@ -801,6 +850,33 @@ impl Gpu {
                         radii: [0.0; 4],
                     });
                 }
+                DrawCmd::Line {
+                    from,
+                    to,
+                    width,
+                    color,
+                } => {
+                    // a quad around the segment, grown by the half width and 1 px of soft edge;
+                    // the shader measures the distance to the segment inside it
+                    let hw = (*width * scale * 0.5).max(0.5);
+                    let g = hw + 1.0;
+                    let (ax, ay) = (from.x * scale, from.y * scale);
+                    let (bx, by) = (to.x * scale, to.y * scale);
+                    let (x0, y0) = (ax.min(bx) - g, ay.min(by) - g);
+                    let (w, h) = ((ax - bx).abs() + 2.0 * g, (ay - by).abs() + 2.0 * g);
+                    instances.push(Instance {
+                        pos: [x0, y0],
+                        size: [w, h],
+                        color: c4(color),
+                        border_color: [0.0; 4],
+                        radius: 0.0,
+                        border_width: 0.0,
+                        // the segment's ends, relative to the quad's top-left
+                        color2: [ax - x0, ay - y0, bx - x0, by - y0],
+                        params: [3.0, hw, 0.0, 0.0],
+                        radii: [0.0; 4],
+                    });
+                }
                 DrawCmd::Image {
                     rect,
                     image,
@@ -828,6 +904,61 @@ impl Gpu {
                         kind: Kind::Image(image.id),
                     });
                     start += 1;
+                }
+                DrawCmd::Triangle { points, color } => {
+                    // quad = the triangle's bounds grown by 1 device px for the soft edge;
+                    // points ride along relative to the quad's top-left (shader mode 4)
+                    let dev: [[f32; 2]; 3] = points.map(|p| [p.x * scale, p.y * scale]);
+                    let x0 = dev.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min) - 1.0;
+                    let y0 = dev.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min) - 1.0;
+                    let x1 = dev.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max) + 1.0;
+                    let y1 = dev.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max) + 1.0;
+                    instances.push(Instance {
+                        pos: [x0, y0],
+                        size: [x1 - x0, y1 - y0],
+                        color: c4(color),
+                        border_color: [0.0; 4],
+                        radius: 0.0,
+                        border_width: 0.0,
+                        color2: [
+                            dev[0][0] - x0,
+                            dev[0][1] - y0,
+                            dev[1][0] - x0,
+                            dev[1][1] - y0,
+                        ],
+                        params: [4.0, dev[2][0] - x0, dev[2][1] - y0, 0.0],
+                        radii: [0.0; 4],
+                    });
+                }
+                DrawCmd::GradientQuad { rect, colors } => {
+                    // shader mode 5: color/ color2/ border_color/ radii hold the four
+                    // corner colors (top-left, top-right, bottom-left, bottom-right)
+                    let (x, y, w, h) = snap(rect, scale);
+                    instances.push(Instance {
+                        pos: [x, y],
+                        size: [w, h],
+                        color: c4(&colors[0]),
+                        border_color: c4(&colors[2]),
+                        radius: 0.0,
+                        border_width: 0.0,
+                        color2: c4(&colors[1]),
+                        params: [5.0, 0.0, 0.0, 0.0],
+                        radii: c4(&colors[3]),
+                    });
+                }
+                DrawCmd::Checker { rect, cell, a, b } => {
+                    let (x, y, w, h) = snap(rect, scale);
+                    instances.push(Instance {
+                        pos: [x, y],
+                        size: [w, h],
+                        color: c4(a),
+                        border_color: [0.0; 4],
+                        radius: 0.0,
+                        border_width: 0.0,
+                        color2: c4(b),
+                        params: [6.0, (*cell * scale).max(1.0), 0.0, 0.0],
+                        radii: [0.0; 4],
+                    });
                 }
                 DrawCmd::PushClip(r) => {
                     flush(&instances, &mut batches, &mut start, *clips.last().unwrap());

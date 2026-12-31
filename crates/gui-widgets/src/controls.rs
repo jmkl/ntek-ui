@@ -6,11 +6,11 @@ use gui_core::Color;
 use gui_style::{Animation, Styled};
 use gui_ui::{Element, Widget, WidgetCx, div, icon, text};
 
-use crate::range_slider::Commit;
 use crate::built::{Built, WidgetExt};
+use crate::range_slider::Commit;
 use crate::theme as t;
 use crate::tone::Tone;
-use gui_style::{full};
+use gui_style::full;
 
 pub(crate) const CHECK_SVG: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
   stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#;
@@ -443,7 +443,10 @@ mod tests {
             self.1.push(commit);
         }
         fn view(&self, _: &ViewCx) -> Element<(f32, bool)> {
-            div().size(full()).flex_col().child(slider(self.0, |v, c| (v, c)))
+            div()
+                .size(full())
+                .flex_col()
+                .child(slider(self.0, |v, c| (v, c)))
         }
     }
 
