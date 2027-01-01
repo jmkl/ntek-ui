@@ -44,6 +44,7 @@ mod color_picker;
 mod controls;
 mod display;
 mod extras;
+pub mod highlight;
 mod icons;
 mod liquid;
 mod nav;
@@ -69,6 +70,7 @@ pub use extras::{
     sheet,
 };
 pub use gui_ui::{Widget, WidgetCx};
+pub use highlight::{Lang, Palette};
 pub use liquid::{
     Banner, DisclosureRow, Stepper, TabBar, Toolbar, Tooltip, banner, disclosure_row, stepper,
     tab_bar, toolbar, tooltip,

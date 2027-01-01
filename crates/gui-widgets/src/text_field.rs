@@ -835,6 +835,9 @@ impl<M: 'static> Built<TextInput<M>, M> {
     /// linear in the text. Ranges must fall on `char` boundaries; overlaps are resolved first-come.
     ///
     /// Use a fixed-width `.font_family("Consolas")` so that colored parts line up with the caret.
+    ///
+    /// Built-in tokenizers for WGSL, JSON and JavaScript (and a keyword-list one for anything
+    /// else) live in [`crate::highlight`]: `.highlight(Palette::from_theme().highlighter(Lang::Wgsl))`.
     pub fn highlight(mut self, f: impl Fn(&str) -> Vec<(Range<usize>, Color)> + 'static) -> Self {
         self.widget.highlight = Some(Rc::new(f));
         self

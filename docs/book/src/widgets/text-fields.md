@@ -53,3 +53,34 @@ text_area(&self.code, Msg::Code)
 
 It runs on every view of the field, so keep it linear in the text. `examples/shaderlab` is a complete example with
 a WGSL tokenizer.
+
+### Built-in highlighters
+
+`gui::widgets::highlight` ships small tokenizers for **WGSL**, **JSON** and **JavaScript/TypeScript**, plus a
+general-purpose one that takes a word list. `Palette` picks the colors (`dark()`, `light()`, or `from_theme()`
+which follows the current theme's light/dark flag); `.highlighter(lang)` returns the closure `.highlight(..)`
+takes.
+
+```rust
+use gui::widgets::highlight::{Lang, Palette};
+
+text_area(&self.code, Msg::Code)
+    .font_family("Consolas")
+    .highlight(Palette::from_theme().highlighter(Lang::Wgsl))
+```
+
+`Palette::keywords(&["SELECT", "FROM", "WHERE"])` is the general-purpose one: your words get the keyword color,
+and comments (`//`, `/* .. */`), strings and numbers are colored like everywhere. To follow `theme::apply(..)`
+at runtime, build the palette inside the closure instead:
+
+```rust
+.highlight(move |src| {
+    gui::widgets::highlight::highlight(src, Lang::Json, &gui::widgets::highlight::Palette::from_theme())
+})
+```
+
+What they color: keywords, types (`vec4<f32>`, TS primitives, names after `class`), built-ins and function
+calls, numbers (hex, exponents, `_` separators), strings (escapes, JS template literals), comments (WGSL block
+comments nest), `@attributes` / decorators, and JSON property keys vs string values. They are tokenizers, not
+parsers, and linear in the text: JS regex literals are not recognized, and template `${..}` interpolations are
+colored as part of the string. For anything richer, write your own closure (or copy `examples/shaderlab`).

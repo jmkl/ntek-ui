@@ -109,6 +109,7 @@ enum Msg {
     Name(TextField),
     Search(TextField),
     Bio(TextField),
+    Code(TextField),
     Submit,
     Site(usize),
     Theme,
@@ -262,6 +263,7 @@ struct Gallery {
     name: TextField,
     search: TextField,
     bio: TextField,
+    code: TextField,
     submitted: String,
     site: usize,
     fade: f32,
@@ -415,6 +417,16 @@ impl Gallery {
             bio: TextField::new(
                 "The quick brown fox jumps over the lazy dog.\nSecond paragraph: select with the mouse, double click a word, triple click a line.",
             ),
+            code: TextField::new(
+                r#"{
+  "name": "gallery",
+  "dark": true,
+  "windows": 3,
+  "tags": ["ui", "rust"],
+  "ratio": 0.75,
+  "note": null
+}"#,
+            ),
             submitted: "nothing yet".into(),
             site: 0,
             fade: 0.6,
@@ -531,6 +543,7 @@ impl App for Gallery {
             Msg::Name(f) => self.name = f,
             Msg::Search(f) => self.search = f,
             Msg::Bio(f) => self.bio = f,
+            Msg::Code(f) => self.code = f,
             Msg::Site(i) => self.site = i,
             Msg::Theme => t::toggle(),
             Msg::Panel => self.panel = !self.panel,
@@ -2787,6 +2800,23 @@ impl Gallery {
                         self.bio.text().chars().count(),
                         self.bio.caret()
                     ))),
+            ))
+            .child(section(
+                "Syntax highlighting",
+                "Built-in tokenizers (gui::widgets::highlight): WGSL, JSON, JavaScript, or your own word list. Edit the JSON below.",
+                div()
+                    .flex_col()
+                    .gap(2.0)
+                    .child(
+                        w::text_area(&self.code, Msg::Code)
+                            .width(area_w)
+                            .rows(8)
+                            .font_family("Consolas")
+                            .highlight(
+                                w::highlight::Palette::from_theme()
+                                    .highlighter(w::highlight::Lang::Json),
+                            ),
+                    ),
             ))
     }
 

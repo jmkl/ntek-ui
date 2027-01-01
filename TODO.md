@@ -228,3 +228,8 @@
 - [x] `window().focus()` (`WindowControl::focus`); `Action::focus` / `set_focus` take the keyboard back from a web view
 - [ ] a way for an app to swallow a key in the page (today the page keeps every key too)
 - [ ] verify on Windows: Ctrl+Tab / Ctrl+T are not eaten by WebView2 itself before the page script sees them
+
+## Built-in syntax highlighting
+- [x] `gui::widgets::highlight`: built-in tokenizers for WGSL, JSON and JavaScript/TypeScript plus a general-purpose keyword-list one; `Palette::{dark,light,from_theme}` and `.highlighter(lang)` feed `Built::highlight`; unit tests (keywords, types, strings, templates, numbers, comments, JSON keys, char boundaries); book: widgets/text-fields.md
+- [ ] verify on Windows: how the colors read in a real `text_area` (the tokenizers themselves are unit tested)
+- [ ] limits: JS regex literals are not recognized; template `` interpolations are colored as part of the string; the whole text is re-tokenized on every view
