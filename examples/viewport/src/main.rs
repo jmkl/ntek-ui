@@ -102,6 +102,10 @@ impl App for Demo {
 
     fn update(&mut self, msg: Msg) {
         match msg {
+            // this demo does not use node gizmos: ignore the handle events
+            Msg::Canvas(Event::GizmoGrabbed { .. })
+            | Msg::Canvas(Event::GizmoDragged { .. })
+            | Msg::Canvas(Event::GizmoReleased { .. }) => {}
             Msg::Canvas(Event::Select(ids)) => self.selected = ids.first().copied(),
             Msg::Canvas(Event::Transforming { changes }) => {
                 for (id, xf) in changes {

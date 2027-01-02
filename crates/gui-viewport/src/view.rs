@@ -69,6 +69,49 @@ pub enum Event {
     Undo,
     /// Ctrl+Y / Ctrl+Shift+Z while the viewport owns the keys.
     Redo,
+    /// A node gizmo handle (see [`Gizmo`]) was grabbed: the host should open
+    /// its undo gesture.
+    GizmoGrabbed {
+        /// the host's own handle id
+        handle: usize,
+    },
+    /// A grabbed node gizmo handle moved. The host turns it into new parameter
+    /// values. Sent while the pointer moves; do not make an undo step per event.
+    GizmoDragged {
+        /// the host's own handle id
+        handle: usize,
+        /// the pointer's position in canvas (image) px
+        at: P,
+    },
+    /// The grabbed node gizmo handle was released (or Esc cancelled it): the
+    /// host closes its undo gesture.
+    GizmoReleased {
+        /// the host's own handle id
+        handle: usize,
+    },
+}
+
+/// Extra on-canvas handles for a node's parameters — a gradient's stops, an
+/// iris blur's focus ellipse — drawn over the canvas and dragged back to the
+/// host, which owns the geometry and writes the resulting values. The viewport
+/// hit-tests the handles, paints them through [`Gizmo::paint`] and reports
+/// grabs/drags/releases as [`Event::GizmoGrabbed`]/[`Event::GizmoDragged`]/
+/// [`Event::GizmoReleased`]; it knows nothing about what a handle means.
+///
+/// Set one with [`Viewport::set_gizmo`]; it takes the pointer before the layer
+/// under it, like the legacy canvas's node handles did.
+pub trait Gizmo {
+    /// The handles' positions in canvas (image) px, in priority order, each
+    /// with the host's handle id.
+    fn handles(&self) -> Vec<(usize, P)>;
+    /// Paint the gizmo over the canvas. `at` maps a canvas point to window px
+    /// (the same space the other [`DrawCmd`]s use); `hot` is the handle under
+    /// the pointer, or the one being dragged.
+    fn paint(&self, at: &dyn Fn(P) -> (f32, f32), hot: Option<usize>, out: &mut Vec<DrawCmd>);
+    /// How close (window px) the pointer must be to grab a handle.
+    fn reach(&self) -> f32 {
+        10.0
+    }
 }
 
 enum Drag {
@@ -85,6 +128,8 @@ enum Drag {
         /// own placement, so a rotated layer scales in its own frame.
         frame: Option<Xform>,
     },
+    /// A node gizmo handle (see [`Gizmo`]) is being dragged.
+    Gizmo { handle: usize },
 }
 
 /// The axis-aligned box covering every given placement: the group's gizmo.
@@ -114,6 +159,10 @@ pub struct Viewport {
     drag: Drag,
     mouse: P,
     hover: Option<Handle>,
+    /// The node gizmo overlay (see [`Gizmo`]), if the host set one.
+    gizmo: Option<Rc<dyn Gizmo>>,
+    /// The gizmo handle under the pointer, or the one being dragged.
+    gizmo_hot: Option<usize>,
     dirty: bool,
     reported_zoom: f32,
     /// Scale keeps the aspect ratio (Shift inverts it while dragging). Default on.
@@ -144,12 +193,49 @@ impl Viewport {
             drag: Drag::None,
             mouse: (0.0, 0.0),
             hover: None,
+            gizmo: None,
+            gizmo_hot: None,
             dirty: false,
             reported_zoom: 0.0,
             keep_ratio: true,
             snap: true,
             fit_max: 1.0,
         }
+    }
+
+    /// Set (or clear, with `None`) the node gizmo overlay (see [`Gizmo`]). The
+    /// gizmo's handles take the pointer before the layer under them and are
+    /// painted over everything; drags on them surface as the
+    /// [`Event::GizmoGrabbed`]/[`Event::GizmoDragged`]/[`Event::GizmoReleased`]
+    /// events.
+    pub fn set_gizmo(&mut self, gizmo: Option<Rc<dyn Gizmo>>) {
+        self.gizmo = gizmo;
+        // keep `gizmo_hot` / an in-flight `Drag::Gizmo`: the host re-pushes the
+        // same logical gizmo (updated values) while a handle is being dragged,
+        // and handle ids are stable, so the drag must survive the swap.
+        if self.gizmo.is_none() {
+            self.gizmo_hot = None;
+            if let Drag::Gizmo { .. } = self.drag {
+                self.drag = Drag::None;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// The node gizmo handle under the pointer (window px), if any: the closest
+    /// within [`Gizmo::reach`], the earlier one when they overlap.
+    fn gizmo_pick(&self, p: P) -> Option<usize> {
+        let g = self.gizmo.as_ref()?;
+        let reach = g.reach();
+        let mut best: Option<(usize, f32)> = None;
+        for &(h, cp) in &g.handles() {
+            let q = self.view.to_screen(cp);
+            let d = (q.0 - p.0).hypot(q.1 - p.1);
+            if d <= reach && best.is_none_or(|(_, bd)| d + 0.5 < bd) {
+                best = Some((h, d));
+            }
+        }
+        best.map(|(h, _)| h)
     }
 
     /// The canvas size, image px.
@@ -403,6 +489,14 @@ impl Viewport {
         self.settle();
         self.mouse = p;
         let img = self.view.to_image(p);
+        // a node gizmo handle (gradient stop, iris focus, ...) wins over
+        // everything: it edits a node's parameters, not the layer placement
+        if let Some(h) = self.gizmo_pick(p) {
+            self.drag = Drag::Gizmo { handle: h };
+            self.gizmo_hot = Some(h);
+            self.dirty = true;
+            return Some(Event::GizmoGrabbed { handle: h });
+        }
         // a scale/rotate handle of the selection's gizmo wins over picking:
         // transform the whole selection through it
         if let Some(frame) = self.gizmo_frame() {
@@ -463,6 +557,10 @@ impl Viewport {
                 self.dirty = true;
                 None
             }
+            Drag::Gizmo { handle } => Some(Event::GizmoDragged {
+                handle: *handle,
+                at: img,
+            }),
             Drag::Transform {
                 g,
                 ids,
@@ -586,6 +684,10 @@ impl Viewport {
                 self.also.clear();
                 Some(Event::Select(Vec::new()))
             }
+            Drag::Gizmo { handle } => {
+                self.gizmo_hot = None;
+                Some(Event::GizmoReleased { handle })
+            }
             _ => None,
         }
     }
@@ -605,6 +707,12 @@ impl Viewport {
                 self.view.origin = origin;
                 None
             }
+            // Esc while dragging a node handle just lets go of it: the values
+            // already written stay (the host closes the gesture on release)
+            Drag::Gizmo { handle } => {
+                self.gizmo_hot = None;
+                Some(Event::GizmoReleased { handle })
+            }
             Drag::None => None,
         }
     }
@@ -615,6 +723,14 @@ impl Viewport {
         if h != self.hover {
             self.hover = h;
             self.dirty = true;
+        }
+        // the node gizmo handle under the pointer (kept while it is dragged)
+        if !matches!(self.drag, Drag::Gizmo { .. }) {
+            let g = self.gizmo_pick(p);
+            if g != self.gizmo_hot {
+                self.gizmo_hot = g;
+                self.dirty = true;
+            }
         }
     }
 
@@ -985,6 +1101,15 @@ fn paint(s: &Viewport, rect: Rect, out: &mut Vec<DrawCmd>) {
                 });
             }
         }
+    }
+    // the node gizmo overlay (gradient stops, iris focus, ...), on top of the
+    // layers and the transform gizmo; the host paints it through the callback
+    if let Some(g) = &s.gizmo {
+        let at = |p: P| {
+            let q = s.view.to_screen(p);
+            (rect.x + q.0, rect.y + q.1)
+        };
+        g.paint(&at, s.gizmo_hot, out);
     }
     out.push(DrawCmd::PopClip);
 }
@@ -1368,5 +1493,57 @@ mod tests {
         v.select(Some(2));
         v.set_layers(vec![LayerBox::new(1, Xform::from_rect(0.0, 0.0, 5.0, 5.0))]);
         assert_eq!(v.selected(), None);
+    }
+
+    /// A stand-in node gizmo: a set of handles, no painting.
+    struct DotGizmo(Vec<(usize, P)>);
+    impl Gizmo for DotGizmo {
+        fn handles(&self) -> Vec<(usize, P)> {
+            self.0.clone()
+        }
+        fn paint(&self, _at: &dyn Fn(P) -> (f32, f32), _hot: Option<usize>, _out: &mut Vec<DrawCmd>) {
+        }
+        fn reach(&self) -> f32 {
+            10.0
+        }
+    }
+
+    #[test]
+    fn a_node_gizmo_handle_is_grabbed_dragged_and_released() {
+        let mut v = vp();
+        // a handle at (150, 150), which also sits over layer 2
+        v.set_gizmo(Some(Rc::new(DotGizmo(vec![(7, (150.0, 150.0))]))));
+        let e = v.pointer_down((150.0, 150.0), (1000.0, 500.0), none());
+        assert_eq!(e, Some(Event::GizmoGrabbed { handle: 7 }));
+        assert!(matches!(v.drag, Drag::Gizmo { handle: 7 }));
+        // the layer under the handle is NOT selected by this press
+        assert!(v.selection().is_empty());
+        let e = v.pointer_drag((180.0, 160.0), none());
+        assert_eq!(e, Some(Event::GizmoDragged {
+            handle: 7,
+            at: (180.0, 160.0)
+        }));
+        // re-pushing the (updated) gizmo keeps the drag alive
+        v.set_gizmo(Some(Rc::new(DotGizmo(vec![(7, (180.0, 160.0))]))));
+        assert!(matches!(v.drag, Drag::Gizmo { handle: 7 }));
+        assert_eq!(v.pointer_up(), Some(Event::GizmoReleased { handle: 7 }));
+    }
+
+    #[test]
+    fn a_press_away_from_a_gizmo_handle_falls_through_to_the_layer() {
+        let mut v = vp();
+        v.set_gizmo(Some(Rc::new(DotGizmo(vec![(7, (150.0, 150.0))]))));
+        // (20, 20) is over layer 1 only, far from the handle
+        let e = v.pointer_down((20.0, 20.0), (1000.0, 500.0), none());
+        assert_eq!(e, Some(Event::Select(vec![1])));
+    }
+
+    #[test]
+    fn escape_ends_a_gizmo_drag() {
+        let mut v = vp();
+        v.set_gizmo(Some(Rc::new(DotGizmo(vec![(7, (150.0, 150.0))]))));
+        v.pointer_down((150.0, 150.0), (1000.0, 500.0), none());
+        assert_eq!(v.cancel(), Some(Event::GizmoReleased { handle: 7 }));
+        assert!(matches!(v.drag, Drag::None));
     }
 }

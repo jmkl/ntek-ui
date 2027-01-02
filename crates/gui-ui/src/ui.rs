@@ -3845,8 +3845,13 @@ impl<A: App> Ui<A> {
         }
         // a text field in focus owns the keys it uses (cursor keys, editing, Enter): they reach
         // it before any shortcut, even a `.typing()` one. Dialog > field > the rest.
+        //
+        // The handler runs here (and may have side effects) even when it produces no
+        // message; the bubble pass below must not call that same node a second time.
+        let mut typed_on: Option<NodeKey> = None;
         if self.typing() {
             let msg = self.focused.and_then(|fk| {
+                typed_on = Some(fk);
                 let (_, path) = self.find(fk)?;
                 let n = path.last()?;
                 gui_core::set_handler_size((n.rect.w, n.rect.h));
@@ -3868,6 +3873,9 @@ impl<A: App> Ui<A> {
         let msg = {
             let path = self.key_path();
             bubble(&path, |n| {
+                if typed_on == Some(n.key) {
+                    return None;
+                }
                 gui_core::set_handler_size((n.rect.w, n.rect.h));
                 n.handlers.key.as_ref().and_then(|h| h(&ke))
             })

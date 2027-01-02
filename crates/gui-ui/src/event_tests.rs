@@ -3938,3 +3938,45 @@ fn own_keys_keeps_every_key_from_the_app() {
     h.send(Event::Char('q'));
     assert_eq!(h.log().last().copied(), Some("char q"));
 }
+
+thread_local! {
+    /// Nodes whose key handler ran (in order), for the single-delivery test.
+    static KEY_LOG: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn side_effect_key_view(_: &Probe) -> Element<String> {
+    root()
+        .on_key_down(|_| {
+            KEY_LOG.with(|l| l.borrow_mut().push("root"));
+            None
+        })
+        .child(
+            div()
+                .w(px(100.0))
+                .h(px(100.0))
+                .name("field")
+                .focusable()
+                .on_char(|_| None)
+                .on_key_down(|_| {
+                    KEY_LOG.with(|l| l.borrow_mut().push("field"));
+                    None
+                }),
+        )
+}
+
+/// Regression: a focused element with an `on_char` handler (so `typing()` is true) used to
+/// receive every key twice when its `on_key_down` returned `None` after doing its own work:
+/// once in the typing branch and again in the bubble pass. Menus and other self-contained
+/// views advance their cursor by two rows per arrow press because of that.
+#[test]
+fn a_focused_typing_element_sees_an_unhandled_key_once() {
+    let mut h = H::new(side_effect_key_view);
+    h.ui.focus_named("field");
+    KEY_LOG.with(|l| l.borrow_mut().clear());
+    h.key(Key::Down);
+    assert_eq!(
+        KEY_LOG.with(|l| std::mem::take(&mut *l.borrow_mut())),
+        ["field", "root"],
+        "the focused handler runs once, and unhandled keys still bubble to ancestors once"
+    );
+}

@@ -55,4 +55,4 @@ pub use geom::{
     GRAB, Gesture, Handle, MIN_SIZE, Mods, P, ROTATE_OFFSET, SCALE_HANDLES, View, Xform, ZOOM_MAX,
     ZOOM_MIN, handle_pos, hit, snap_delta, snap_move,
 };
-pub use view::{Event, ImageView, LayerBox, Viewport};
+pub use view::{Event, Gizmo, ImageView, LayerBox, Viewport};

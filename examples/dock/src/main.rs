@@ -125,6 +125,10 @@ impl App for Shell {
 
     fn update(&mut self, msg: Msg) {
         match msg {
+            // this demo does not use node gizmos: ignore the handle events
+            Msg::Canvas(Event::GizmoGrabbed { .. })
+            | Msg::Canvas(Event::GizmoDragged { .. })
+            | Msg::Canvas(Event::GizmoReleased { .. }) => {}
             Msg::Dock(m) => self.ws.apply(&m),
             Msg::Save => self.saved = Some(self.ws.snapshot()),
             Msg::Restore => {
