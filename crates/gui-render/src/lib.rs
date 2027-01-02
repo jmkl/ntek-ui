@@ -123,6 +123,15 @@ enum Kind {
 
 struct ImageEntry {
     bind_group: wgpu::BindGroup,
+    tex: wgpu::Texture,
+    w: u32,
+    h: u32,
+    /// The CPU pixels the texture was last written from (empty for an external
+    /// GPU texture): a new `Arc` under a cached id rewrites the texture in
+    /// place instead of creating a new one, so streaming pictures (a canvas
+    /// drag preview) do not churn the cache.
+    buffer: std::sync::Arc<Vec<u8>>,
+    /// `Gpu::frame_no` when last drawn, for eviction
     used: u64,
 }
 
@@ -469,13 +478,58 @@ impl Gpu {
 
     /// Upload `img` if not cached (RGBA8, straight alpha, non-sRGB view like the surface).
     fn ensure_image(&mut self, img: &gui_core::Image) {
+        enum Act {
+            None,
+            Update,
+            New,
+        }
+        let bytes = img.width as usize * img.height as usize * 4;
+        let act = {
+            match self.images.get(&img.id) {
+                None => Act::New,
+                Some(e) if img.width != e.w || img.height != e.h => Act::New,
+                Some(e) if std::sync::Arc::ptr_eq(&e.buffer, &img.rgba) => Act::None,
+                // a new pixel buffer under a cached id: rewrite the texture
+                Some(e) if !e.buffer.is_empty() && e.buffer.len() == bytes => Act::Update,
+                // an external GPU texture (no CPU copy behind it): leave it alone
+                Some(_) => Act::None,
+            }
+        };
         if let Some(e) = self.images.get_mut(&img.id) {
             e.used = self.frame_no;
+        }
+        if let Act::Update = act {
+            let e = self.images.get(&img.id).unwrap();
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &e.tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &img.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(img.width * 4),
+                    rows_per_image: Some(img.height),
+                },
+                wgpu::Extent3d {
+                    width: img.width,
+                    height: img.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.images.get_mut(&img.id).unwrap().buffer = img.rgba.clone();
             return;
         }
-        let tex = if let Some(ext) = take_external_texture(img.id) {
-            ext
-        } else {
+        if let Act::None = act {
+            return;
+        }
+        let external = take_external_texture(img.id);
+        let is_external = external.is_some();
+        let tex = match external {
+            Some(ext) => ext,
+            None => {
             if img.rgba.is_empty() {
                 return;
             }
@@ -509,7 +563,13 @@ impl Gpu {
                 },
                 extent,
             );
-            tex
+                tex
+            }
+        };
+        let buffer = if is_external {
+            std::sync::Arc::new(Vec::new())
+        } else {
+            img.rgba.clone()
         };
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -530,6 +590,10 @@ impl Gpu {
             img.id,
             ImageEntry {
                 bind_group,
+                tex,
+                w: img.width,
+                h: img.height,
+                buffer,
                 used: self.frame_no,
             },
         );

@@ -220,6 +220,7 @@ pub fn sortable<M: Clone + 'static>(
         wrap: Rc::new(wrap),
         items: Vec::new(),
         own_handle: Vec::new(),
+        headers: Vec::new(),
         gap: 1.0,
         horizontal: false,
         handle: true,
@@ -235,6 +236,10 @@ pub struct Sortable<M> {
     items: Vec<Element<M>>,
     /// per item: it brings its own drag handle ([`Sortable::item_with`])
     own_handle: Vec<bool>,
+    /// per item: a row painted just *before* it ([`Sortable::headers`]) — a
+    /// group heading, say. Painted, but not a sortable item: no rect goes into
+    /// the drop maths and the move indices stay the item indices.
+    headers: Vec<Option<Element<M>>>,
     gap: f32,
     horizontal: bool,
     handle: bool,
@@ -311,6 +316,16 @@ impl<M: Clone + 'static> Sortable<M> {
         self
     }
 
+    /// A row painted just **before** each item, parallel to them: `headers[i]`
+    /// is the row above item `i` (`None`: nothing). It is a heading, not a
+    /// sortable item — it is not draggable, no rect of it enters the drop
+    /// maths, and the move indices stay the item indices. A shorter list (or
+    /// none) simply heads the first few items and nothing more.
+    pub fn headers(mut self, h: Vec<Option<Element<M>>>) -> Self {
+        self.headers = h;
+        self
+    }
+
     /// Space between items, scale units (default 1).
     pub fn gap(mut self, g: f32) -> Self {
         self.gap = g;
@@ -379,7 +394,12 @@ impl<M: Clone + 'static> From<Sortable<M>> for Element<M> {
         } else {
             col.flex_col()
         };
+        let mut headers = s.headers.into_iter();
         for (i, item) in s.items.into_iter().enumerate() {
+            // this item's heading (a group header): painted, but not sortable
+            if let Some(Some(h)) = headers.next() {
+                col = col.child(h);
+            }
             let rects = s.state.rects.clone();
             let own = s.own_handle[i];
             let folded = drag_set.contains(&i);

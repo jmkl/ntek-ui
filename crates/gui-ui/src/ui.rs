@@ -4505,6 +4505,11 @@ impl<A: App> Ui<A> {
             }
         }
 
+        // `request_rebuild()` from a paint handler (state changed outside
+        // `update`, e.g. a background result landing) rebuilds the view too
+        if gui_core::take_rebuild() {
+            self.needs_rebuild = true;
+        }
         // `view()` can depend on the window size (responsive layouts)
         if (w, h) != self.layout_size {
             self.needs_rebuild = true;

@@ -642,6 +642,25 @@ pub fn take_repaint() -> bool {
     REPAINT.with(|c| c.replace(false))
 }
 
+thread_local! {
+    static REBUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Ask for `view()` to run again on the next paint — a stronger request than
+/// [`request_repaint`], which only repaints the retained tree. Use it when
+/// something changed *outside* `update` that the retained toolbar/bottom bar
+/// also has to reflect (a background result landing during a paint, for
+/// instance): the app's `view` rebuilds, so every element sees the new state.
+/// The UI calls [`take_rebuild`] at the start of every paint.
+pub fn request_rebuild() {
+    REBUILD.with(|c| c.set(true));
+}
+
+/// Whether `request_rebuild` was called since the last call (clears the flag).
+pub fn take_rebuild() -> bool {
+    REBUILD.with(|c| c.replace(false))
+}
+
 /// Record the modifier state (the UI does this for every event that carries one).
 pub fn set_modifiers(m: Modifiers) {
     MODS.with(|c| c.set(m));
