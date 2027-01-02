@@ -11,7 +11,7 @@ use gui_ui::{Element, Plugin};
 
 use crate::geom::{
     Gesture, Handle, Mods, P, SCALE_HANDLES, View, Xform, ZOOM_MAX, ZOOM_MIN, handle_pos, hit,
-    snap_move,
+    snap_move, MIN_SIZE,
 };
 
 /// A layer as the viewport needs to know it: where it is, and whether it may be touched.
@@ -41,36 +41,60 @@ impl LayerBox {
 }
 
 /// What the user did. Turn these into messages with [`ImageView::on_event`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// The user clicked a layer (`Some`) or empty space (`None`). The viewport has already
-    /// changed its own selection; mirror it in the layer list.
-    Select(Option<u64>),
-    /// A layer is being dragged right now. Recomposite for a live preview, but do not make an
-    /// undo step: wait for [`Event::Committed`]. Also sent when Esc puts a layer back.
+    /// The selection changed (a click, a shift-click toggle, or a deselect on
+    /// empty space). Carries the whole selection — the anchor layer first,
+    /// then the extras. The viewport has already changed its own selection;
+    /// mirror it in the layer list.
+    Select(Vec<u64>),
+    /// Layers are being dragged right now (one entry per moved layer, so a
+    /// multi-selection transform reports all of them). Recomposite for a live
+    /// preview, but do not make an undo step: wait for [`Event::Committed`].
+    /// Also sent when Esc puts the layers back.
     Transforming {
-        /// which layer
-        id: u64,
-        /// where it is now
-        xf: Xform,
+        /// per layer: `(id, where it is now)`
+        changes: Vec<(u64, Xform)>,
     },
-    /// A transform finished (pointer released, or an arrow-key nudge). One undo step.
+    /// A transform finished (pointer released, or an arrow-key nudge): one
+    /// entry per moved layer. One undo step.
     Committed {
-        /// which layer
-        id: u64,
-        /// where it was before the gesture
-        before: Xform,
-        /// where it is now
-        after: Xform,
+        /// per layer: `(id, where it was before the gesture, where it is now)`
+        changes: Vec<(u64, Xform, Xform)>,
     },
     /// The zoom changed (wheel, fit, 1:1, ...): refresh the "100 %" label.
     Zoomed(f32),
+    /// Ctrl+Z while the viewport owns the keys: the app's keymap never sees
+    /// it (see `own_keys`), so surface it here for the host to undo.
+    Undo,
+    /// Ctrl+Y / Ctrl+Shift+Z while the viewport owns the keys.
+    Redo,
 }
 
 enum Drag {
     None,
     Pan { from: P, origin: P, moved: bool },
-    Transform { g: Gesture, id: u64 },
+    Transform {
+        g: Gesture,
+        /// the layers the transform acts on (selected, visible, unlocked)
+        ids: Vec<u64>,
+        /// their placements when the drag began (parallel to `ids`)
+        starts: Vec<Xform>,
+        /// `Some`: the gesture runs on this box — the union of the selection
+        /// (several layers selected). `None`: it runs on the single layer's
+        /// own placement, so a rotated layer scales in its own frame.
+        frame: Option<Xform>,
+    },
+}
+
+/// The axis-aligned box covering every given placement: the group's gizmo.
+fn union_box(xfs: &[Xform]) -> Xform {
+    let mut b = xfs[0].bounds();
+    for x in &xfs[1..] {
+        let c = x.bounds();
+        b = (b.0.min(c.0), b.1.min(c.1), b.2.max(c.2), b.3.max(c.3));
+    }
+    Xform::from_rect(b.0, b.1, b.2 - b.0, b.3 - b.1)
 }
 
 /// The viewport's state. Reach it with [`ImageView::with`].
@@ -78,7 +102,12 @@ pub struct Viewport {
     canvas: (f32, f32),
     image: Option<Image>,
     layers: Vec<LayerBox>,
+    /// The anchor layer of the selection (the one whose box the Layer list
+    /// shows as primary); `None` when nothing is selected.
     selected: Option<u64>,
+    /// Extra selected layers beyond the anchor, in the order they were added
+    /// (shift-clicks). The selection is `selected` + `also`.
+    also: Vec<u64>,
     view: View,
     size: (f32, f32),
     fit_pending: bool,
@@ -105,6 +134,7 @@ impl Viewport {
             image: None,
             layers: Vec::new(),
             selected: None,
+            also: Vec::new(),
             view: View {
                 origin: (0.0, 0.0),
                 zoom: 1.0,
@@ -144,12 +174,11 @@ impl Viewport {
     /// The layers, bottom first (the last is on top and is picked first).
     pub fn set_layers(&mut self, layers: Vec<LayerBox>) {
         self.layers = layers;
-        if self
-            .selected
-            .is_some_and(|s| !self.layers.iter().any(|l| l.id == s))
-        {
+        let gone = |id: u64| !self.layers.iter().any(|l| l.id == id);
+        if self.selected.is_some_and(|s| gone(s)) {
             self.selected = None;
         }
+        self.also.retain(|s| !gone(*s));
         self.dirty = true;
     }
 
@@ -158,17 +187,67 @@ impl Viewport {
         &self.layers
     }
 
-    /// Select a layer (or none), as the layer list does.
+    /// Select a single layer (or none), as the layer list does; any
+    /// multi-selection is dropped.
     pub fn select(&mut self, id: Option<u64>) {
-        if self.selected != id {
+        if self.selected != id || !self.also.is_empty() {
             self.selected = id;
+            self.also.clear();
             self.dirty = true;
         }
     }
 
-    /// The selected layer.
+    /// Select `primary` plus the extra `also` layers (a multi-selection),
+    /// keeping ids that no longer have a layer out of the selection.
+    pub fn set_selection(&mut self, primary: Option<u64>, also: &[u64]) {
+        let live = |id: u64| self.layers.iter().any(|l| l.id == id);
+        let primary = primary.filter(|&p| live(p));
+        let mut also: Vec<u64> = also
+            .iter()
+            .copied()
+            .filter(|&a| live(a) && Some(a) != primary)
+            .collect();
+        also.dedup();
+        if self.selected != primary || self.also != also {
+            self.selected = primary;
+            self.also = also;
+            self.dirty = true;
+        }
+    }
+
+    /// The selected layer (the anchor).
     pub fn selected(&self) -> Option<u64> {
         self.selected
+    }
+
+    /// The whole selection: the anchor first, then the extras.
+    pub fn selection(&self) -> Vec<u64> {
+        self.selected
+            .into_iter()
+            .chain(self.also.iter().copied())
+            .collect()
+    }
+
+    /// Whether `id` is part of the selection.
+    pub fn is_selected(&self, id: u64) -> bool {
+        self.selected == Some(id) || self.also.contains(&id)
+    }
+
+    /// Shift-click toggle, mirroring the layer list's shift-select: dropping
+    /// the anchor promotes the most recent extra; dropping an extra removes
+    /// it; adding to a non-empty selection appends; adding to an empty one
+    /// makes the layer the anchor.
+    fn toggle_selected(&mut self, id: u64) {
+        if self.selected == Some(id) {
+            self.selected = self.also.pop();
+        } else if let Some(pos) = self.also.iter().position(|&u| u == id) {
+            self.also.remove(pos);
+        } else if self.selected.is_some() {
+            self.also.push(id);
+        } else {
+            self.selected = Some(id);
+        }
+        self.dirty = true;
     }
 
     /// Where a layer is. A drag in progress is included.
@@ -254,11 +333,6 @@ impl Viewport {
         }
     }
 
-    fn selected_box(&self) -> Option<&LayerBox> {
-        let id = self.selected?;
-        self.layers.iter().find(|l| l.id == id)
-    }
-
     fn pick(&self, img: P) -> Option<&LayerBox> {
         self.layers
             .iter()
@@ -266,36 +340,100 @@ impl Viewport {
             .find(|l| l.visible && l.xf.contains(img))
     }
 
+    /// The selected layers a transform can act on: visible and unlocked, in
+    /// stack order.
+    fn transformable(&self) -> Vec<u64> {
+        self.layers
+            .iter()
+            .filter(|l| l.visible && !l.locked && self.is_selected(l.id))
+            .map(|l| l.id)
+            .collect()
+    }
+
+    /// The frame the transform gizmo sits on: the single selected layer's own
+    /// box (so a rotated layer's gizmo stays aligned with it), or the union
+    /// box of the transformable selection. `None` when nothing selected can
+    /// be transformed — no gizmo is drawn and no handle is grabbed.
+    fn gizmo_frame(&self) -> Option<Xform> {
+        let ids = self.transformable();
+        let xfs: Vec<Xform> = ids
+            .iter()
+            .filter_map(|id| self.layers.iter().find(|l| l.id == *id).map(|l| l.xf))
+            .collect();
+        if xfs.is_empty() {
+            return None;
+        }
+        Some(if xfs.len() == 1 {
+            xfs[0]
+        } else {
+            union_box(&xfs)
+        })
+    }
+
+    /// Begin dragging the transformable selection with handle `h`, the
+    /// pointer at image point `img`. One layer: the gesture runs on its own
+    /// placement; several: on their union box, and the result is spread over
+    /// every layer.
+    fn transform_drag(&self, h: Handle, img: P) -> Drag {
+        let ids = self.transformable();
+        let starts: Vec<Xform> = ids
+            .iter()
+            .filter_map(|id| self.layers.iter().find(|l| l.id == *id).map(|l| l.xf))
+            .collect();
+        if ids.len() == 1 {
+            Drag::Transform {
+                g: Gesture::new(h, starts[0], img),
+                ids,
+                starts,
+                frame: None,
+            }
+        } else {
+            let frame = union_box(&starts);
+            Drag::Transform {
+                g: Gesture::new(h, frame, img),
+                ids,
+                starts,
+                frame: Some(frame),
+            }
+        }
+    }
+
     fn pointer_down(&mut self, p: P, size: (f32, f32), mods: Modifiers) -> Option<Event> {
         self.size = size;
         self.settle();
         self.mouse = p;
         let img = self.view.to_image(p);
-        if let Some(l) = self
-            .selected_box()
-            .filter(|l| !l.locked && l.visible)
-            .copied()
-        {
-            if let Some(h) = hit(&l.xf, &self.view, p) {
-                self.drag = Drag::Transform {
-                    g: Gesture::new(h, l.xf, img),
-                    id: l.id,
-                };
-                return None;
+        // a scale/rotate handle of the selection's gizmo wins over picking:
+        // transform the whole selection through it
+        if let Some(frame) = self.gizmo_frame() {
+            if let Some(h) = hit(&frame, &self.view, p) {
+                if matches!(h, Handle::Scale(..) | Handle::Rotate) {
+                    self.drag = self.transform_drag(h, img);
+                    return None;
+                }
             }
         }
         if let Some(l) = self.pick(img).copied() {
-            let changed = self.selected != Some(l.id);
-            self.selected = Some(l.id);
-            self.dirty = true;
-            if !l.locked {
-                self.drag = Drag::Transform {
-                    g: Gesture::new(Handle::Move, l.xf, img),
-                    id: l.id,
-                };
+            let before = self.selection();
+            if mods.shift {
+                self.toggle_selected(l.id);
+            } else if !self.is_selected(l.id) {
+                self.selected = Some(l.id);
+                self.also.clear();
+                self.dirty = true;
             }
-            let _ = mods;
-            return changed.then_some(Event::Select(Some(l.id)));
+            // pressing a layer that is already selected keeps the selection,
+            // so the drag carries the whole group, Photoshop-style; shift
+            // belongs to the selection (toggle), it never starts a drag
+            if !mods.shift
+                && self.is_selected(l.id)
+                && !l.locked
+                && !self.transformable().is_empty()
+            {
+                self.drag = self.transform_drag(Handle::Move, img);
+            }
+            let after = self.selection();
+            return (after != before).then_some(Event::Select(after));
         }
         self.drag = Drag::Pan {
             from: p,
@@ -308,7 +446,9 @@ impl Viewport {
     fn pointer_drag(&mut self, p: P, mods: Modifiers) -> Option<Event> {
         self.mouse = p;
         let img = self.view.to_image(p);
-        match &mut self.drag {
+        // take the drag out of the borrow: the transform arm writes layers
+        let mut drag = std::mem::replace(&mut self.drag, Drag::None);
+        let event = match &mut drag {
             Drag::None => None,
             Drag::Pan {
                 from,
@@ -323,37 +463,128 @@ impl Viewport {
                 self.dirty = true;
                 None
             }
-            Drag::Transform { g, id } => {
-                let (g, id) = (*g, *id);
+            Drag::Transform {
+                g,
+                ids,
+                starts,
+                frame,
+            } => {
+                let (g, ids, starts, frame) = (*g, ids.clone(), starts.clone(), *frame);
                 let m = Mods {
                     shift: mods.shift,
                     alt: mods.alt,
                 };
-                let mut xf = g.apply(img, m, self.keep_ratio);
-                if self.snap && g.handle == Handle::Move && !mods.ctrl {
-                    xf = snap_move(xf, self.canvas.0, self.canvas.1, SNAP_PX / self.view.zoom);
+                match frame {
+                    None => {
+                        let id = ids[0];
+                        let mut xf = g.apply(img, m, self.keep_ratio);
+                        if self.snap && g.handle == Handle::Move && !mods.ctrl {
+                            xf = snap_move(
+                                xf,
+                                self.canvas.0,
+                                self.canvas.1,
+                                SNAP_PX / self.view.zoom,
+                            );
+                        }
+                        self.set_xform(id, xf);
+                        Some(Event::Transforming {
+                            changes: vec![(id, xf)],
+                        })
+                    }
+                    Some(frame) => {
+                        let res = g.apply(img, m, self.keep_ratio);
+                        let mut changes = Vec::with_capacity(ids.len());
+                        match g.handle {
+                            Handle::Move => {
+                                let mut res = res;
+                                if self.snap && !mods.ctrl {
+                                    res = snap_move(
+                                        res,
+                                        self.canvas.0,
+                                        self.canvas.1,
+                                        SNAP_PX / self.view.zoom,
+                                    );
+                                }
+                                let (dx, dy) = (res.cx - frame.cx, res.cy - frame.cy);
+                                for (&id, s0) in ids.iter().zip(&starts) {
+                                    let xf = Xform {
+                                        cx: s0.cx + dx,
+                                        cy: s0.cy + dy,
+                                        ..*s0
+                                    };
+                                    self.set_xform(id, xf);
+                                    changes.push((id, xf));
+                                }
+                            }
+                            Handle::Rotate => {
+                                let drot = res.rot - frame.rot;
+                                let (sr, cr) = drot.sin_cos();
+                                for (&id, s0) in ids.iter().zip(&starts) {
+                                    let (dx, dy) = (s0.cx - frame.cx, s0.cy - frame.cy);
+                                    let xf = Xform {
+                                        cx: frame.cx + dx * cr - dy * sr,
+                                        cy: frame.cy + dx * sr + dy * cr,
+                                        rot: s0.rot + drot,
+                                        ..*s0
+                                    };
+                                    self.set_xform(id, xf);
+                                    changes.push((id, xf));
+                                }
+                            }
+                            Handle::Scale(sx, sy) => {
+                                let kx = res.w / frame.w.max(f32::EPSILON);
+                                let ky = res.h / frame.h.max(f32::EPSILON);
+                                // the point that stays put: the opposite
+                                // handle, or the center with Alt
+                                let anchor = if mods.alt {
+                                    (frame.cx, frame.cy)
+                                } else {
+                                    frame.point((
+                                        -sx as f32 * frame.w / 2.0,
+                                        -sy as f32 * frame.h / 2.0,
+                                    ))
+                                };
+                                for (&id, s0) in ids.iter().zip(&starts) {
+                                    let xf = Xform {
+                                        cx: anchor.0 + (s0.cx - anchor.0) * kx,
+                                        cy: anchor.1 + (s0.cy - anchor.1) * ky,
+                                        w: (s0.w * kx).max(MIN_SIZE),
+                                        h: (s0.h * ky).max(MIN_SIZE),
+                                        rot: s0.rot,
+                                    };
+                                    self.set_xform(id, xf);
+                                    changes.push((id, xf));
+                                }
+                            }
+                        }
+                        Some(Event::Transforming { changes })
+                    }
                 }
-                self.set_xform(id, xf);
-                Some(Event::Transforming { id, xf })
             }
-        }
+        };
+        self.drag = drag;
+        event
     }
 
     fn pointer_up(&mut self) -> Option<Event> {
         self.dirty = true;
         match std::mem::replace(&mut self.drag, Drag::None) {
-            Drag::Transform { g, id } => {
-                let after = self.xform(id)?;
-                (after != g.start).then_some(Event::Committed {
-                    id,
-                    before: g.start,
-                    after,
-                })
+            Drag::Transform { ids, starts, .. } => {
+                let mut changes = Vec::new();
+                for (&id, s0) in ids.iter().zip(&starts) {
+                    if let Some(after) = self.xform(id) {
+                        if after != *s0 {
+                            changes.push((id, *s0, after));
+                        }
+                    }
+                }
+                (!changes.is_empty()).then_some(Event::Committed { changes })
             }
-            Drag::Pan { moved: false, .. } if self.selected.is_some() => {
+            Drag::Pan { moved: false, .. } if !self.selection().is_empty() => {
                 // a click on empty canvas deselects
                 self.selected = None;
-                Some(Event::Select(None))
+                self.also.clear();
+                Some(Event::Select(Vec::new()))
             }
             _ => None,
         }
@@ -362,9 +593,13 @@ impl Viewport {
     fn cancel(&mut self) -> Option<Event> {
         self.dirty = true;
         match std::mem::replace(&mut self.drag, Drag::None) {
-            Drag::Transform { g, id } => {
-                self.set_xform(id, g.start);
-                Some(Event::Transforming { id, xf: g.start })
+            Drag::Transform { ids, starts, .. } => {
+                let mut changes = Vec::new();
+                for (&id, s0) in ids.iter().zip(&starts) {
+                    self.set_xform(id, *s0);
+                    changes.push((id, *s0));
+                }
+                Some(Event::Transforming { changes })
             }
             Drag::Pan { origin, .. } => {
                 self.view.origin = origin;
@@ -376,10 +611,7 @@ impl Viewport {
 
     fn pointer_move(&mut self, p: P) {
         self.mouse = p;
-        let h = self
-            .selected_box()
-            .filter(|l| !l.locked && l.visible)
-            .and_then(|l| hit(&l.xf, &self.view, p));
+        let h = self.gizmo_frame().and_then(|f| hit(&f, &self.view, p));
         if h != self.hover {
             self.hover = h;
             self.dirty = true;
@@ -403,6 +635,19 @@ impl Viewport {
     }
 
     fn key_down(&mut self, k: &KeyEvent) -> Option<Event> {
+        if k.mods.ctrl && !k.mods.alt {
+            match k.key {
+                Key::Char('z') | Key::Char('Z') => {
+                    return Some(if k.mods.shift {
+                        Event::Redo
+                    } else {
+                        Event::Undo
+                    });
+                }
+                Key::Char('y') | Key::Char('Y') => return Some(Event::Redo),
+                _ => {}
+            }
+        }
         let step = if k.mods.shift { 10.0 } else { 1.0 };
         let nudge = match k.key {
             Key::Left => Some((-step, 0.0)),
@@ -412,18 +657,25 @@ impl Viewport {
             _ => None,
         };
         if let Some((dx, dy)) = nudge {
-            let l = self.selected_box().filter(|l| !l.locked).copied()?;
-            let after = Xform {
-                cx: l.xf.cx + dx,
-                cy: l.xf.cy + dy,
-                ..l.xf
-            };
-            self.set_xform(l.id, after);
-            return Some(Event::Committed {
-                id: l.id,
-                before: l.xf,
-                after,
-            });
+            // nudge the whole selection, one layer at a time
+            let ids = self.transformable();
+            if ids.is_empty() {
+                return None;
+            }
+            let mut changes = Vec::with_capacity(ids.len());
+            for id in ids {
+                let Some(l) = self.layers.iter().find(|l| l.id == id).copied() else {
+                    continue;
+                };
+                let after = Xform {
+                    cx: l.xf.cx + dx,
+                    cy: l.xf.cy + dy,
+                    ..l.xf
+                };
+                self.set_xform(id, after);
+                changes.push((id, l.xf, after));
+            }
+            return (!changes.is_empty()).then_some(Event::Committed { changes });
         }
         match k.key {
             Key::Escape => self.cancel(),
@@ -449,8 +701,9 @@ impl Viewport {
 }
 
 /// An image viewport: pan, zoom, a checkerboard under the canvas, and a transform gizmo on the
-/// selected layer. It owns its [`Viewport`] state; clone the handle to keep one in the app and
-/// put another on an element:
+/// selection (shift-click adds layers to it; the gizmo then covers the whole selection and
+/// transforms it as one group). It owns its [`Viewport`] state; clone the handle to keep one in
+/// the app and put another on an element:
 ///
 /// ```ignore
 /// // in the app's state
@@ -671,24 +924,33 @@ fn paint(s: &Viewport, rect: Rect, out: &mut Vec<DrawCmd>) {
         border_color: t::border_hi(),
     });
 
-    if let Some(l) = s.selected_box().filter(|l| l.visible) {
+    // selection: an outline around every selected layer, and the transform
+    // gizmo over the transformable selection (a single layer: its own box)
+    let sel: Vec<&LayerBox> = s
+        .layers
+        .iter()
+        .filter(|l| l.visible && s.is_selected(l.id))
+        .collect();
+    if !sel.is_empty() {
         let at = |p: P| {
             let q = s.view.to_screen(p);
             (rect.x + q.0, rect.y + q.1)
         };
-        let c = l.xf.corners();
-        let col = if l.locked { t::muted() } else { accent };
-        for i in 0..4 {
-            line(out, at(c[i]), at(c[(i + 1) % 4]), 1.0, col);
+        for l in &sel {
+            let col = if l.locked { t::muted() } else { accent };
+            let c = l.xf.corners();
+            for i in 0..4 {
+                line(out, at(c[i]), at(c[(i + 1) % 4]), 1.0, col);
+            }
         }
-        if !l.locked {
+        if let Some(frame) = s.gizmo_frame() {
             let ctr = |h: Handle| {
-                let q = handle_pos(&l.xf, &s.view, h);
+                let q = handle_pos(&frame, &s.view, h);
                 (rect.x + q.0, rect.y + q.1)
             };
             let top = ctr(Handle::Scale(0, -1));
             let rot = ctr(Handle::Rotate);
-            line(out, top, rot, 1.0, col);
+            line(out, top, rot, 1.0, accent);
             let hot = |h: Handle| s.hover == Some(h);
             out.push(DrawCmd::Rect {
                 rect: Rect {
@@ -760,17 +1022,25 @@ mod tests {
         Modifiers::default()
     }
 
+    fn shift() -> Modifiers {
+        Modifiers {
+            shift: true,
+            ctrl: false,
+            alt: false,
+        }
+    }
+
     #[test]
     fn clicking_picks_the_top_layer_and_selects_it() {
         let mut v = vp();
         let e = v.pointer_down((150.0, 150.0), (1000.0, 500.0), none());
-        assert_eq!(e, Some(Event::Select(Some(2))));
+        assert_eq!(e, Some(Event::Select(vec![2])));
         assert_eq!(v.selected(), Some(2));
         assert!(matches!(v.drag, Drag::Transform { .. }));
         v.pointer_up();
         // below layer 2, only layer 1
         let e = v.pointer_down((20.0, 20.0), (1000.0, 500.0), none());
-        assert_eq!(e, Some(Event::Select(Some(1))));
+        assert_eq!(e, Some(Event::Select(vec![1])));
     }
 
     #[test]
@@ -779,15 +1049,14 @@ mod tests {
         v.select(Some(2));
         v.pointer_down((200.0, 200.0), (1000.0, 500.0), none());
         let e = v.pointer_drag((260.0, 230.0), none());
-        assert!(matches!(e, Some(Event::Transforming { id: 2, .. })));
+        assert!(matches!(e, Some(Event::Transforming { changes, .. }) if changes.len() == 1 && changes[0].0 == 2));
         let x = v.xform(2).unwrap();
         assert_eq!((x.cx, x.cy), (260.0, 230.0));
         match v.pointer_up() {
-            Some(Event::Committed {
-                id: 2,
-                before,
-                after,
-            }) => {
+            Some(Event::Committed { changes }) => {
+                assert_eq!(changes.len(), 1);
+                let (id, before, after) = changes[0];
+                assert_eq!(id, 2);
                 assert_eq!(before.cx, 200.0);
                 assert_eq!(after.cx, 260.0);
             }
@@ -810,7 +1079,7 @@ mod tests {
         v.pointer_down((200.0, 200.0), (1000.0, 500.0), none());
         v.pointer_drag((300.0, 300.0), none());
         let e = v.cancel();
-        assert!(matches!(e, Some(Event::Transforming { id: 2, .. })));
+        assert!(matches!(e, Some(Event::Transforming { changes, .. }) if changes.len() == 1 && changes[0].0 == 2));
         assert_eq!(v.xform(2).unwrap().cx, 200.0);
         assert_eq!(v.pointer_up(), None);
     }
@@ -825,8 +1094,9 @@ mod tests {
         assert_eq!(v.pointer_up(), None);
         assert_eq!(v.selected(), Some(2));
         v.pointer_down((900.0, 400.0), (1000.0, 500.0), none());
-        assert_eq!(v.pointer_up(), Some(Event::Select(None)));
+        assert_eq!(v.pointer_up(), Some(Event::Select(Vec::new())));
         assert_eq!(v.selected(), None);
+        assert!(v.selection().is_empty());
     }
 
     #[test]
@@ -836,7 +1106,7 @@ mod tests {
         l.locked = true;
         v.set_layers(vec![v.layers()[0], l]);
         let e = v.pointer_down((150.0, 150.0), (1000.0, 500.0), none());
-        assert_eq!(e, Some(Event::Select(Some(2))));
+        assert_eq!(e, Some(Event::Select(vec![2])));
         assert!(matches!(v.drag, Drag::None));
     }
 
@@ -847,7 +1117,7 @@ mod tests {
         l.visible = false;
         v.set_layers(vec![v.layers()[0], l]);
         let e = v.pointer_down((150.0, 150.0), (1000.0, 500.0), none());
-        assert_eq!(e, Some(Event::Select(Some(1))));
+        assert_eq!(e, Some(Event::Select(vec![1])));
     }
 
     #[test]
@@ -886,10 +1156,184 @@ mod tests {
             repeat: false,
         };
         let e = v.key_down(&k(Key::Right, false));
-        assert!(matches!(e, Some(Event::Committed { id: 2, .. })));
+        assert!(matches!(e, Some(Event::Committed { changes, .. }) if changes.len() == 1 && changes[0].0 == 2));
         assert_eq!(v.xform(2).unwrap().cx, 201.0);
         v.key_down(&k(Key::Down, true));
         assert_eq!(v.xform(2).unwrap().cy, 210.0);
+    }
+
+    #[test]
+    fn shift_click_toggles_layers_into_a_multi_selection() {
+        let mut v = vp();
+        v.pointer_down((20.0, 20.0), (1000.0, 500.0), none());
+        assert_eq!(v.selection(), vec![1]);
+        // shift-click layer 2 adds it
+        let e = v.pointer_down((150.0, 150.0), (1000.0, 500.0), shift());
+        assert_eq!(e, Some(Event::Select(vec![1, 2])));
+        assert_eq!(v.selection(), vec![1, 2]);
+        // shift-click layer 2 again removes it
+        let e = v.pointer_down((150.0, 150.0), (1000.0, 500.0), shift());
+        assert_eq!(e, Some(Event::Select(vec![1])));
+        // shift-click the anchor promotes the extra and keeps it selected
+        v.set_selection(Some(1), &[2]);
+        let e = v.pointer_down((20.0, 20.0), (1000.0, 500.0), shift());
+        assert_eq!(e, Some(Event::Select(vec![2])));
+        assert_eq!(v.selected(), Some(2));
+        // a plain click on a selected layer keeps the (multi) selection
+        v.set_selection(Some(1), &[2]);
+        let e = v.pointer_down((150.0, 150.0), (1000.0, 500.0), none());
+        assert_eq!(e, None);
+        assert_eq!(v.selection(), vec![1, 2]);
+        // a plain click on an unselected layer selects it alone
+        v.set_selection(Some(2), &[]);
+        let e = v.pointer_down((20.0, 20.0), (1000.0, 500.0), none());
+        assert_eq!(e, Some(Event::Select(vec![1])));
+        assert_eq!(v.selection(), vec![1]);
+    }
+
+    #[test]
+    fn set_layers_drops_gone_ids_from_the_whole_selection() {
+        let mut v = vp();
+        v.set_selection(Some(2), &[1]);
+        // layer 2 disappears: the anchor is dropped, the surviving extra stays
+        v.set_layers(vec![LayerBox::new(1, Xform::from_rect(0.0, 0.0, 5.0, 5.0))]);
+        assert_eq!(v.selected(), None);
+        assert_eq!(v.selection(), vec![1]);
+        // and a selection of gone ids empties out
+        v.set_selection(Some(9), &[8]);
+        assert!(v.selection().is_empty());
+    }
+
+    /// Two 100x100 layers: 1 at (0,0)-(100,100) (center 50,50), 2 at
+    /// (200,200)-(300,300) (center 250,250). Union: (0,0)-(300,300).
+    fn vp2() -> Viewport {
+        let mut v = Viewport::new((1000.0, 500.0));
+        v.size = (1000.0, 500.0);
+        v.view = View {
+            origin: (0.0, 0.0),
+            zoom: 1.0,
+        };
+        v.fit_pending = false;
+        v.set_layers(vec![
+            LayerBox::new(1, Xform::from_rect(0.0, 0.0, 100.0, 100.0)),
+            LayerBox::new(2, Xform::from_rect(200.0, 200.0, 100.0, 100.0)),
+        ]);
+        v
+    }
+
+    #[test]
+    fn dragging_a_group_moves_every_selected_layer() {
+        let mut v = vp2();
+        v.set_selection(Some(2), &[1]);
+        // press layer 2 (already selected): the drag carries the whole group
+        v.pointer_down((250.0, 250.0), (1000.0, 500.0), none());
+        assert!(matches!(v.drag, Drag::Transform { ref frame, .. } if frame.is_some()));
+        let e = v.pointer_drag((280.0, 260.0), none());
+        let changes = match e {
+            Some(Event::Transforming { changes }) => changes,
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(changes.len(), 2);
+        // both moved by the same delta (+30, +10)
+        let x1 = v.xform(1).unwrap();
+        let x2 = v.xform(2).unwrap();
+        assert_eq!((x1.cx, x1.cy), (80.0, 60.0));
+        assert_eq!((x2.cx, x2.cy), (280.0, 260.0));
+        match v.pointer_up() {
+            Some(Event::Committed { changes }) => assert_eq!(changes.len(), 2),
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn dragging_a_group_handle_scales_every_selected_layer() {
+        let mut v = vp2();
+        v.set_selection(Some(2), &[1]);
+        v.keep_ratio = false;
+        // the union (0,0)-(300,300) has its bottom-right corner at (300, 300)
+        v.pointer_down((300.0, 300.0), (1000.0, 500.0), none());
+        assert!(matches!(
+            v.drag,
+            Drag::Transform {
+                g: Gesture {
+                    handle: Handle::Scale(1, 1),
+                    ..
+                },
+                ref frame,
+                ..
+            } if frame.is_some()
+        ));
+        v.pointer_drag((450.0, 450.0), none());
+        // the group grew 300 -> 450 (1.5x) about the fixed top-left (0, 0)
+        let x1 = v.xform(1).unwrap();
+        let x2 = v.xform(2).unwrap();
+        assert_eq!((x1.w, x1.h), (150.0, 150.0));
+        assert_eq!((x1.cx, x1.cy), (75.0, 75.0));
+        assert_eq!((x2.w, x2.h), (150.0, 150.0));
+        assert_eq!((x2.cx, x2.cy), (375.0, 375.0));
+    }
+
+    #[test]
+    fn arrows_nudge_the_whole_selection() {
+        let mut v = vp();
+        v.set_selection(Some(2), &[1]);
+        let k = KeyEvent {
+            key: Key::Right,
+            mods: Modifiers::default(),
+            repeat: false,
+        };
+        let e = v.key_down(&k);
+        let changes = match e {
+            Some(Event::Committed { changes }) => changes,
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(changes.len(), 2);
+        assert_eq!(v.xform(1).unwrap().cx, 201.0);
+        assert_eq!(v.xform(2).unwrap().cx, 201.0);
+    }
+
+    #[test]
+    fn escape_restores_the_whole_group() {
+        let mut v = vp();
+        v.set_selection(Some(2), &[1]);
+        v.pointer_down((200.0, 200.0), (1000.0, 500.0), none());
+        v.pointer_drag((300.0, 300.0), none());
+        let e = v.cancel();
+        let changes = match e {
+            Some(Event::Transforming { changes }) => changes,
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(changes.len(), 2);
+        assert_eq!(v.xform(1).unwrap().cx, 200.0);
+        assert_eq!(v.xform(2).unwrap().cx, 200.0);
+    }
+
+    #[test]
+    fn ctrl_z_and_ctrl_y_surface_as_undo_redo() {
+        let mut v = vp();
+        let ke = |key, ctrl, shift| KeyEvent {
+            key,
+            mods: Modifiers {
+                shift,
+                ctrl,
+                alt: false,
+            },
+            repeat: false,
+        };
+        assert_eq!(
+            v.key_down(&ke(Key::Char('z'), true, false)),
+            Some(Event::Undo)
+        );
+        assert_eq!(
+            v.key_down(&ke(Key::Char('Z'), true, true)),
+            Some(Event::Redo)
+        );
+        assert_eq!(
+            v.key_down(&ke(Key::Char('y'), true, false)),
+            Some(Event::Redo)
+        );
+        // without Ctrl these are not shortcuts
+        assert_eq!(v.key_down(&ke(Key::Char('z'), false, false)), None);
     }
 
     #[test]

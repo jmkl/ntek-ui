@@ -80,6 +80,10 @@ pub const GLIDE_MS: f32 = 140.0;
 #[derive(Clone, Debug, Default)]
 pub struct SortState {
     active: Option<Active>,
+    /// Items dragged together with the active one (a multi-selection), as
+    /// item indices. The app fills it in when the drag starts; the list folds
+    /// them all and the drop moves them as one block. Cleared on release.
+    group: Vec<usize>,
     /// where the items are now (the view fills it in as it paints)
     rects: Rc<RefCell<Vec<Rect>>>,
     /// where they were when the drag began: the drop gap is worked out against these, so the
@@ -110,6 +114,26 @@ pub fn gap_to_move(from: usize, gap: usize) -> Option<Move> {
     (to != from).then_some(Move { from, to })
 }
 
+/// The smallest rect covering every rect in `rs`: the ghost's box for a group drag.
+fn union_rects(rs: &[Rect]) -> Option<Rect> {
+    let mut it = rs.iter();
+    let first = it.next()?;
+    let (mut x0, mut y0) = (first.x, first.y);
+    let (mut x1, mut y1) = (first.x + first.w, first.y + first.h);
+    for r in it {
+        x0 = x0.min(r.x);
+        y0 = y0.min(r.y);
+        x1 = x1.max(r.x + r.w);
+        y1 = y1.max(r.y + r.h);
+    }
+    Some(Rect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    })
+}
+
 impl SortState {
     /// A list with no drag in progress.
     pub fn new() -> SortState {
@@ -119,6 +143,27 @@ impl SortState {
     /// The index of the item being dragged (once the pointer has moved far enough).
     pub fn dragging(&self) -> Option<usize> {
         self.active.filter(|a| a.started).map(|a| a.index)
+    }
+
+    /// The items dragged together — the dragged one plus its [`SortState::set_group`]
+    /// companions, sorted and deduped (`None` while nothing is being dragged).
+    pub fn dragging_set(&self) -> Option<Vec<usize>> {
+        let a = self.active.as_ref()?;
+        if !a.started {
+            return None;
+        }
+        let mut v = vec![a.index];
+        v.extend(self.group.iter().copied().filter(|i| *i != a.index));
+        v.sort_unstable();
+        v.dedup();
+        Some(v)
+    }
+
+    /// The items that ride along with the dragged one (a multi-selection moving
+    /// as one block), as item indices. The app sets this when the drag starts;
+    /// out-of-range indices are ignored while painting. A release clears it.
+    pub fn set_group(&mut self, group: Vec<usize>) {
+        self.group = group;
     }
 
     /// The gap the item would drop into now, `0..=len`.
@@ -151,11 +196,13 @@ impl SortState {
             }
             SortMsg::Up => {
                 let gap = self.gap();
-                let a = self.active.take()?;
-                gap_to_move(a.index, gap?)
+                let a = self.active.take();
+                self.group.clear();
+                gap_to_move(a?.index, gap?)
             }
             SortMsg::Cancel => {
                 self.active = None;
+                self.group.clear();
                 None
             }
         }
@@ -305,6 +352,8 @@ impl<M: Clone + 'static> From<Sortable<M>> for Element<M> {
     fn from(s: Sortable<M>) -> Element<M> {
         let n = s.items.len();
         let (dragging, gap) = (s.state.dragging(), s.state.gap());
+        // every item the drag carries: the dragged one plus its group
+        let drag_set = s.state.dragging_set().unwrap_or_default();
         {
             let mut r = s.state.rects.borrow_mut();
             r.resize(
@@ -319,10 +368,11 @@ impl<M: Clone + 'static> From<Sortable<M>> for Element<M> {
         }
         let horizontal = s.horizontal;
         s.state.horizontal.set(horizontal);
-        // the room the dragged item leaves, and which item the hole opens before
-        let size = dragging
-            .and_then(|i| s.state.slots.get(i))
-            .map_or(0.0, |r| if horizontal { r.w } else { r.h });
+        // the room the dragged items leave, and which item the hole opens before
+        let size = drag_set
+            .iter()
+            .filter_map(|&i| s.state.slots.get(i))
+            .fold(0.0, |acc, r| acc + if horizontal { r.w } else { r.h });
         let mut col = div().gap(s.gap);
         col = if horizontal {
             col.flex_row()
@@ -332,7 +382,7 @@ impl<M: Clone + 'static> From<Sortable<M>> for Element<M> {
         for (i, item) in s.items.into_iter().enumerate() {
             let rects = s.state.rects.clone();
             let own = s.own_handle[i];
-            let folded = dragging == Some(i);
+            let folded = drag_set.contains(&i);
             // the grip (or the whole row) starts the drag; the same element keeps the capture
             let drag = |e: Element<M>| attach_drag(e, i, &s.wrap);
             let mut row = div().id(("sortable", i)).flex_row().gap(1.0);
@@ -399,7 +449,12 @@ impl<M: Clone + 'static> From<Sortable<M>> for Element<M> {
             col = col.child(row);
         }
         if let (Some(i), Some(a)) = (dragging, s.state.active) {
-            if let Some(slot) = s.state.slots.get(i).copied() {
+            // the ghost covers the whole dragged group, not just its anchor
+            let slots: Vec<Rect> = drag_set
+                .iter()
+                .filter_map(|&j| s.state.slots.get(j).copied())
+                .collect();
+            if let Some(slot) = union_rects(&slots).or_else(|| s.state.slots.get(i).copied()) {
                 // the ghost keeps the grab offset, and stays inside the list
                 let (first, last) = (s.state.slots.first(), s.state.slots.last());
                 let (x, y) = if horizontal {
@@ -540,6 +595,50 @@ mod tests {
         });
         s.apply(&SortMsg::Drag((0.0, 100.0)));
         mk(&s, false, false);
+    }
+
+    #[test]
+    fn a_drag_group_rides_along_with_the_anchor() {
+        let mut s = state(3);
+        s.apply(&SortMsg::Down {
+            index: 0,
+            pos: (5.0, 5.0),
+        });
+        s.set_group(vec![2]);
+        s.apply(&SortMsg::Drag((5.0, 60.0)));
+        assert_eq!(s.dragging(), Some(0));
+        assert_eq!(s.dragging_set(), Some(vec![0, 2]));
+        // the hole still follows the anchor's gap
+        assert_eq!(s.gap(), Some(3));
+        assert_eq!(s.apply(&SortMsg::Up), Some(Move { from: 0, to: 2 }));
+        // the release clears the group
+        assert_eq!(s.dragging_set(), None);
+        s.apply(&SortMsg::Down {
+            index: 1,
+            pos: (5.0, 25.0),
+        });
+        s.set_group(vec![0]);
+        s.apply(&SortMsg::Drag((5.0, 80.0)));
+        assert_eq!(s.dragging_set(), Some(vec![0, 1]));
+        assert_eq!(s.apply(&SortMsg::Cancel), None);
+        assert_eq!(s.dragging_set(), None);
+    }
+
+    #[test]
+    fn the_widget_builds_for_a_group_drag() {
+        let mut s = state(3);
+        s.apply(&SortMsg::Down {
+            index: 0,
+            pos: (0.0, 0.0),
+        });
+        s.set_group(vec![2]);
+        s.apply(&SortMsg::Drag((0.0, 100.0)));
+        let _: Element<u8> = sortable(&s, |_| 0u8)
+            .item(text("a"))
+            .item(text("b"))
+            .item(text("c"))
+            .ghost(|i| text(format!("{i}")))
+            .into();
     }
 
     #[test]

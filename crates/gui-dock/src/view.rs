@@ -16,6 +16,10 @@ use crate::model::{
 /// Colors that tell which areas can be joined: both halves of a pair share one.
 const PAIR_COLORS: [u32; 6] = [0x3b82f6, 0xf59e0b, 0x10b981, 0xec4899, 0x8b5cf6, 0x06b6d4];
 
+/// Corner radius of an area: the container's rounding/clip and the outline
+/// drawn on top of the body must use this same value to line up.
+const AREA_RADIUS: f32 = 2.0;
+
 /// The colors and switches of the dock's chrome. Every color is optional: `None` follows the
 /// current theme (and changes with it). Set what you want to override:
 ///
@@ -381,17 +385,11 @@ impl<M: Clone + 'static> Dock<M> {
         let painted = self.painted.clone();
         let mut e = div()
             .flex_col()
-            .rounded(2.0)
+            .rounded(AREA_RADIUS)
             .overflow_hidden()
             .bg(match self.pair_color(id) {
                 Some(c) => self.c_body().lerp(c, self.style.body_tint),
                 None => self.c_body(),
-            })
-            .border(1.0)
-            .border_color(if focused {
-                self.c_focus()
-            } else {
-                self.c_border()
             })
             .on_mouse_enter(self.msg(DockMsg::Focus(id)))
             .paint_with(move |r, _| {
@@ -419,6 +417,37 @@ impl<M: Clone + 'static> Dock<M> {
         // always present (an empty one when idle) so the children keep their places while a
         // corner drag is captured
         e = e.child(self.preview(id));
+        // The outline is drawn here, on top of the body, rather than as
+        // the container's own border: a container border paints before
+        // its children, so a full-bleed body (canvas, node graph) would
+        // cover it. This rect is the area's outer rect and uses the same
+        // 2.0 radius as the container's rounding/clip, so the outline
+        // follows the dock content's corners exactly. (Under the corner
+        // hotspots, so their hit areas stay topmost.)
+        let outline = if focused {
+            self.c_focus()
+        } else {
+            self.c_border()
+        };
+        // click-through: this paint-only overlay covers the whole area, so
+        // without it the topmost element would swallow every click below
+        // it (header menu button, canvas/graph input, ...).
+        e = e.child(
+            div()
+                .absolute()
+                .inset(0.0)
+                .click_through(true)
+                .paint_with(move |r, out| {
+                    out.push(DrawCmd::Rect {
+                        rect: r,
+                        color: Color::TRANSPARENT,
+                        radius: gui_core::Corners::all(AREA_RADIUS),
+                        border_width: 1.0,
+                        border_color: outline,
+                    });
+                    false
+                }),
+        );
         if self.maximized.is_none() {
             for c in Corner::ALL {
                 e = e.child(self.hotspot(id, c));
@@ -624,7 +653,6 @@ impl<M: Clone + 'static> Dock<M> {
         }
         selector = selector
             .child(text("▾").text_size(10.5).text_color(c_muted))
-            .child(text("⋮").text_size(13.0).text_color(c_muted))
             .overlay_if(open, || {
                 Overlay::new(menu(self.menu_items(a)).width(48.0), Placement::BelowEnd)
                     .on_dismiss(self.msg(DockMsg::Menu(None)))

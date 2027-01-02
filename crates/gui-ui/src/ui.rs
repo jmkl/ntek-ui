@@ -4747,27 +4747,32 @@ impl<A: App> Ui<A> {
             out: &mut out,
         };
         let r = self.root.as_ref().unwrap();
-        paint_node(&r.node, &mut cx);
-        // overlays on top, in order; a modal's backdrop goes right under it
-        for (i, l) in r.overlays.iter().enumerate() {
-            if let Some(color) = l.backdrop {
-                cx.out.push(DrawCmd::Rect {
-                    rect: Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w,
-                        h,
-                    },
-                    color,
-                    radius: Corners::ZERO,
-                    border_width: 0.0,
-                    border_color: Color::TRANSPARENT,
-                });
+        // Custom painters measure text while painting (caret placement,
+        // ellipsis, labels); install the same measurer the view/event paths
+        // use so `with_text_measure` does not fall back to an estimate here.
+        gui_core::scope_text_measure(&mut *text, || {
+            paint_node(&r.node, &mut cx);
+            // overlays on top, in order; a modal's backdrop goes right under it
+            for (i, l) in r.overlays.iter().enumerate() {
+                if let Some(color) = l.backdrop {
+                    cx.out.push(DrawCmd::Rect {
+                        rect: Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w,
+                            h,
+                        },
+                        color,
+                        radius: Corners::ZERO,
+                        border_width: 0.0,
+                        border_color: Color::TRANSPARENT,
+                    });
+                }
+                let o = layer_origin(r, cx.scroll, (w, h), i + 1);
+                cx.offset = (-o.x, -o.y);
+                paint_node(&l.node, &mut cx);
             }
-            let o = layer_origin(r, cx.scroll, (w, h), i + 1);
-            cx.offset = (-o.x, -o.y);
-            paint_node(&l.node, &mut cx);
-        }
+        });
         cx.offset = (0.0, 0.0);
         // window-wide effects run last, over the overlays too: the standing one
         // (`fx::set_screen`) and the timed ones started with `fx::play`

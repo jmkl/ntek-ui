@@ -1,6 +1,7 @@
 //! An image viewport in the style of Photoshop's canvas: pan, zoom, fit and 1:1, a checkerboard
-//! under the canvas, and a transform gizmo on the selected layer (eight scale handles, a rotate
-//! handle, move; Shift, Alt and snapping like the image editors have them).
+//! under the canvas, and a transform gizmo on the selection (eight scale handles, a rotate
+//! handle, move; Shift, Alt and snapping like the image editors have them). Shift-click builds
+//! a multi-selection; the gizmo then covers all of it and transforms it as one group.
 //!
 //! # What it does and does not do
 //!
@@ -15,7 +16,7 @@
 //! undo step, recomposite exactly).
 //!
 //! ```ignore
-//! let view = ImageView::<Msg>::new(1920.0, 1080.0).on_event(|e| Some(Msg::Canvas(*e)));
+//! let view = ImageView::<Msg>::new(1920.0, 1080.0).on_event(|e| Some(Msg::Canvas(e.clone())));
 //! view.with(|v| {
 //!     v.set_layers(vec![LayerBox::new(1, Xform::from_rect(100.0, 80.0, 640.0, 360.0))]);
 //!     v.set_image(Some(composite));
@@ -34,15 +35,16 @@
 //! | wheel | zoom about the pointer (Shift: pan sideways, Ctrl: pan up/down) |
 //! | middle-drag, or left-drag on empty canvas | pan |
 //! | click a layer | select it (the topmost visible one under the pointer) |
-//! | drag the body | move (Shift: one axis, Ctrl: no snapping) |
+//! | shift-click a layer | toggle it in/out of a multi-selection |
+//! | drag the body | move (Shift: one axis, Ctrl: no snapping); a selected layer drags the whole selection |
 //! | drag a corner or edge | scale (the ratio is kept by default; Shift inverts; Alt: about the center) |
 //! | drag the round handle | rotate (Shift: 15° steps) |
-//! | arrows | nudge 1 px (Shift: 10 px) |
+//! | arrows | nudge the selection 1 px (Shift: 10 px) |
 //! | Esc | cancel the drag |
 //! | `0` / Home, `1`, `+`, `-` | fit, 100 %, zoom in, zoom out |
 //!
 //! Limits: the pointer cursor does not change over handles (`CursorIcon` has no diagonal
-//! arrows yet), and there is no multi-selection.
+//! arrows yet).
 
 #![warn(missing_docs)]
 

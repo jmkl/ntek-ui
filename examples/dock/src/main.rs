@@ -132,17 +132,25 @@ impl App for Shell {
                     self.ws = w;
                 }
             }
-            Msg::Canvas(Event::Select(id)) => self.selected = id,
-            Msg::Canvas(Event::Transforming { id, xf }) => {
-                self.set_xf(id, xf);
+            Msg::Canvas(Event::Select(ids)) => self.selected = ids.first().copied(),
+            Msg::Canvas(Event::Transforming { changes }) => {
+                for (id, xf) in changes {
+                    self.set_xf(id, xf);
+                }
                 self.recomposite(0.5);
             }
-            Msg::Canvas(Event::Committed { id, before, after }) => {
-                self.set_xf(id, after);
-                self.undo.push((id, before));
+            Msg::Canvas(Event::Committed { changes }) => {
+                for (id, before, after) in changes {
+                    self.set_xf(id, after);
+                    self.undo.push((id, before));
+                }
                 self.recomposite(1.0);
             }
             Msg::Canvas(Event::Zoomed(z)) => self.zoom = z,
+            // the viewport owns the keys while focused, so Ctrl+Z/Y never
+            // reach the app keymap: route them into our own undo
+            Msg::Canvas(Event::Undo) => self.update(Msg::Undo),
+            Msg::Canvas(Event::Redo) => {}
             Msg::Pick(id) => {
                 self.selected = Some(id);
                 self.canvas.with(|v| v.select(Some(id)));
@@ -317,7 +325,7 @@ fn main() {
             },
         },
     ];
-    let canvas = ImageView::new(CW as f32, CH as f32).on_event(|e| Some(Msg::Canvas(*e)));
+    let canvas = ImageView::new(CW as f32, CH as f32).on_event(|e| Some(Msg::Canvas(e.clone())));
 
     // canvas on the left, inspector and layers stacked on the right, node editor underneath
     let mut ws = Workspace::new(CANVAS);
