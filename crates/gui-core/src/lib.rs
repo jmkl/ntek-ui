@@ -345,6 +345,8 @@ pub enum CursorIcon {
     ResizeV,
     /// "not allowed" / forbidden sign
     NotAllowed,
+    /// no cursor at all — the app draws its own (a brush tip, a crosshair)
+    Hidden,
 }
 
 thread_local! {

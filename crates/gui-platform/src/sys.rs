@@ -688,6 +688,11 @@ pub fn clipboard_set(hwnd: *mut c_void, text: &str) {
 /// Set the system cursor to a stock shape.
 pub fn set_cursor(icon: gui_core::CursorIcon) {
     use gui_core::CursorIcon as C;
+    if icon == C::Hidden {
+        // SetCursor(NULL): the app draws its own cursor.
+        unsafe { SetCursor(std::ptr::null_mut()) };
+        return;
+    }
     let id = match icon {
         C::Arrow => 32512,
         C::Text => 32513,
@@ -695,6 +700,7 @@ pub fn set_cursor(icon: gui_core::CursorIcon) {
         C::ResizeH => 32644,
         C::ResizeV => 32645,
         C::NotAllowed => 32648,
+        C::Hidden => 32512, // handled above; unreachable
     };
     unsafe {
         SetCursor(LoadCursorW(std::ptr::null_mut(), id));
