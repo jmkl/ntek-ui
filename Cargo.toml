@@ -50,14 +50,13 @@ taffy = "0.16.1"
 
 # windows-rs sub crate
 # local repo pin this 13564ae3faa74412dcc034b02eff7965dabfea36
-windows-window = { path = "../windows-rs/crates/libs/window" }
-# only built with the `webview` feature (paths inside your windows-rs checkout)
-windows-webview = { path = "../windows-rs/crates/libs/webview" }
-windows-core = { path = "../windows-rs/crates/libs/core" }
+# windows-window = { path = "../windows-rs/crates/libs/window" }
+# windows-webview = { path = "../windows-rs/crates/libs/webview" }
+# windows-core = { path = "../windows-rs/crates/libs/core" }
 
-# windows-window = "0.101.0"
-# windows-webview = "0.101.0"
-# windows-core = "0.101.0"
+windows-window = "0.101.0"
+windows-webview = "0.101.0"
+windows-core = "0.101.0"
 
 
 bytemuck = { version = "1.25.2", features = ["derive"] }
